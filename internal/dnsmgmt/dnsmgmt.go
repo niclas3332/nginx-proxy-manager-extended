@@ -39,7 +39,8 @@ const (
 	Marker = "npme"
 	// LegacyInstallation is the installation part of host markers written before npme had installation IDs
 	// ("npme:local:<host>"). Such a record counts as this installation's only when the host is one of its hosts; a
-	// sync of that host rewrites the marker.
+	// sync of that host rewrites the marker. The same holds for the IDs of restored backups
+	// (store.PreviousInstallationIDs).
 	LegacyInstallation = "local"
 	// TunnelSuffix ends the target of a Cloudflare Tunnel record.
 	TunnelSuffix = ".cfargotunnel.com"
@@ -170,8 +171,9 @@ type Options struct {
 	NewProvider func(provider string, values map[string]string) (Provider, error)
 	// InstallationID names this installation in host markers ("" = read from Store, store.InstallationID).
 	InstallationID string
-	// HostIDs returns the IDs of this installation's hosts; read only when a legacy marker (npme:local:<host>) is
-	// seen, so such a record counts as this installation's only for one of its hosts (nil = no host is known).
+	// HostIDs returns the IDs of this installation's hosts (HostIDsFrom); read only when an earlier marker
+	// (npme:local:<host> or a restored backup's ID) is seen, so such a record counts as this installation's only for
+	// one of its hosts (nil = no host is known).
 	HostIDs func(ctx context.Context) (map[string]bool, error)
 	Now     func() time.Time
 	Log     *slog.Logger
@@ -241,22 +243,52 @@ func (s *Service) InstallationID(ctx context.Context) (string, error) {
 	return s.install, nil
 }
 
+// HostIDsFrom is Options.HostIDs from the host list of this installation (proxy.Service).
+func HostIDsFrom(l interface {
+	ListHosts(ctx context.Context) ([]hosts.Host, error)
+}) func(context.Context) (map[string]bool, error) {
+	return func(ctx context.Context) (map[string]bool, error) {
+		list, err := l.ListHosts(ctx)
+		if err != nil {
+			return nil, err
+		}
+		ids := make(map[string]bool, len(list))
+		for _, h := range list {
+			ids[h.ID] = true
+		}
+		return ids, nil
+	}
+}
+
 // owners decides which host records are this installation's.
 type owners struct {
 	install string
-	hosts   map[string]bool // this installation's hosts; read only when a legacy marker is seen
+	earlier map[string]bool // "local" and the installation IDs of restored backups: taken over for its own hosts
+	hosts   map[string]bool // this installation's hosts; read only when such an earlier marker is seen
 }
 
-// owners reads what the records need: the installation ID and, when one of them has a legacy marker, the host IDs.
-// extra count as hosts of this installation (a host the same request has just deleted).
+// owners reads what the records need: the installation ID, the earlier IDs and, when a record has an earlier marker
+// (legacy "local" or the ID of a restored backup), the host IDs. extra count as hosts of this installation (a host
+// the same request has just deleted).
 func (s *Service) owners(ctx context.Context, recs []Record, extra ...string) (owners, error) {
 	id, err := s.InstallationID(ctx)
 	if err != nil {
 		return owners{}, err
 	}
-	o := owners{install: id, hosts: map[string]bool{}}
+	o := owners{install: id, earlier: map[string]bool{LegacyInstallation: true}, hosts: map[string]bool{}}
+	if s.st != nil {
+		prev, err := s.st.PreviousInstallationIDs(ctx)
+		if err != nil {
+			return owners{}, fmt.Errorf("read the previous installation IDs: %w", err)
+		}
+		for _, p := range prev {
+			if p != id {
+				o.earlier[p] = true
+			}
+		}
+	}
 	for _, r := range recs {
-		if inst, _ := r.Owner(); inst != LegacyInstallation {
+		if inst, _ := r.Owner(); !o.earlier[inst] {
 			continue
 		}
 		if s.hostIDs != nil {
@@ -276,11 +308,11 @@ func (s *Service) owners(ctx context.Context, recs []Record, extra ...string) (o
 	return o, nil
 }
 
-// host is the host of this installation the record belongs to: its marker names this installation, or it is a legacy
-// marker of one of its hosts ("" otherwise).
+// host is the host of this installation the record belongs to: its marker names this installation, or it is an
+// earlier marker (legacy or a restored backup's ID) of one of its hosts ("" otherwise).
 func (o owners) host(r Record) string {
 	inst, h := r.Owner()
-	if h != "" && (inst == o.install || inst == LegacyInstallation && o.hosts[h]) {
+	if h != "" && (inst == o.install || o.earlier[inst] && o.hosts[h]) {
 		return h
 	}
 	return ""

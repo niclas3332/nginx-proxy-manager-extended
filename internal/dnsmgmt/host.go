@@ -10,7 +10,9 @@ import (
 // MaxHostRecords is the most records one host sync takes.
 const MaxHostRecords = 100
 
-// MaxSyncChanges is the most record changes (create, update, delete) one host sync makes.
+// MaxSyncChanges is the most record changes (create, update, delete) one host sync makes. Marker rewrites that
+// change only the comment do not count (they never change where a name points); they are bounded by MaxHostRecords
+// (one per wanted record).
 const MaxSyncChanges = 50
 
 // Actions of a host sync.
@@ -153,6 +155,7 @@ func (s *Service) SyncHost(ctx context.Context, a Actor, in HostSync, dryRun boo
 	}
 
 	var steps []step
+	rewrites := 0               // comment-only marker rewrites
 	wanted := map[string]bool{} // name + "\x00" + type
 	for i, it := range in.Records {
 		field := fmt.Sprintf("records[%d]", i)
@@ -241,8 +244,13 @@ func (s *Service) SyncHost(ctx context.Context, a Actor, in HostSync, dryRun boo
 				upd.Proxied = it.Proxied
 			}
 			same := upd.Content == own.Content && upd.Proxied == own.Proxied
-			rewrite := own.Comment != next.Comment // a legacy marker becomes this installation's
-			upd.Comment = next.Comment
+			rewrite := own.Comment != next.Comment // an earlier marker becomes this installation's
+			if same && rewrite {
+				rewrites++
+			}
+			if rewrite {
+				upd.Comment = next.Comment
+			}
 			if same && !rewrite {
 				ch.Action, ch.Record = ActionUnchanged, *own
 			} else {
@@ -295,15 +303,16 @@ func (s *Service) SyncHost(ctx context.Context, a Actor, in HostSync, dryRun boo
 	writes := 0
 	for i, st := range steps {
 		out[i] = st.ch
-		switch st.ch.Action {
-		case ActionCreate, ActionUpdate, ActionDelete:
+		switch {
+		case st.comment:
+		case st.ch.Action == ActionCreate, st.ch.Action == ActionUpdate, st.ch.Action == ActionDelete:
 			writes++
 		}
 	}
 	if writes > MaxSyncChanges {
 		return nil, ErrTooManyChanges
 	}
-	if dryRun || writes == 0 {
+	if dryRun || writes+rewrites == 0 {
 		return out, nil
 	}
 	// the limits count operations: one sync is one, however many records it changes

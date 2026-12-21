@@ -64,6 +64,10 @@ type Manifest struct {
 	// Apps counts the app files (P18); zero when the backup has none.
 	Apps    AppsInfo `json:"apps,omitzero"`
 	Missing []string `json:"missing,omitempty"`
+	// InstallationIDs are the installation ID of the backed-up installation and its previous IDs (the kv keys are not
+	// in the dump): a restore adds them to the previous IDs of the restoring installation, so it takes over the DNS
+	// records the old installation keeps for its hosts.
+	InstallationIDs []string `json:"installation_ids,omitempty"`
 }
 
 // AppsInfo counts the archived app files: apps with files, versions (active and previous) and data folders.

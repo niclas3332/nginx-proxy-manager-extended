@@ -178,3 +178,52 @@ func TestHostSaveDNS(t *testing.T) {
 		t.Fatalf("after delete: %+v", mem.recs)
 	}
 }
+
+// TestHostSaveAdoptsLegacyMarker: with the server's wiring (HostIDs from the proxy host list) a host save takes over
+// the host's legacy npme:local: record (only the comment changes) and leaves the legacy record of an unknown host.
+func TestHostSaveAdoptsLegacyMarker(t *testing.T) {
+	f := newFixture(t)
+	mem := &memDNS{}
+	d := f.deps
+	d.DNS = dnsmgmt.New(dnsmgmt.Options{Store: d.Store, Creds: d.Certs, Audit: d.Audit, Now: d.Now, Log: d.Log,
+		HostIDs:     dnsmgmt.HostIDsFrom(d.Proxy),
+		NewProvider: func(string, map[string]string) (dnsmgmt.Provider, error) { return mem, nil }})
+	h, _ := New(d)
+	g := *f
+	g.handler = h
+	cookie := g.sessionCookie(t)
+	cred := createCredential(t, &g, cookie)
+	if rec := g.do("PUT", "/api/v1/dns-credentials/"+cred+"/dns-management", `{"enabled":true}`, csrfHdr, cookie); rec.Code != 200 {
+		t.Fatalf("link: %d %s", rec.Code, rec.Body)
+	}
+	rec := g.do("POST", "/api/v1/hosts", dnsHostBody(`"www.example.com","api.example.com"`, ""), csrfHdr, cookie)
+	if rec.Code != 201 {
+		t.Fatalf("create: %d %s", rec.Code, rec.Body)
+	}
+	id := decode(t, rec)["host"].(map[string]any)["id"].(string)
+	mem.mu.Lock()
+	mem.recs = append(mem.recs,
+		dnsmgmt.Record{ID: "legacy", Type: "A", Name: "www.example.com", Content: "192.0.2.10", TTL: 1, Comment: "npme:local:" + id},
+		dnsmgmt.Record{ID: "stranger", Type: "A", Name: "api.example.com", Content: "192.0.2.10", TTL: 1, Comment: "npme:local:0190e8e0-0000-7000-8000-000000000000"})
+	mem.mu.Unlock()
+
+	rec = g.do("PUT", "/api/v1/hosts/"+id, dnsHostBody(`"www.example.com","api.example.com"`, `,"privacy":"","dns":{"manage":true,"address":"192.0.2.10"}`), csrfHdr, cookie)
+	if rec.Code != 200 {
+		t.Fatalf("update: %d %s", rec.Code, rec.Body)
+	}
+	actions := map[string]string{}
+	for _, c := range decode(t, rec)["dns"].([]any) {
+		m := c.(map[string]any)
+		actions[m["domain"].(string)] = fmt.Sprint(m["action"], ":", m["reason"])
+	}
+	if actions["www.example.com"] != "update:<nil>" || actions["api.example.com"] != "skip:foreign" {
+		t.Fatalf("actions = %v", actions)
+	}
+	inst, _ := d.Store.InstallationID(context.Background())
+	if www := mem.byName("www.example.com"); len(www) != 1 || www[0].ID != "legacy" || www[0].Comment != "npme:"+inst+":"+id {
+		t.Fatalf("www = %+v", www)
+	}
+	if api := mem.byName("api.example.com"); len(api) != 1 || api[0].Comment != "npme:local:0190e8e0-0000-7000-8000-000000000000" {
+		t.Fatalf("api = %+v", api)
+	}
+}

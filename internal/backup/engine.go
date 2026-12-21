@@ -381,6 +381,9 @@ func (e *Engine) dumpSet(ctx context.Context, w *Writer, m *Manifest, set Set, d
 		m.AnalyticsSchema = v
 	} else {
 		m.ConfigSchema = v
+		if m.InstallationIDs, err = store.InstallationIDsTx(ctx, snap.Tx, func(q string) string { return store.Rebind(e.DB.Driver, q) }); err != nil {
+			return snapRows{}, fmt.Errorf("read the installation ID: %w", err)
+		}
 	}
 	var out snapRows
 	for _, t := range tables {

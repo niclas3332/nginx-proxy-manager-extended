@@ -416,3 +416,37 @@ func TestInstallationMarker(t *testing.T) {
 		}
 	})
 }
+
+// Disaster recovery: records with the ID of a restored backup (store.PreviousInstallationIDs) are taken over for this
+// installation's hosts like legacy npme:local: records and stay foreign for other hosts. Comment-only rewrites do not
+// count against MaxSyncChanges.
+func TestPreviousInstallationMarker(t *testing.T) {
+	storetest.ForEachDialect(t, func(t *testing.T, s *store.Store) {
+		ctx := context.Background()
+		svc, dns := newTest(t, s)
+		const old = "00000000000000ab"
+		if err := s.KVSet(ctx, store.PreviousInstallationIDsKey, store.MergePreviousInstallationIDs("", "", []string{old})); err != nil {
+			t.Fatal(err)
+		}
+		var in HostSync
+		in.HostID = "h1"
+		for i := range 60 {
+			id, name := fmt.Sprintf("o%d", i), fmt.Sprintf("n%d.example.com", i)
+			dns.recs[id] = Record{ID: id, Type: "A", Name: name, Content: "192.0.2.50", Comment: HostComment(old, "h1")}
+			in.Records = append(in.Records, HostRecordInput{Domain: name, Content: "192.0.2.50"})
+		}
+		dns.recs["unknown"] = Record{ID: "unknown", Type: "A", Name: "x.example.com", Content: "192.0.2.50", Comment: HostComment(old, "h9")}
+		in.Records = append(in.Records, HostRecordInput{Domain: "x.example.com", Content: "192.0.2.50"})
+		plan, err := svc.SyncHost(ctx, Actor{}, in, false)
+		if err != nil {
+			t.Fatalf("60 marker rewrites = %v", err)
+		}
+		if last := plan[len(plan)-1]; last.Action != ActionSkip || last.Reason != ReasonForeign {
+			t.Fatalf("record of an unknown host = %+v", last)
+		}
+		inst, _ := svc.InstallationID(ctx)
+		if dns.comments != 60 || dns.recs["o7"].Comment != HostComment(inst, "h1") || dns.recs["unknown"].Comment != HostComment(old, "h9") {
+			t.Fatalf("%d comment patches, o7 %+v, unknown %+v", dns.comments, dns.recs["o7"], dns.recs["unknown"])
+		}
+	})
+}

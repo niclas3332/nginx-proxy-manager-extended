@@ -519,3 +519,31 @@ func TestRestoreKeepsInstallationID(t *testing.T) {
 		}
 	})
 }
+
+// TestRestoreAddsPreviousInstallationID: a backup names its installation ID in the manifest; a restore on another
+// installation keeps the live ID and adds the backup's ID to the previous IDs (disaster recovery: the DNS records of
+// the old installation are taken over for its hosts).
+func TestRestoreAddsPreviousInstallationID(t *testing.T) {
+	storetest.ForEachDSN(t, func(t *testing.T, d config.DBDriver, dsn string) {
+		ctx := context.Background()
+		r := newRestoreEnv(t, d, dsn)
+		old, err := r.st.InstallationID(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.backupAndChange(t)
+		if err := r.st.KVSet(ctx, store.InstallationIDKey, "00000000000000aa"); err != nil {
+			t.Fatal(err)
+		}
+		if applied, err := r.e.ApplyPending(ctx, r.audit); err != nil || !applied {
+			t.Fatalf("apply: %v %v", applied, err)
+		}
+		prev, err := r.st.PreviousInstallationIDs(ctx)
+		if err != nil || len(prev) != 1 || prev[0] != old {
+			t.Fatalf("previous IDs = %v, %v (backup %s)", prev, err, old)
+		}
+		if id, _ := r.st.InstallationID(ctx); id != "00000000000000aa" {
+			t.Fatalf("installation ID = %s", id)
+		}
+	})
+}

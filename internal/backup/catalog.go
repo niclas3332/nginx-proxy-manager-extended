@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -306,14 +307,15 @@ WHERE k.contype = 'f' AND c.relnamespace = current_schema()::regnamespace`,
 }
 
 // DumpFilter returns the row filter a dump of t needs (nil = all rows): an_kv drops the daily salts, kv drops the
-// fleet.* keys (fleet state belongs to the instance, never to a backup) and the installation ID (one per installation).
+// fleet.* keys (fleet state belongs to the instance, never to a backup) and the installation IDs (one per installation;
+// the manifest names them).
 func DumpFilter(t Table) func(row []any) bool {
 	if t.Name != "an_kv" && t.Name != "kv" {
 		return nil
 	}
-	prefix, skip := "salt:", ""
+	prefix, skip := "salt:", []string{}
 	if t.Name == "kv" {
-		prefix, skip = "fleet.", store.InstallationIDKey
+		prefix, skip = "fleet.", []string{store.InstallationIDKey, store.PreviousInstallationIDsKey}
 	}
 	idx := -1
 	for i, c := range t.Columns {
@@ -326,6 +328,6 @@ func DumpFilter(t Table) func(row []any) bool {
 	}
 	return func(row []any) bool {
 		k, _ := row[idx].(string)
-		return !strings.HasPrefix(k, prefix) && (skip == "" || k != skip)
+		return !strings.HasPrefix(k, prefix) && !slices.Contains(skip, k)
 	}
 }

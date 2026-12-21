@@ -694,25 +694,14 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	domainsSvc := domainexp.New(domainexp.Options{Store: st, Hosts: svc, Audit: auditLog, Events: notifySvc,
 		Version: version.Version, Now: now, Log: log})
 	// DNS management: zones and records of the DNS credentials used for it (Cloudflare API, on request only).
-	// Host records carry this installation's ID (made once, never in backups); a legacy npme:local:<host> record counts
-	// as its own only for one of its hosts.
+	// Host records carry this installation's ID (made once, never in backups); a legacy npme:local:<host> record or one
+	// with the ID of a restored backup counts as its own only for one of its hosts.
 	installationID, err := st.InstallationID(ctx)
 	if err != nil {
 		return fmt.Errorf("installation ID: %w", err)
 	}
 	dnsSvc := dnsmgmt.New(dnsmgmt.Options{Store: st, Creds: certsSvc, Audit: auditLog, Now: now, Log: log,
-		InstallationID: installationID,
-		HostIDs: func(ctx context.Context) (map[string]bool, error) {
-			list, err := svc.ListHosts(ctx)
-			if err != nil {
-				return nil, err
-			}
-			ids := make(map[string]bool, len(list))
-			for _, h := range list {
-				ids[h.ID] = true
-			}
-			return ids, nil
-		}})
+		InstallationID: installationID, HostIDs: dnsmgmt.HostIDsFrom(svc)})
 	// Saved analytics filters (kv analytics.segments) and their alerts: local segments on this instance, fleet segments
 	// (controller only) summed over the instances through the live fan-out of get-analytics-split. Its Run stops with
 	// the producers: it publishes events, so it stops before the notify service.

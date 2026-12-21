@@ -199,7 +199,7 @@ func (e *Engine) apply(ctx context.Context, st *store.Store, p Pending, dir stri
 			cancel()
 			ctx = c
 		}
-		if err := e.replaceConfig(ctx, st, dir, p.StageID); err != nil {
+		if err := e.replaceConfig(ctx, st, dir, p.StageID, stage.Manifest.InstallationIDs); err != nil {
 			return false, err
 		}
 		if e.applyFail == "after_commit" {
@@ -387,7 +387,7 @@ func (e *Engine) unswapSites(dir string) error {
 // replaceConfig is step (b): one transaction replaces every config table with the stage, keeps the live
 // backup.state and backup.last_restore, sets the admin port to network (F12), runs the app fix-up (Ruling 12) and
 // writes the commit marker.
-func (e *Engine) replaceConfig(ctx context.Context, st *store.Store, dir, stageID string) error {
+func (e *Engine) replaceConfig(ctx context.Context, st *store.Store, dir, stageID string, backupIDs []string) error {
 	// store.Open migrates the stage too, in case npme was updated between preparing and applying
 	stage, err := store.Open(ctx, config.DriverSQLite, "file:"+filepath.Join(dir, stageConfigDB))
 	if err != nil {
@@ -396,8 +396,9 @@ func (e *Engine) replaceConfig(ctx context.Context, st *store.Store, dir, stageI
 	defer stage.Close()
 	src := stage.DB
 	kept := map[string]*string{}
-	// the installation ID belongs to this installation (never in a backup), a restore keeps it
-	for _, k := range []string{StateKey, LastRestoreKey, store.InstallationIDKey} {
+	// the installation IDs belong to this installation (never in a backup), a restore keeps them and adds the
+	// backup's IDs to the previous ones (below)
+	for _, k := range []string{StateKey, LastRestoreKey, store.InstallationIDKey, store.PreviousInstallationIDsKey} {
 		v, ok, err := st.KVGet(ctx, k)
 		if err != nil {
 			return err
@@ -454,6 +455,18 @@ func (e *Engine) replaceConfig(ctx context.Context, st *store.Store, dir, stageI
 			if err := st.KVSetTx(ctx, tx, k, *v); err != nil {
 				return err
 			}
+		}
+	}
+	if len(backupIDs) > 0 {
+		own, prev := "", ""
+		if v := kept[store.InstallationIDKey]; v != nil {
+			own = *v
+		}
+		if v := kept[store.PreviousInstallationIDsKey]; v != nil {
+			prev = *v
+		}
+		if err := st.KVSetTx(ctx, tx, store.PreviousInstallationIDsKey, store.MergePreviousInstallationIDs(prev, own, backupIDs)); err != nil {
+			return err
 		}
 	}
 	if err := st.KVSetTx(ctx, tx, adminnet.AccessKey, string(adminnet.AccessNetwork)); err != nil {
