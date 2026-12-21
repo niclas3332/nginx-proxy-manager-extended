@@ -9,9 +9,12 @@ import { QueryState } from "../../components/QueryState";
 import { Badge } from "../../components/ui/badge";
 import { Card, CardContent, CardHeader } from "../../components/ui/card";
 import { Skeleton } from "../../components/ui/skeleton";
+import { Table, TBody, TD, TH, THead, TR } from "../../components/ui/table";
 import { formatDateTime, formatRelative } from "../../lib/format";
 import { problemCode } from "../../lib/problem";
-import { ikey, useInstance } from "../fleet/instance";
+import { ikey, instancePath, useInstance } from "../fleet/instance";
+import { Link } from "react-router";
+import { useFleetInstances, useLiveFleet, useSelection } from "../fleet/lists";
 
 export type NginxStatus = components["schemas"]["NginxStatusBody"];
 
@@ -125,10 +128,107 @@ function StatusList({ s }: { s: NginxStatus }) {
   );
 }
 
-/** nginx process status: running, PID, reloads, restarts, last error, active config generation. */
+const pickStatus = (b: unknown) => [b as NginxStatus];
+
+/** Text of an instance whose nginx state is unknown (no answer, nginx off, no permission). */
+function missingText(error: string | undefined): string {
+  if (error === notManagedCode) return "Not managed (NPME_NGINX=off)";
+  if (error === "instance_offline") return "Instance offline";
+  if (error === "instance_timeout") return "No answer in time";
+  if (error === "missing_scope" || error === "instance_missing_scope") return "No permission";
+  return error ? `Unknown (${error})` : "Unknown";
+}
+
+/** The nginx state of every instance (get-fleet-live nginx-status), one row each; the name opens the instance's Settings. */
+function FleetNginxTable() {
+  const { query, instances } = useLiveFleet<NginxStatus>("nginx-status", {}, pickStatus, { key: qk.nginxStatus, refetchInterval: 30_000 });
+  return (
+    <QueryState query={query} loading={<Skeleton className="h-24" />} isEmpty={() => false}>
+      {(items) => {
+        const byId = new Map(items.map((x) => [x._instance ?? "local", x]));
+        return (
+          <div className="space-y-3">
+            <Table>
+              <THead>
+                <tr>
+                  <TH>Instance</TH>
+                  <TH>State</TH>
+                  <TH className="hidden sm:table-cell">Last reload</TH>
+                  <TH className="hidden sm:table-cell">Restarts</TH>
+                  <TH className="hidden md:table-cell">Config generation</TH>
+                </tr>
+              </THead>
+              <TBody>
+                {(instances ?? []).map((i) => {
+                  const s = byId.get(i.id);
+                  return (
+                    <TR key={i.id}>
+                      <TD>
+                        <Link to={i.ref === null ? "/settings?instance=local" : `/settings?instance=${encodeURIComponent(i.ref)}`} className="font-medium hover:underline">
+                          {i.name}
+                        </Link>
+                      </TD>
+                      <TD>
+                        {s ? (
+                          <span className="flex flex-wrap items-center gap-1.5">
+                            <Badge tone={s.running ? "ok" : "danger"} dot>
+                              {s.running ? "Running" : "Not running"}
+                            </Badge>
+                            {s.last_reload_error && <Badge tone="danger">Last reload failed</Badge>}
+                          </span>
+                        ) : (
+                          <span className="text-[13px] text-muted">{missingText(i.error)}</span>
+                        )}
+                      </TD>
+                      <TD className="hidden text-[13px] sm:table-cell">{s?.last_reload ? formatRelative(s.last_reload) : "–"}</TD>
+                      <TD className="hidden tabular-nums sm:table-cell">{s ? s.restarts : "–"}</TD>
+                      <TD className="hidden max-w-48 truncate font-mono text-[12px] md:table-cell">{s?.generation || "–"}</TD>
+                    </TR>
+                  );
+                })}
+              </TBody>
+            </Table>
+            {items
+              .filter((s) => s.last_reload_error)
+              .map((s) => (
+                <div key={s._instance ?? "local"} className="space-y-2">
+                  <p className="text-sm font-medium text-danger">
+                    The last reload on {s._instanceName} failed. nginx still runs the previous config.{" "}
+                    <Link to={instancePath(s._instance, "/system")} className="font-normal underline underline-offset-2">
+                      System
+                    </Link>
+                  </p>
+                  <CodeBlock text={s.last_reload_error!} copy />
+                </div>
+              ))}
+          </div>
+        );
+      }}
+    </QueryState>
+  );
+}
+
+/**
+ * nginx process status: running, PID, reloads, restarts, last error, active config generation. Under All on a
+ * controller one row per instance.
+ */
 export function NginxStatusCard() {
-  const status = useNginxStatus();
+  const inst = useInstance();
+  const fleet = useFleetInstances();
+  const sel = useSelection();
+  const all = inst === null && fleet.isController && sel.value === "all";
+  const status = useNginxStatus(!all);
   const notManaged = isNginxNotManaged(status.error);
+  if (all) {
+    return (
+      <Card>
+        <CardHeader title="nginx" description="The web server of every instance. Pick an instance to see its process details." />
+        <CardContent>
+          <FleetNginxTable />
+        </CardContent>
+      </Card>
+    );
+  }
   return (
     <Card>
       <CardHeader title="nginx" description="The web server that answers requests for your hosts. npme starts it, writes its config and reloads it after each change." />
