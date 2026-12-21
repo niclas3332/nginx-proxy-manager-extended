@@ -46,6 +46,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/scanner"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/secretbox"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/security"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/segments"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/sites"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/uptime"
@@ -183,6 +184,7 @@ func newFixtureEvents(t *testing.T, withUser bool, pub events.Publisher) *fixtur
 	d.Fleet = fleet.NewService(fleet.ServiceOptions{Repo: fleetstore.NewRepo(s, now), Identity: fleetKey,
 		Controller: fleet.NewController(fleet.ControllerOptions{Repo: fleetstore.NewRepo(s, now), Identity: fleetKey, Audit: d.Audit, Log: log}),
 		Audit:      d.Audit, Now: now, AdminHost: d.AdminHostDomain})
+	d.Segments = segments.New(segments.Options{Store: s, Audit: d.Audit, Events: d.Events, Role: d.Fleet.Role, Now: now, Log: log})
 	restarts := &atomic.Int32{}
 	d.Backups = fixtureBackups(t, s, dbPath, d, log, restarts)
 	h, a := New(d)

@@ -30,6 +30,7 @@ var LiveOps = []LiveOp{
 	{"get-analytics-timeseries", "/api/v1/analytics/timeseries", liveAnalyticsTimeout},
 	{"get-analytics-top", "/api/v1/analytics/top/{dimension}", liveAnalyticsTimeout},
 	{"get-analytics-values", "/api/v1/analytics/values/{dimension}", liveAnalyticsTimeout},
+	{"get-analytics-split", "/api/v1/analytics/split", liveAnalyticsTimeout},
 	{"list-analytics-requests", "/api/v1/analytics/requests", liveAnalyticsTimeout},
 	{"list-audit", "/api/v1/audit", liveTimeout},
 	{"list-errors", "/api/v1/errors", liveTimeout},

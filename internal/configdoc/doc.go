@@ -1,8 +1,9 @@
 // Package configdoc is the YAML config document of npme (apiVersion npme/v2, kind Config; npme/v1 is still read): the
 // export of networks, proxy profiles, access lists, DNS credentials, certificates and hosts, its strict parser and the
 // import plan that matches the document objects to the stored ones by natural keys. YAML v2 adds sites, apps, git
-// sources, notifications, uptime and settings, which run through the REST operations in process (REST). References
-// between objects use names, never IDs. Field names are the snake_case JSON names of the REST bodies.
+// sources, notifications, uptime, saved analytics filters (segments) and settings, which run through the REST
+// operations in process (REST). References between objects use names, never IDs. Field names are the snake_case JSON
+// names of the REST bodies.
 package configdoc
 
 import (
@@ -52,6 +53,7 @@ type Doc struct {
 	GitSources    []GitSource               `yaml:"git_sources,omitempty"`
 	Notifications *Notifications            `yaml:"notifications,omitempty"`
 	Uptime        *Uptime                   `yaml:"uptime,omitempty"`
+	Segments      []Segment                 `yaml:"segments,omitempty"`
 	Settings      map[string]map[string]any `yaml:"settings,omitempty"`
 	Hosts         []Host                    `yaml:"hosts,omitempty"`
 }
@@ -439,7 +441,7 @@ func quote(s string) string {
 }
 
 // v2Sections are the top-level keys a document needs apiVersion npme/v2 for.
-var v2Sections = []string{"sites", "apps", "git_sources", "notifications", "uptime", "settings"}
+var v2Sections = []string{"sites", "apps", "git_sources", "notifications", "uptime", "segments", "settings"}
 
 // checkHeader checks apiVersion and kind before the fields are decoded, so a document of another version gets a
 // version error instead of unknown-field errors. A v1 document with a v2 section is refused.

@@ -110,6 +110,74 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/analytics/segments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the saved analytics filters
+         * @description Every saved filter (segment): its conditions, host, bots, traffic, default range, dashboard pin, comparison and alert. Needs analytics:read on all resources. On a fleet controller the list also holds the fleet saved filters (fleet: true), which the UI applies to every instance under All through the live operations. Saved filters are shared by all admins of the instance.
+         */
+        get: operations["list-analytics-segments"];
+        put?: never;
+        /**
+         * Save an analytics filter
+         * @description At most 100 saved filters (422 invalid_input). A name another saved filter has is 409 segment_exists; a bad condition is 422 invalid_input naming filters[i]; fleet: true outside a fleet controller is 409 fleet_wrong_role. Needs settings:write on all resources. Recorded in the audit log as analytics_segment.created. Saved filters are shared by all admins of the instance.
+         */
+        post: operations["create-analytics-segment"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/analytics/segments/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Change a saved analytics filter
+         * @description Replaces the saved filter (404 segment_not_found). Same checks as create-analytics-segment. Needs settings:write on all resources. Recorded in the audit log as analytics_segment.updated. Saved filters are shared by all admins of the instance.
+         */
+        put: operations["update-analytics-segment"];
+        post?: never;
+        /**
+         * Delete a saved analytics filter
+         * @description Deletes the saved filter (404 segment_not_found) and resolves its open alert. Needs settings:write on all resources. Recorded in the audit log as analytics_segment.deleted.
+         */
+        delete: operations["delete-analytics-segment"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/analytics/split": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the status split of a range
+         * @description Requests, visitors and requests per status class (2xx, 3xx, 4xx with 403 and 404, 5xx) of a range, with one point per bucket (the step of get-analytics-timeseries). The status classes come from the rollups; 403 and 404 only from raw rows, so they are null when the range starts before the raw retention. With a raw-only filter every number comes from raw rows (source raw; 422 range_outside_raw_retention when from is before the raw retention). With compare=true, previous holds the range of the same length that ends where this one starts (same step; left out when a raw-only filter cannot read it). The saved filters (segments) use it for their dashboard cards; on a fleet controller it is a live operation, so under All a card is the sum over the instances.
+         */
+        get: operations["get-analytics-split"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/analytics/summary": {
         parameters: {
             query?: never;
@@ -1917,7 +1985,7 @@ export interface paths {
         };
         /**
          * Ask every instance now
-         * @description Runs a live read operation (get-analytics-summary, get-analytics-timeseries, get-analytics-top, get-analytics-values, list-analytics-requests, list-audit, list-errors, list-error-groups, get-error-timeseries, list-notification-events, list-security-findings, list-uptime-incidents, get-uptime-overview, get-scanner-status, list-scanner-blocks, check-ip-block, list-crowdsec-decisions, get-crowdsec-status, get-crowdsec-analytics, list-crowdsec-history, list-scanner-allow-list, list-tokens, list-builds, list-error-incidents, get-apps-system, list-runtimes, get-sites-settings, get-uptime-settings, list-backups, list-proxy-profile-suggestions, get-system-status, get-system-history) on this instance and, on a controller, on every selected online instance in parallel (5 s per instance, analytics 15 s; errors instance_offline, instance_timeout, response_too_large). Every query parameter except instance, cursors and dimension is passed to the operation. Remote instances run it with the caller's scopes on all resources. An instance of another npme version is not asked when the query has filter conditions (filter) or a traffic class (traffic): its entry has error instance_outdated.
+         * @description Runs a live read operation (get-analytics-summary, get-analytics-timeseries, get-analytics-top, get-analytics-values, get-analytics-split, list-analytics-requests, list-audit, list-errors, list-error-groups, get-error-timeseries, list-notification-events, list-security-findings, list-uptime-incidents, get-uptime-overview, get-scanner-status, list-scanner-blocks, check-ip-block, list-crowdsec-decisions, get-crowdsec-status, get-crowdsec-analytics, list-crowdsec-history, list-scanner-allow-list, list-tokens, list-builds, list-error-incidents, get-apps-system, list-runtimes, get-sites-settings, get-uptime-settings, list-backups, list-proxy-profile-suggestions, get-system-status, get-system-history) on this instance and, on a controller, on every selected online instance in parallel (5 s per instance, analytics 15 s; errors instance_offline, instance_timeout, response_too_large). Every query parameter except instance, cursors and dimension is passed to the operation. Remote instances run it with the caller's scopes on all resources. An instance of another npme version is not asked when the query has filter conditions (filter) or a traffic class (traffic): its entry has error instance_outdated.
          */
         get: operations["get-fleet-live"];
         put?: never;
@@ -4928,6 +4996,117 @@ export interface components {
             /** @description true when the stored settings could not be read at start: no requests are stored (global level off) until valid settings are saved */
             stored_invalid: boolean;
         };
+        AnalyticsSplitBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/AnalyticsSplitBody.json
+             */
+            readonly $schema?: string;
+            /**
+             * Format: int64
+             * @description Start of the range read: from aligned down to the step (unix ms)
+             */
+            from: number;
+            /** @description true when some traffic class was left out (see the traffic parameter); absent otherwise */
+            hidden?: boolean;
+            /** @description Every bucket from from to to, oldest first; buckets without requests have zeros */
+            points: components["schemas"]["AnalyticsSplitPointBody"][] | null;
+            /** @description With compare=true: the range of the same length that ends where this one starts (same step) */
+            previous?: components["schemas"]["AnalyticsSplitPart"];
+            /** Format: int64 */
+            requests: number;
+            /** @description rollup (requests, classes and points from the rollups; 403 and 404 from raw rows) or raw (every number from raw rows: a raw-only filter) */
+            source: string;
+            status: components["schemas"]["AnalyticsSplitStatusBody"];
+            /** @description minute, hour or day (as for get-analytics-timeseries) */
+            step: string;
+            /**
+             * Format: int64
+             * @description End of the range (unix ms, exclusive)
+             */
+            to: number;
+            /**
+             * Format: int64
+             * @description Unique visitors without bots, counted like get-analytics-summary; null where unknown
+             */
+            visitors: number | null;
+        };
+        AnalyticsSplitPart: {
+            /**
+             * Format: int64
+             * @description Start of the range read: from aligned down to the step (unix ms)
+             */
+            from: number;
+            /** @description Every bucket from from to to, oldest first; buckets without requests have zeros */
+            points: components["schemas"]["AnalyticsSplitPointBody"][] | null;
+            /** Format: int64 */
+            requests: number;
+            /** @description rollup (requests, classes and points from the rollups; 403 and 404 from raw rows) or raw (every number from raw rows: a raw-only filter) */
+            source: string;
+            status: components["schemas"]["AnalyticsSplitStatusBody"];
+            /** @description minute, hour or day (as for get-analytics-timeseries) */
+            step: string;
+            /**
+             * Format: int64
+             * @description End of the range (unix ms, exclusive)
+             */
+            to: number;
+            /**
+             * Format: int64
+             * @description Unique visitors without bots, counted like get-analytics-summary; null where unknown
+             */
+            visitors: number | null;
+        };
+        AnalyticsSplitPointBody: {
+            /** Format: int64 */
+            requests: number;
+            /** Format: int64 */
+            s2xx: number;
+            /** Format: int64 */
+            s3xx: number;
+            /** Format: int64 */
+            s4xx: number;
+            /** Format: int64 */
+            s5xx: number;
+            /**
+             * Format: int64
+             * @description Bucket start (unix ms)
+             */
+            t: number;
+        };
+        AnalyticsSplitStatusBody: {
+            /**
+             * Format: int64
+             * @description 2xx responses
+             */
+            s2xx: number;
+            /**
+             * Format: int64
+             * @description 3xx responses
+             */
+            s3xx: number;
+            /**
+             * Format: int64
+             * @description 403 responses, from raw rows only: null when the range starts before the raw retention
+             */
+            s403: number | null;
+            /**
+             * Format: int64
+             * @description 404 responses, from raw rows only: null when the range starts before the raw retention
+             */
+            s404: number | null;
+            /**
+             * Format: int64
+             * @description 4xx responses (403 and 404 included)
+             */
+            s4xx: number;
+            /**
+             * Format: int64
+             * @description 5xx responses
+             */
+            s5xx: number;
+        };
         AnalyticsSummaryBody: {
             /**
              * Format: uri
@@ -6471,6 +6650,11 @@ export interface components {
             notification_rules: number;
             /** Format: int64 */
             proxy_profiles: number;
+            /**
+             * Format: int64
+             * @description Saved analytics filters
+             */
+            segments: number;
             /** Format: int64 */
             settings: number;
             /** Format: int64 */
@@ -9169,6 +9353,16 @@ export interface components {
             /** @description The live version; empty when nothing is deployed */
             version_id: string;
         };
+        ListSegmentsOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/ListSegmentsOutputBody.json
+             */
+            readonly $schema?: string;
+            /** @description Oldest first; local and (on a fleet controller) fleet saved filters */
+            segments: components["schemas"]["SegmentOutBody"][] | null;
+        };
         ListSiteVersionsOutputBody: {
             /**
              * Format: uri
@@ -11352,6 +11546,112 @@ export interface components {
             published?: string;
             references: components["schemas"]["OsvReferenceBody"][] | null;
             summary: string;
+        };
+        SegmentAlertBody: {
+            /** @description Evaluate the alert every 5 minutes and raise analytics.segment_alert */
+            enabled: boolean;
+            /**
+             * @description requests, share_2xx, share_4xx, share_403, share_404 or share_5xx (a share is the percent of the requests)
+             * @example share_403
+             */
+            metric: string;
+            /**
+             * Format: int64
+             * @description Shares only: a window with fewer requests is not evaluated (1 to 1000000, default 20)
+             * @example 20
+             */
+            min_requests?: number;
+            /**
+             * @description above or below
+             * @example above
+             */
+            op: string;
+            /**
+             * Format: double
+             * @description Requests (0 or more) or percent (0 to 100)
+             * @example 20
+             */
+            threshold: number;
+            /**
+             * Format: int64
+             * @description The window the alert reads: the last 15 to 1440 minutes (default 60)
+             * @example 60
+             */
+            window_minutes?: number;
+        };
+        SegmentBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/SegmentBody.json
+             */
+            readonly $schema?: string;
+            /** @description Optional alert (event analytics.segment_alert) */
+            alert?: components["schemas"]["SegmentAlertBody"];
+            /** @description include (default), exclude or only */
+            bots?: string;
+            /** @description The card compares with the previous range of the same length */
+            compare?: boolean;
+            /**
+             * @description Filter conditions in the form of the filter parameter of the analytics queries (field:op:values), at most 20
+             * @example [
+             *       "domain:is:example.com",
+             *       "browser:is:Java"
+             *     ]
+             */
+            filters?: string[] | null;
+            /** @description Fleet controller only (else 409 fleet_wrong_role): the saved filter runs on every instance under All and its alert sums the instances */
+            fleet?: boolean;
+            /** @description Only this host: a host ID, or _ for the default server. A fleet saved filter names a host of one instance as <instance ID>:<host ID> (local:<host ID> for the controller), or _ for the default servers of all instances. */
+            host?: string;
+            /**
+             * @description 1 to 100 characters, unique (case-insensitive)
+             * @example Retro plugin
+             */
+            name: string;
+            /** @description Show a card on the dashboard */
+            pinned?: boolean;
+            /** @description Default range: 24h, 7d (default), 30d or 90d */
+            range?: string;
+            /** @description Traffic classes as for the traffic parameter: empty (the analytics settings decide), all, remote or local */
+            traffic?: string;
+        };
+        SegmentOutBody: {
+            /** @description Absent without an alert */
+            alert?: components["schemas"]["SegmentAlertBody"];
+            bots: string;
+            compare: boolean;
+            /**
+             * Format: int64
+             * @description Unix ms
+             */
+            created_at: number;
+            filters: string[] | null;
+            /** @description A fleet saved filter (kept on the fleet controller, runs on every instance under All) */
+            fleet: boolean;
+            host: string;
+            id: string;
+            name: string;
+            pinned: boolean;
+            range: string;
+            traffic: string;
+            /**
+             * Format: int64
+             * @description Unix ms
+             */
+            updated_at: number;
+            /** @description Who saved it last */
+            updated_by: string;
+        };
+        SegmentOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/SegmentOutputBody.json
+             */
+            readonly $schema?: string;
+            dry_run: boolean;
+            segment: components["schemas"]["SegmentOutBody"];
         };
         SessionOutputBody: {
             /**
@@ -13778,6 +14078,209 @@ export interface operations {
                 };
                 content: {
                     "text/csv": string;
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "list-analytics-segments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ListSegmentsOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "create-analytics-segment": {
+        parameters: {
+            query?: {
+                /** @description Validate the saved filter without saving it */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SegmentBody"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SegmentOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "update-analytics-segment": {
+        parameters: {
+            query?: {
+                /** @description Validate the saved filter without saving it */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SegmentBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SegmentOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "delete-analytics-segment": {
+        parameters: {
+            query?: {
+                /** @description Validate and render the change without saving it */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SegmentOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "get-analytics-split": {
+        parameters: {
+            query?: {
+                /** @description Start of the range (inclusive): unix ms or RFC 3339. Default: to minus 24 h. */
+                from?: string;
+                /** @description End of the range (exclusive): unix ms or RFC 3339. Default: now. */
+                to?: string;
+                /** @description Only this host ID; _ is the default server (requests for unknown domains). Tokens need analytics:read on the host. */
+                host?: string;
+                /** @description Only this domain; _ is the default server */
+                domain?: string;
+                /** @description Only this ISO 3166-1 alpha-2 country code */
+                country?: string;
+                /** @description Only this status class: 1..5 (1xx..5xx); 0 or omitted: any */
+                status_class?: string;
+                /** @description include (default), exclude or only */
+                bots?: string;
+                /** @description Only this path (exact match, without query string). Raw-only filter: needs a range inside the raw retention. */
+                path?: string;
+                /** @description Only requests with a referrer from this domain. Raw-only filter: needs a range inside the raw retention. */
+                referrer_domain?: string;
+                /** @description Only this browser name. Raw-only filter: needs a range inside the raw retention. */
+                browser?: string;
+                /** @description Only this operating system name. Raw-only filter: needs a range inside the raw retention. */
+                os?: string;
+                /** @description Only this device type: desktop, mobile, tablet, bot or other. Raw-only filter: needs a range inside the raw retention. */
+                device?: string;
+                /** @description Only this autonomous system number (decimal, 1 or more). Raw-only filter: needs a range inside the raw retention. */
+                asn?: string;
+                /** @description Only this client IP, or the CIDR of a truncated IP as shown in the request list; never matches rows without a stored IP. Raw-only filter: needs a range inside the raw retention. */
+                ip?: string;
+                /** @description Only this status code (100..599). Raw-only filter: needs a range inside the raw retention. */
+                status?: string;
+                /** @description Traffic classes: empty (default) = every class the analytics settings do not hide (hide: own, special, checks), all, remote (requests from other addresses, also to honeypot hosts) or local (special addresses, own addresses and npme's checks). Every table holds the class, so it never needs raw rows. Answers say hidden: true when some class was left out. */
+                traffic?: string;
+                /** @description Filter conditions field:op:values, repeat the parameter for more (at most 20, each at most 4096 characters). All conditions and the single filters above must match (AND); the values of one condition are alternatives (OR), separated by commas (\, is a comma and \\ a backslash inside a value; at most 20 values). Fields and operators: domain, path, referrer_domain, browser, os, method, user_agent: is, not, contains, prefix (contains and prefix ignore case); status, asn: is, not, between (two values low,high); country, device, bot (true or false), status_class (1..5), ip (an address or a CIDR; a CIDR also matches truncated IPs inside it; not keeps rows without IP): is, not. not means none of the values. domain conditions and country, status_class and bot conditions also work on daily data; every other condition is raw-only and needs a range inside the raw retention. */
+                filter?: string[] | null;
+                /** @description true: also return previous, the range of the same length right before */
+                compare?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AnalyticsSplitBody"];
                 };
             };
             /** @description Error */

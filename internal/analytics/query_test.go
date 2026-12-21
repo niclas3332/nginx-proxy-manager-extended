@@ -578,3 +578,105 @@ func TestTrafficClassQueries(t *testing.T) {
 		}
 	})
 }
+
+func TestSplit(t *testing.T) {
+	storetest.ForEachDSN(t, func(t *testing.T, driver config.DBDriver, dsn string) {
+		d := openTestDB(t, driver, dsn)
+		ctx := context.Background()
+		w := NewWriter(d, metrics.New(), nil)
+		startWriter(t, w)
+		now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+		clock := func() time.Time { return now }
+		row := func(at time.Time, path string, status int, visitor int64) Row {
+			return Row{Request: Request{TS: at.UnixMilli(), HostID: "h1", Domain: "example.com", Method: "GET", Path: path, Status: status},
+				IPState: 2, Visitor: visitor}
+		}
+		w.Enqueue(row(now.Add(-30*time.Minute), "/a", 200, 1))
+		w.Enqueue(row(now.Add(-20*time.Minute), "/a", 403, 2))
+		w.Enqueue(row(now.Add(-10*time.Minute), "/b", 404, 2))
+		w.Enqueue(row(now.Add(-5*time.Minute), "/b", 502, 3))
+		old := time.Date(2026, 10, 17, 10, 0, 0, 0, time.UTC) // 60 days ago: beyond the raw retention of 30 days
+		w.Enqueue(row(old, "/a", 403, 4))
+		w.Enqueue(row(old, "/a", 301, 5))
+		syncWriter(t, w)
+		j := NewJobs(d, w, clock, nil, nil)
+		if err := j.Rollup(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if err := j.CloseDays(ctx); err != nil {
+			t.Fatal(err)
+		}
+		q := NewQuery(d, clock, nil)
+		want := func(name string, s Split, source string, req, s2, s3, s4, s5 int64, codes bool) {
+			t.Helper()
+			st := s.Status
+			if s.Source != source || s.Requests != req || st.S2xx != s2 || st.S3xx != s3 || st.S4xx != s4 || st.S5xx != s5 {
+				t.Fatalf("%s: %+v status %+v", name, s, st)
+			}
+			if codes != (st.S403 != nil && st.S404 != nil) || (st.S403 == nil) != (st.S404 == nil) {
+				t.Fatalf("%s: 403/404 = %v/%v, want known %v", name, st.S403, st.S404, codes)
+			}
+			var sum int64
+			for _, p := range s.Points {
+				sum += p.Requests
+			}
+			if sum != req {
+				t.Fatalf("%s: points sum %d, want %d", name, sum, req)
+			}
+		}
+
+		hour := Filter{From: now.Add(-time.Hour), To: now}
+		s, err := q.Split(ctx, hour, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		want("rollup", s, "rollup", 4, 1, 0, 2, 1, true)
+		if *s.Status.S403 != 1 || *s.Status.S404 != 1 || s.Step != "minute" || len(s.Points) != 60 || s.Visitors == nil || *s.Visitors != 3 {
+			t.Fatalf("rollup: %+v", s)
+		}
+
+		rawF := hour
+		rawF.Conds = []Cond{{Field: "path", Op: OpPrefix, Values: []string{"/"}}}
+		s, err = q.Split(ctx, rawF, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		want("raw", s, "raw", 4, 1, 0, 2, 1, true)
+		if *s.Status.S403 != 1 || *s.Status.S404 != 1 {
+			t.Fatalf("raw: %+v", s.Status)
+		}
+		rawF.Conds = []Cond{{Field: "path", Op: OpIs, Values: []string{"/b"}}}
+		if s, err = q.Split(ctx, rawF, ""); err != nil || s.Requests != 2 || *s.Status.S404 != 1 || *s.Status.S403 != 0 {
+			t.Fatalf("raw /b: %+v, err %v", s, err)
+		}
+
+		// beyond the raw retention: classes from the rollups, 403 and 404 unknown
+		oldDay := Filter{From: old.Truncate(24 * time.Hour), To: old.Truncate(24 * time.Hour).Add(24 * time.Hour)}
+		s, err = q.Split(ctx, oldDay, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		want("old day", s, "rollup", 2, 0, 1, 1, 0, false)
+
+		// day buckets over the whole range (the daily rollups), 403/404 unknown because it starts before the raw retention
+		long := Filter{From: now.Add(-200 * 24 * time.Hour), To: now}
+		s, err = q.Split(ctx, long, "")
+		if err != nil || s.Step != "day" {
+			t.Fatalf("long: %+v, err %v", s, err)
+		}
+		want("long", s, "rollup", 6, 1, 1, 3, 1, false)
+
+		oldRaw := oldDay
+		oldRaw.Conds = rawF.Conds
+		if _, err := q.Split(ctx, oldRaw, ""); !errors.Is(err, ErrOutsideRawRetention) {
+			t.Fatalf("old raw: err %v", err)
+		}
+		// a forced step (the previous range of a comparison)
+		if s, err = q.Split(ctx, hour, "hour"); err != nil || s.Step != "hour" || s.Requests != 4 {
+			t.Fatalf("forced hour: %+v, err %v", s, err)
+		}
+		if _, err := q.Split(ctx, hour, "week"); err == nil {
+			t.Fatal("unknown step accepted")
+		}
+	})
+}

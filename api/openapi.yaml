@@ -790,6 +790,178 @@ components:
         - raw_retention_days
         - bots
       type: object
+    AnalyticsSplitBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/AnalyticsSplitBody.json
+          format: uri
+          readOnly: true
+          type: string
+        from:
+          description: "Start of the range read: from aligned down to the step (unix ms)"
+          format: int64
+          type: integer
+        hidden:
+          description: true when some traffic class was left out (see the traffic parameter); absent otherwise
+          type: boolean
+        points:
+          description: Every bucket from from to to, oldest first; buckets without requests have zeros
+          items:
+            $ref: "#/components/schemas/AnalyticsSplitPointBody"
+          type:
+            - array
+            - "null"
+        previous:
+          $ref: "#/components/schemas/AnalyticsSplitPart"
+          description: "With compare=true: the range of the same length that ends where this one starts (same step)"
+        requests:
+          format: int64
+          type: integer
+        source:
+          description: "rollup (requests, classes and points from the rollups; 403 and 404 from raw rows) or raw (every number from raw rows: a raw-only filter)"
+          type: string
+        status:
+          $ref: "#/components/schemas/AnalyticsSplitStatusBody"
+        step:
+          description: minute, hour or day (as for get-analytics-timeseries)
+          type: string
+        to:
+          description: End of the range (unix ms, exclusive)
+          format: int64
+          type: integer
+        visitors:
+          description: Unique visitors without bots, counted like get-analytics-summary; null where unknown
+          format: int64
+          type:
+            - integer
+            - "null"
+      required:
+        - from
+        - to
+        - step
+        - source
+        - requests
+        - visitors
+        - status
+        - points
+      type: object
+    AnalyticsSplitPart:
+      additionalProperties: false
+      properties:
+        from:
+          description: "Start of the range read: from aligned down to the step (unix ms)"
+          format: int64
+          type: integer
+        points:
+          description: Every bucket from from to to, oldest first; buckets without requests have zeros
+          items:
+            $ref: "#/components/schemas/AnalyticsSplitPointBody"
+          type:
+            - array
+            - "null"
+        requests:
+          format: int64
+          type: integer
+        source:
+          description: "rollup (requests, classes and points from the rollups; 403 and 404 from raw rows) or raw (every number from raw rows: a raw-only filter)"
+          type: string
+        status:
+          $ref: "#/components/schemas/AnalyticsSplitStatusBody"
+        step:
+          description: minute, hour or day (as for get-analytics-timeseries)
+          type: string
+        to:
+          description: End of the range (unix ms, exclusive)
+          format: int64
+          type: integer
+        visitors:
+          description: Unique visitors without bots, counted like get-analytics-summary; null where unknown
+          format: int64
+          type:
+            - integer
+            - "null"
+      required:
+        - from
+        - to
+        - step
+        - source
+        - requests
+        - visitors
+        - status
+        - points
+      type: object
+    AnalyticsSplitPointBody:
+      additionalProperties: false
+      properties:
+        requests:
+          format: int64
+          type: integer
+        s2xx:
+          format: int64
+          type: integer
+        s3xx:
+          format: int64
+          type: integer
+        s4xx:
+          format: int64
+          type: integer
+        s5xx:
+          format: int64
+          type: integer
+        t:
+          description: Bucket start (unix ms)
+          format: int64
+          type: integer
+      required:
+        - t
+        - requests
+        - s2xx
+        - s3xx
+        - s4xx
+        - s5xx
+      type: object
+    AnalyticsSplitStatusBody:
+      additionalProperties: false
+      properties:
+        s2xx:
+          description: 2xx responses
+          format: int64
+          type: integer
+        s3xx:
+          description: 3xx responses
+          format: int64
+          type: integer
+        s403:
+          description: "403 responses, from raw rows only: null when the range starts before the raw retention"
+          format: int64
+          type:
+            - integer
+            - "null"
+        s404:
+          description: "404 responses, from raw rows only: null when the range starts before the raw retention"
+          format: int64
+          type:
+            - integer
+            - "null"
+        s4xx:
+          description: 4xx responses (403 and 404 included)
+          format: int64
+          type: integer
+        s5xx:
+          description: 5xx responses
+          format: int64
+          type: integer
+      required:
+        - s2xx
+        - s3xx
+        - s4xx
+        - s403
+        - s404
+        - s5xx
+      type: object
     AnalyticsSummaryBody:
       additionalProperties: false
       properties:
@@ -3380,6 +3552,10 @@ components:
         proxy_profiles:
           format: int64
           type: integer
+        segments:
+          description: Saved analytics filters
+          format: int64
+          type: integer
         settings:
           format: int64
           type: integer
@@ -3406,6 +3582,7 @@ components:
         - notification_rules
         - uptime_monitors
         - status_pages
+        - segments
         - settings
       type: object
     ConfigItemBody:
@@ -8364,6 +8541,26 @@ components:
         - packages
         - truncated
       type: object
+    ListSegmentsOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/ListSegmentsOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        segments:
+          description: Oldest first; local and (on a fleet controller) fleet saved filters
+          items:
+            $ref: "#/components/schemas/SegmentOutBody"
+          type:
+            - array
+            - "null"
+      required:
+        - segments
+      type: object
     ListSiteVersionsOutputBody:
       additionalProperties: false
       properties:
@@ -12407,6 +12604,176 @@ components:
         - aliases
         - references
         - affected_ranges
+      type: object
+    SegmentAlertBody:
+      additionalProperties: false
+      properties:
+        enabled:
+          description: Evaluate the alert every 5 minutes and raise analytics.segment_alert
+          type: boolean
+        metric:
+          description: requests, share_2xx, share_4xx, share_403, share_404 or share_5xx (a share is the percent of the requests)
+          examples:
+            - share_403
+          type: string
+        min_requests:
+          description: "Shares only: a window with fewer requests is not evaluated (1 to 1000000, default 20)"
+          examples:
+            - 20
+          format: int64
+          type: integer
+        op:
+          description: above or below
+          examples:
+            - above
+          type: string
+        threshold:
+          description: Requests (0 or more) or percent (0 to 100)
+          examples:
+            - 20
+          format: double
+          type: number
+        window_minutes:
+          description: "The window the alert reads: the last 15 to 1440 minutes (default 60)"
+          examples:
+            - 60
+          format: int64
+          type: integer
+      required:
+        - enabled
+        - metric
+        - op
+        - threshold
+      type: object
+    SegmentBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/SegmentBody.json
+          format: uri
+          readOnly: true
+          type: string
+        alert:
+          $ref: "#/components/schemas/SegmentAlertBody"
+          description: Optional alert (event analytics.segment_alert)
+        bots:
+          description: include (default), exclude or only
+          type: string
+        compare:
+          description: The card compares with the previous range of the same length
+          type: boolean
+        filters:
+          description: Filter conditions in the form of the filter parameter of the analytics queries (field:op:values), at most 20
+          examples:
+            - - domain:is:example.com
+              - browser:is:Java
+          items:
+            type: string
+          maxItems: 20
+          type:
+            - array
+            - "null"
+        fleet:
+          description: "Fleet controller only (else 409 fleet_wrong_role): the saved filter runs on every instance under All and its alert sums the instances"
+          type: boolean
+        host:
+          description: "Only this host: a host ID, or _ for the default server. A fleet saved filter names a host of one instance as <instance ID>:<host ID> (local:<host ID> for the controller), or _ for the default servers of all instances."
+          maxLength: 512
+          type: string
+        name:
+          description: 1 to 100 characters, unique (case-insensitive)
+          examples:
+            - Retro plugin
+          maxLength: 100
+          type: string
+        pinned:
+          description: Show a card on the dashboard
+          type: boolean
+        range:
+          description: "Default range: 24h, 7d (default), 30d or 90d"
+          type: string
+        traffic:
+          description: "Traffic classes as for the traffic parameter: empty (the analytics settings decide), all, remote or local"
+          type: string
+      required:
+        - name
+      type: object
+    SegmentOutBody:
+      additionalProperties: false
+      properties:
+        alert:
+          $ref: "#/components/schemas/SegmentAlertBody"
+          description: Absent without an alert
+        bots:
+          type: string
+        compare:
+          type: boolean
+        created_at:
+          description: Unix ms
+          format: int64
+          type: integer
+        filters:
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        fleet:
+          description: A fleet saved filter (kept on the fleet controller, runs on every instance under All)
+          type: boolean
+        host:
+          type: string
+        id:
+          type: string
+        name:
+          type: string
+        pinned:
+          type: boolean
+        range:
+          type: string
+        traffic:
+          type: string
+        updated_at:
+          description: Unix ms
+          format: int64
+          type: integer
+        updated_by:
+          description: Who saved it last
+          type: string
+      required:
+        - id
+        - name
+        - filters
+        - host
+        - bots
+        - traffic
+        - range
+        - pinned
+        - compare
+        - fleet
+        - created_at
+        - updated_at
+        - updated_by
+      type: object
+    SegmentOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/SegmentOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        dry_run:
+          type: boolean
+        segment:
+          $ref: "#/components/schemas/SegmentOutBody"
+      required:
+        - segment
+        - dry_run
       type: object
     SessionOutputBody:
       additionalProperties: false
@@ -16644,6 +17011,338 @@ paths:
         - bearer: []
         - session: []
       summary: Export raw requests as CSV
+      tags:
+        - analytics
+  /api/v1/analytics/segments:
+    get:
+      description: "Every saved filter (segment): its conditions, host, bots, traffic, default range, dashboard pin, comparison and alert. Needs analytics:read on all resources. On a fleet controller the list also holds the fleet saved filters (fleet: true), which the UI applies to every instance under All through the live operations. Saved filters are shared by all admins of the instance."
+      operationId: list-analytics-segments
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListSegmentsOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: List the saved analytics filters
+      tags:
+        - analytics
+    post:
+      description: "At most 100 saved filters (422 invalid_input). A name another saved filter has is 409 segment_exists; a bad condition is 422 invalid_input naming filters[i]; fleet: true outside a fleet controller is 409 fleet_wrong_role. Needs settings:write on all resources. Recorded in the audit log as analytics_segment.created. Saved filters are shared by all admins of the instance."
+      operationId: create-analytics-segment
+      parameters:
+        - description: Validate the saved filter without saving it
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Validate the saved filter without saving it
+            type: boolean
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SegmentBody"
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SegmentOutputBody"
+          description: Created
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Save an analytics filter
+      tags:
+        - analytics
+  /api/v1/analytics/segments/{id}:
+    delete:
+      description: Deletes the saved filter (404 segment_not_found) and resolves its open alert. Needs settings:write on all resources. Recorded in the audit log as analytics_segment.deleted.
+      operationId: delete-analytics-segment
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+        - description: Validate and render the change without saving it
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Validate and render the change without saving it
+            type: boolean
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SegmentOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Delete a saved analytics filter
+      tags:
+        - analytics
+    put:
+      description: Replaces the saved filter (404 segment_not_found). Same checks as create-analytics-segment. Needs settings:write on all resources. Recorded in the audit log as analytics_segment.updated. Saved filters are shared by all admins of the instance.
+      operationId: update-analytics-segment
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+        - description: Validate the saved filter without saving it
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Validate the saved filter without saving it
+            type: boolean
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SegmentBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SegmentOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Change a saved analytics filter
+      tags:
+        - analytics
+  /api/v1/analytics/split:
+    get:
+      description: Requests, visitors and requests per status class (2xx, 3xx, 4xx with 403 and 404, 5xx) of a range, with one point per bucket (the step of get-analytics-timeseries). The status classes come from the rollups; 403 and 404 only from raw rows, so they are null when the range starts before the raw retention. With a raw-only filter every number comes from raw rows (source raw; 422 range_outside_raw_retention when from is before the raw retention). With compare=true, previous holds the range of the same length that ends where this one starts (same step; left out when a raw-only filter cannot read it). The saved filters (segments) use it for their dashboard cards; on a fleet controller it is a live operation, so under All a card is the sum over the instances.
+      operationId: get-analytics-split
+      parameters:
+        - description: "Start of the range (inclusive): unix ms or RFC 3339. Default: to minus 24 h."
+          explode: false
+          in: query
+          name: from
+          schema:
+            description: "Start of the range (inclusive): unix ms or RFC 3339. Default: to minus 24 h."
+            examples:
+              - "2026-12-15T00:00:00Z"
+            type: string
+        - description: "End of the range (exclusive): unix ms or RFC 3339. Default: now."
+          explode: false
+          in: query
+          name: to
+          schema:
+            description: "End of the range (exclusive): unix ms or RFC 3339. Default: now."
+            examples:
+              - "1765929600000"
+            type: string
+        - description: Only this host ID; _ is the default server (requests for unknown domains). Tokens need analytics:read on the host.
+          explode: false
+          in: query
+          name: host
+          schema:
+            description: Only this host ID; _ is the default server (requests for unknown domains). Tokens need analytics:read on the host.
+            maxLength: 512
+            type: string
+        - description: Only this domain; _ is the default server
+          explode: false
+          in: query
+          name: domain
+          schema:
+            description: Only this domain; _ is the default server
+            examples:
+              - example.com
+            maxLength: 512
+            type: string
+        - description: Only this ISO 3166-1 alpha-2 country code
+          explode: false
+          in: query
+          name: country
+          schema:
+            description: Only this ISO 3166-1 alpha-2 country code
+            examples:
+              - DE
+            maxLength: 512
+            type: string
+        - description: "Only this status class: 1..5 (1xx..5xx); 0 or omitted: any"
+          explode: false
+          in: query
+          name: status_class
+          schema:
+            description: "Only this status class: 1..5 (1xx..5xx); 0 or omitted: any"
+            examples:
+              - "5"
+            type: string
+        - description: include (default), exclude or only
+          explode: false
+          in: query
+          name: bots
+          schema:
+            description: include (default), exclude or only
+            examples:
+              - exclude
+            type: string
+        - description: "Only this path (exact match, without query string). Raw-only filter: needs a range inside the raw retention."
+          explode: false
+          in: query
+          name: path
+          schema:
+            description: "Only this path (exact match, without query string). Raw-only filter: needs a range inside the raw retention."
+            examples:
+              - /index.html
+            maxLength: 2048
+            type: string
+        - description: "Only requests with a referrer from this domain. Raw-only filter: needs a range inside the raw retention."
+          explode: false
+          in: query
+          name: referrer_domain
+          schema:
+            description: "Only requests with a referrer from this domain. Raw-only filter: needs a range inside the raw retention."
+            examples:
+              - www.example.test
+            maxLength: 2048
+            type: string
+        - description: "Only this browser name. Raw-only filter: needs a range inside the raw retention."
+          explode: false
+          in: query
+          name: browser
+          schema:
+            description: "Only this browser name. Raw-only filter: needs a range inside the raw retention."
+            examples:
+              - Chrome
+            maxLength: 512
+            type: string
+        - description: "Only this operating system name. Raw-only filter: needs a range inside the raw retention."
+          explode: false
+          in: query
+          name: os
+          schema:
+            description: "Only this operating system name. Raw-only filter: needs a range inside the raw retention."
+            examples:
+              - Windows
+            maxLength: 512
+            type: string
+        - description: "Only this device type: desktop, mobile, tablet, bot or other. Raw-only filter: needs a range inside the raw retention."
+          explode: false
+          in: query
+          name: device
+          schema:
+            description: "Only this device type: desktop, mobile, tablet, bot or other. Raw-only filter: needs a range inside the raw retention."
+            examples:
+              - mobile
+            maxLength: 512
+            type: string
+        - description: "Only this autonomous system number (decimal, 1 or more). Raw-only filter: needs a range inside the raw retention."
+          explode: false
+          in: query
+          name: asn
+          schema:
+            description: "Only this autonomous system number (decimal, 1 or more). Raw-only filter: needs a range inside the raw retention."
+            examples:
+              - "64500"
+            type: string
+        - description: "Only this client IP, or the CIDR of a truncated IP as shown in the request list; never matches rows without a stored IP. Raw-only filter: needs a range inside the raw retention."
+          explode: false
+          in: query
+          name: ip
+          schema:
+            description: "Only this client IP, or the CIDR of a truncated IP as shown in the request list; never matches rows without a stored IP. Raw-only filter: needs a range inside the raw retention."
+            examples:
+              - 203.0.113.5
+            maxLength: 512
+            type: string
+        - description: "Only this status code (100..599). Raw-only filter: needs a range inside the raw retention."
+          explode: false
+          in: query
+          name: status
+          schema:
+            description: "Only this status code (100..599). Raw-only filter: needs a range inside the raw retention."
+            examples:
+              - "404"
+            type: string
+        - description: "Traffic classes: empty (default) = every class the analytics settings do not hide (hide: own, special, checks), all, remote (requests from other addresses, also to honeypot hosts) or local (special addresses, own addresses and npme's checks). Every table holds the class, so it never needs raw rows. Answers say hidden: true when some class was left out."
+          explode: false
+          in: query
+          name: traffic
+          schema:
+            description: "Traffic classes: empty (default) = every class the analytics settings do not hide (hide: own, special, checks), all, remote (requests from other addresses, also to honeypot hosts) or local (special addresses, own addresses and npme's checks). Every table holds the class, so it never needs raw rows. Answers say hidden: true when some class was left out."
+            examples:
+              - all
+            type: string
+        - description: "Filter conditions field:op:values, repeat the parameter for more (at most 20, each at most 4096 characters). All conditions and the single filters above must match (AND); the values of one condition are alternatives (OR), separated by commas (\\, is a comma and \\\\ a backslash inside a value; at most 20 values). Fields and operators: domain, path, referrer_domain, browser, os, method, user_agent: is, not, contains, prefix (contains and prefix ignore case); status, asn: is, not, between (two values low,high); country, device, bot (true or false), status_class (1..5), ip (an address or a CIDR; a CIDR also matches truncated IPs inside it; not keeps rows without IP): is, not. not means none of the values. domain conditions and country, status_class and bot conditions also work on daily data; every other condition is raw-only and needs a range inside the raw retention."
+          explode: true
+          in: query
+          name: filter
+          schema:
+            description: "Filter conditions field:op:values, repeat the parameter for more (at most 20, each at most 4096 characters). All conditions and the single filters above must match (AND); the values of one condition are alternatives (OR), separated by commas (\\, is a comma and \\\\ a backslash inside a value; at most 20 values). Fields and operators: domain, path, referrer_domain, browser, os, method, user_agent: is, not, contains, prefix (contains and prefix ignore case); status, asn: is, not, between (two values low,high); country, device, bot (true or false), status_class (1..5), ip (an address or a CIDR; a CIDR also matches truncated IPs inside it; not keeps rows without IP): is, not. not means none of the values. domain conditions and country, status_class and bot conditions also work on daily data; every other condition is raw-only and needs a range inside the raw retention."
+            examples:
+              - - path:prefix:/api
+            items:
+              type: string
+            maxItems: 20
+            type:
+              - array
+              - "null"
+        - description: "true: also return previous, the range of the same length right before"
+          explode: false
+          in: query
+          name: compare
+          schema:
+            description: "true: also return previous, the range of the same length right before"
+            type: boolean
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AnalyticsSplitBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Get the status split of a range
       tags:
         - analytics
   /api/v1/analytics/summary:
@@ -21600,7 +22299,7 @@ paths:
         - fleet
   /api/v1/fleet/live/{operation}:
     get:
-      description: "Runs a live read operation (get-analytics-summary, get-analytics-timeseries, get-analytics-top, get-analytics-values, list-analytics-requests, list-audit, list-errors, list-error-groups, get-error-timeseries, list-notification-events, list-security-findings, list-uptime-incidents, get-uptime-overview, get-scanner-status, list-scanner-blocks, check-ip-block, list-crowdsec-decisions, get-crowdsec-status, get-crowdsec-analytics, list-crowdsec-history, list-scanner-allow-list, list-tokens, list-builds, list-error-incidents, get-apps-system, list-runtimes, get-sites-settings, get-uptime-settings, list-backups, list-proxy-profile-suggestions, get-system-status, get-system-history) on this instance and, on a controller, on every selected online instance in parallel (5 s per instance, analytics 15 s; errors instance_offline, instance_timeout, response_too_large). Every query parameter except instance, cursors and dimension is passed to the operation. Remote instances run it with the caller's scopes on all resources. An instance of another npme version is not asked when the query has filter conditions (filter) or a traffic class (traffic): its entry has error instance_outdated."
+      description: "Runs a live read operation (get-analytics-summary, get-analytics-timeseries, get-analytics-top, get-analytics-values, get-analytics-split, list-analytics-requests, list-audit, list-errors, list-error-groups, get-error-timeseries, list-notification-events, list-security-findings, list-uptime-incidents, get-uptime-overview, get-scanner-status, list-scanner-blocks, check-ip-block, list-crowdsec-decisions, get-crowdsec-status, get-crowdsec-analytics, list-crowdsec-history, list-scanner-allow-list, list-tokens, list-builds, list-error-incidents, get-apps-system, list-runtimes, get-sites-settings, get-uptime-settings, list-backups, list-proxy-profile-suggestions, get-system-status, get-system-history) on this instance and, on a controller, on every selected online instance in parallel (5 s per instance, analytics 15 s; errors instance_offline, instance_timeout, response_too_large). Every query parameter except instance, cursors and dimension is passed to the operation. Remote instances run it with the caller's scopes on all resources. An instance of another npme version is not asked when the query has filter conditions (filter) or a traffic class (traffic): its entry has error instance_outdated."
       operationId: get-fleet-live
       parameters:
         - description: A live operation, for example get-analytics-summary

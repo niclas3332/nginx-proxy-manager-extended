@@ -273,7 +273,7 @@ func registerFleetLists(h huma.API, d Deps, root *rootHandler) {
 	Register(h, huma.Operation{
 		OperationID: "get-fleet-live", Method: http.MethodGet, Path: "/api/v1/fleet/live/{operation}",
 		Summary: "Ask every instance now", Tags: []string{"fleet"},
-		Description: "Runs a live read operation (get-analytics-summary, get-analytics-timeseries, get-analytics-top, get-analytics-values, list-analytics-requests, " +
+		Description: "Runs a live read operation (get-analytics-summary, get-analytics-timeseries, get-analytics-top, get-analytics-values, get-analytics-split, list-analytics-requests, " +
 			"list-audit, list-errors, list-error-groups, get-error-timeseries, list-notification-events, list-security-findings, " +
 			"list-uptime-incidents, get-uptime-overview, get-scanner-status, list-scanner-blocks, check-ip-block, list-crowdsec-decisions, get-crowdsec-status, get-crowdsec-analytics, list-crowdsec-history, " +
 			"list-scanner-allow-list, list-tokens, list-builds, list-error-incidents, get-apps-system, list-runtimes, get-sites-settings, " +

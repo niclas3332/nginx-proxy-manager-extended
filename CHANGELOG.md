@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Saved analytics filters
+
+- Any filter set can be saved under a name (`analytics.segments`, at most 100, shared by all admins): conditions, host, bots, traffic class, default range, dashboard pin, comparison and an optional alert. New operations `list-analytics-segments` (`analytics:read`), `create-analytics-segment`, `update-analytics-segment`, `delete-analytics-segment` (`settings:write`, audit `analytics_segment.created|updated|deleted`; 409 `segment_exists`). On a fleet controller `fleet: true` keeps a saved filter for every instance (else 409 `fleet_wrong_role`).
+- New `get-analytics-split` (`GET /api/v1/analytics/split`): requests, visitors and the status split (2xx, 3xx, 4xx with 403 and 404, 5xx) with one point per bucket and `compare=true`; 403 and 404 come from raw rows only (`null` before the raw retention). It is a live operation of the Fleet, so a card under All sums the instances.
+- Alerts: new event `analytics.segment_alert` (warning) when the request count or a status share of a saved filter crosses its threshold over the last `window_minutes` (evaluated every 5 minutes; shares need `min_requests`). Fleet saved filters sum the controller and its online instances and name the skipped ones.
+- Five MCP tools (`get_analytics_split`, `list_analytics_segments`, `create_analytics_segment`, `update_analytics_segment`, `delete_analytics_segment`); YAML section `segments` (local saved filters, host by name).
+
 ### Domain registration expiry
 
 - npme reads the registration expiry of the registrable domains of your hosts through RDAP (IANA bootstrap, https only, 1 request/s per host) and raises `domain.expiring` (warning, critical at 7 days or less). Only the registrable domain names are sent; turn it off in the settings (`/api/v1/settings/domains`). New operations `list-domain-expiry` (also a live operation of the Fleet), `get-domain-expiry-settings`, `update-domain-expiry-settings`, `check-domain-expiry`; three MCP tools; YAML settings key `domains`.

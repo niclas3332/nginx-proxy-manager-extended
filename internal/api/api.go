@@ -44,6 +44,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/runtimes"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/scanner"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/security"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/segments"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/sites"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/sso"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
@@ -102,6 +103,8 @@ type Deps struct {
 	Uptime *uptime.Service
 	// Domains serves the domain registration expiry (RDAP).
 	Domains *domainexp.Service
+	// Segments serves the saved analytics filters; nil answers 503 segments_unavailable.
+	Segments *segments.Service
 	// Errors serves the error incidents and error settings; the error rows come from Analytics.
 	Errors *errorlog.Service
 	// Scanner serves the scanner blocker: status, blocks and settings.
@@ -198,6 +201,7 @@ func New(d Deps) (http.Handler, huma.API) {
 	registerAnalytics(h, d)
 	registerAnalyticsLive(h, d)
 	registerAnalyticsCSV(h, d)
+	registerSegments(h, d)
 	registerNotifications(h, d)
 	registerUptime(h, d)
 	registerStatusPages(h, d)

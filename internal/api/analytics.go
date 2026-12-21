@@ -255,6 +255,59 @@ type analyticsValuesInput struct {
 
 type analyticsValuesOutput struct{ Body analyticsValuesBody }
 
+type analyticsSplitInput struct {
+	AnalyticsFilterParams
+	Compare bool `query:"compare" doc:"true: also return previous, the range of the same length right before"`
+}
+
+type analyticsSplitStatusBody struct {
+	S2xx int64  `json:"s2xx" doc:"2xx responses"`
+	S3xx int64  `json:"s3xx" doc:"3xx responses"`
+	S4xx int64  `json:"s4xx" doc:"4xx responses (403 and 404 included)"`
+	S403 *int64 `json:"s403" nullable:"true" doc:"403 responses, from raw rows only: null when the range starts before the raw retention"`
+	S404 *int64 `json:"s404" nullable:"true" doc:"404 responses, from raw rows only: null when the range starts before the raw retention"`
+	S5xx int64  `json:"s5xx" doc:"5xx responses"`
+}
+
+type analyticsSplitPointBody struct {
+	T        int64 `json:"t" doc:"Bucket start (unix ms)"`
+	Requests int64 `json:"requests"`
+	S2xx     int64 `json:"s2xx"`
+	S3xx     int64 `json:"s3xx"`
+	S4xx     int64 `json:"s4xx"`
+	S5xx     int64 `json:"s5xx"`
+}
+
+type AnalyticsSplitPart struct {
+	From     int64                     `json:"from" doc:"Start of the range read: from aligned down to the step (unix ms)"`
+	To       int64                     `json:"to" doc:"End of the range (unix ms, exclusive)"`
+	Step     string                    `json:"step" doc:"minute, hour or day (as for get-analytics-timeseries)"`
+	Source   string                    `json:"source" doc:"rollup (requests, classes and points from the rollups; 403 and 404 from raw rows) or raw (every number from raw rows: a raw-only filter)"`
+	Requests int64                     `json:"requests"`
+	Visitors *int64                    `json:"visitors" nullable:"true" doc:"Unique visitors without bots, counted like get-analytics-summary; null where unknown"`
+	Status   analyticsSplitStatusBody  `json:"status"`
+	Points   []analyticsSplitPointBody `json:"points" doc:"Every bucket from from to to, oldest first; buckets without requests have zeros"`
+}
+
+type analyticsSplitBody struct {
+	AnalyticsSplitPart
+	Hidden   bool                `json:"hidden,omitempty" doc:"true when some traffic class was left out (see the traffic parameter); absent otherwise"`
+	Previous *AnalyticsSplitPart `json:"previous,omitempty" doc:"With compare=true: the range of the same length that ends where this one starts (same step)"`
+}
+
+type analyticsSplitOutput struct{ Body analyticsSplitBody }
+
+func splitPart(sp analytics.Split) AnalyticsSplitPart {
+	st := sp.Status
+	out := AnalyticsSplitPart{From: sp.From, To: sp.To, Step: sp.Step, Source: sp.Source, Requests: sp.Requests, Visitors: sp.Visitors,
+		Status: analyticsSplitStatusBody{S2xx: st.S2xx, S3xx: st.S3xx, S4xx: st.S4xx, S403: st.S403, S404: st.S404, S5xx: st.S5xx},
+		Points: make([]analyticsSplitPointBody, len(sp.Points))}
+	for i, p := range sp.Points {
+		out.Points[i] = analyticsSplitPointBody(p)
+	}
+	return out
+}
+
 type analyticsRequestBody struct {
 	ID             int64  `json:"id"`
 	TS             int64  `json:"ts" doc:"Unix ms"`
@@ -633,6 +686,41 @@ func registerAnalyticsQueries(h huma.API, d Deps) {
 			Items: make([]analyticsValueItemBody, len(top.Items)), Hidden: f.Hidden()}}
 		for i, it := range top.Items {
 			out.Body.Items[i] = analyticsValueItemBody{Key: it.Key, Label: it.Label, Requests: it.Requests}
+		}
+		return out, nil
+	})
+
+	Register(h, huma.Operation{
+		OperationID: "get-analytics-split", Method: http.MethodGet, Path: "/api/v1/analytics/split",
+		Summary: "Get the status split of a range", Tags: []string{"analytics"},
+		Description: "Requests, visitors and requests per status class (2xx, 3xx, 4xx with 403 and 404, 5xx) of a range, with one point per bucket " +
+			"(the step of get-analytics-timeseries). The status classes come from the rollups; 403 and 404 only from raw rows, so they are null when " +
+			"the range starts before the raw retention. With a raw-only filter every number comes from raw rows (source raw; 422 range_outside_raw_retention " +
+			"when from is before the raw retention). With compare=true, previous holds the range of the same length that ends where this one starts " +
+			"(same step; left out when a raw-only filter cannot read it). The saved filters (segments) use it for their dashboard cards; on a fleet " +
+			"controller it is a live operation, so under All a card is the sum over the instances.",
+	}, OpMeta{Scope: authz.ScopeAnalyticsRead}, func(ctx context.Context, in *analyticsSplitInput) (*analyticsSplitOutput, error) {
+		q, f, err := analyticsQuery(ctx, d, in.AnalyticsFilterParams)
+		if err != nil {
+			return nil, err
+		}
+		sp, err := q.Split(ctx, f, "")
+		if err != nil {
+			return nil, analyticsQueryError(ctx, d, f, err)
+		}
+		out := &analyticsSplitOutput{Body: analyticsSplitBody{AnalyticsSplitPart: splitPart(sp), Hidden: f.Hidden()}}
+		if in.Compare {
+			prev := f
+			prev.To = time.UnixMilli(sp.From).UTC()
+			prev.From = prev.To.Add(-time.Duration(sp.To-sp.From) * time.Millisecond)
+			if !f.NeedsRaw() || q.InRaw(prev.From) {
+				ps, err := q.Split(ctx, prev, sp.Step)
+				if err != nil {
+					return nil, analyticsQueryError(ctx, d, prev, err)
+				}
+				part := splitPart(ps)
+				out.Body.Previous = &part
+			}
 		}
 		return out, nil
 	})

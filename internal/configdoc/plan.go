@@ -51,6 +51,7 @@ const (
 	KindStatusPage          = "status_page"
 	KindNotificationChannel = "notification_channel"
 	KindNotificationRule    = "notification_rule"
+	KindAnalyticsSegment    = "analytics_segment"
 	KindSetting             = "setting"
 )
 

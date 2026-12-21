@@ -44,6 +44,7 @@ type configCountsBody struct {
 	NotificationRules    int `json:"notification_rules"`
 	UptimeMonitors       int `json:"uptime_monitors"`
 	StatusPages          int `json:"status_pages"`
+	Segments             int `json:"segments" doc:"Saved analytics filters"`
 	Settings             int `json:"settings"`
 }
 
@@ -136,7 +137,8 @@ func (exportSource) AccessListHashes(context.Context, string) (map[string]string
 func configCounts(doc configdoc.Doc) configCountsBody {
 	c := configCountsBody{Networks: len(doc.Networks), ProxyProfiles: len(doc.ProxyProfiles), AccessLists: len(doc.AccessLists),
 		DNSCredentials: len(doc.DNSCredentials), Certificates: len(doc.Certificates), Hosts: len(doc.Hosts),
-		Sites: len(doc.Sites), Apps: len(doc.Apps), GitSources: len(doc.GitSources), Settings: len(doc.Settings)}
+		Sites: len(doc.Sites), Apps: len(doc.Apps), GitSources: len(doc.GitSources), Segments: len(doc.Segments),
+		Settings: len(doc.Settings)}
 	if n := doc.Notifications; n != nil {
 		c.NotificationChannels, c.NotificationRules = len(n.Channels), len(n.Rules)
 	}
@@ -164,6 +166,7 @@ func configReadSkips(ctx context.Context) map[string]string {
 	need("git_sources", authz.ScopeSitesRead, authz.ScopeAppsRead)
 	need("notifications", authz.ScopeNotificationsRead)
 	need("uptime", authz.ScopeUptimeRead)
+	need("segments", authz.ScopeAnalyticsRead)
 	return skip
 }
 
@@ -194,7 +197,7 @@ func configWriteScope(ctx context.Context, doc configdoc.Doc) error {
 	if u := doc.Uptime; u != nil && len(u.Monitors)+len(u.StatusPages) > 0 {
 		need = append(need, authz.ScopeUptimeWrite)
 	}
-	if len(doc.Settings) > 0 {
+	if len(doc.Settings)+len(doc.Segments) > 0 {
 		need = append(need, authz.ScopeSettingsWrite)
 	}
 	for _, s := range need {

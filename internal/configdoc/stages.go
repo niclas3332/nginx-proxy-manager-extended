@@ -29,7 +29,7 @@ const (
 	StageGit      = 3 // git sources
 	StageUptime   = 4 // uptime monitors and status pages
 	StageNotify   = 5 // notification channels and rules
-	StageSettings = 6 // settings
+	StageSettings = 6 // saved analytics filters, settings
 )
 
 var stageNames = map[int]string{
@@ -44,6 +44,7 @@ var sections = []section{
 	{key: "git_sources", stage: StageGit, export: exportGit, plan: planGit},
 	{key: "uptime", stage: StageUptime, export: exportUptime, plan: planUptime},
 	{key: "notifications", stage: StageNotify, export: exportNotify, plan: planNotify},
+	{key: "segments", stage: StageSettings, export: exportSegments, plan: planSegments},
 	{key: "settings", stage: StageSettings, export: exportSettings, plan: planSettings},
 }
 

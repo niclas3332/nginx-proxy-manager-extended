@@ -62,6 +62,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/scanner"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/secretbox"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/security"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/segments"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/sites"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/sso"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
@@ -684,6 +685,24 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	// the producers: it publishes events, so it stops before the notify service.
 	domainsSvc := domainexp.New(domainexp.Options{Store: st, Hosts: svc, Audit: auditLog, Events: notifySvc,
 		Version: version.Version, Now: now, Log: log})
+	// Saved analytics filters (kv analytics.segments) and their alerts: local segments on this instance, fleet segments
+	// (controller only) summed over the instances through the live fan-out of get-analytics-split. Its Run stops with
+	// the producers: it publishes events, so it stops before the notify service.
+	splitOp, _ := fleet.LiveOpByID("get-analytics-split")
+	segmentsSvc := segments.New(segments.Options{Store: st, Audit: auditLog, Events: notifySvc, Settings: an.Settings,
+		Split: func(ctx context.Context, f analytics.Filter) (analytics.Split, error) {
+			q := an.Query()
+			if q == nil {
+				return analytics.Split{}, segments.ErrNoAnalytics
+			}
+			return q.Split(ctx, f, "")
+		},
+		Role: fleetSvc.Role,
+		Fleet: func(ctx context.Context, sel string, query url.Values) []fleet.LiveEntry {
+			return fleetSvc.Live(ctx, splitOp, sel, splitOp.Path, query, nil,
+				fleet.Caller{Actor: "saved filter alerts", Scopes: []authz.Scope{authz.ScopeAnalyticsRead}})
+		},
+		Name: fleetSvc.Name, Now: now, Log: log})
 	// The error service turns reload and certificate events into system error rows; notify sends them.
 	pub := events.Tee(notifySvc, errs)
 	svc.SetEvents(pub)
@@ -845,6 +864,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	prodWG.Go(func() { sitesSvc.Run(prodCtx) })
 	prodWG.Go(func() { backupSvc.Run(prodCtx) })
 	prodWG.Go(func() { domainsSvc.Run(prodCtx) })
+	prodWG.Go(func() { segmentsSvc.Run(prodCtx) })
 	if histSvc != nil {
 		prodWG.Go(func() { histSvc.Run(prodCtx) })
 	}
@@ -929,6 +949,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		Notify:   notifySvc,
 		Uptime:   up,
 		Domains:  domainsSvc,
+		Segments: segmentsSvc,
 		Errors:   errs,
 		Scanner:  scan,
 		CrowdSec: csSvc,

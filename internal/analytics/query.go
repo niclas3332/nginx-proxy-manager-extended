@@ -809,6 +809,140 @@ FROM an_requests r`
 	return ts, nil
 }
 
+// SplitStatus are the requests of a split per status class. S403 and S404 come from raw rows only: nil when the range
+// starts before the raw retention.
+type SplitStatus struct {
+	S2xx, S3xx, S4xx, S5xx int64
+	S403, S404             *int64
+}
+
+// SplitPoint is one bucket of a split. T is the bucket start (unix ms).
+type SplitPoint struct {
+	T, Requests, S2xx, S3xx, S4xx, S5xx int64
+}
+
+// Split is the status split of a range: totals, status classes and one point per bucket. From and To are the range
+// read (From aligned down to the step). Source is rollup (requests, classes and points from the minute, hour or day
+// rollups; 403 and 404 from raw rows) or raw (every number from raw rows, for a raw-only filter).
+type Split struct {
+	From, To int64
+	Step     string
+	Requests int64
+	// Visitors are counted like Totals.Visitors (nil where unknown).
+	Visitors *int64
+	Status   SplitStatus
+	Points   []SplitPoint
+	Source   string
+}
+
+// steps maps a step name to its rollup table and bucket size.
+var steps = map[string]struct {
+	table string
+	size  int64
+}{"minute": {"an_rollup_minute", minuteMS}, "hour": {"an_rollup_hour", hourMS}, "day": {"an_rollup_day", dayMS}}
+
+// Split returns the requests, visitors and status split of f with one point per bucket (every bucket from From aligned
+// down to the step up to To; buckets without requests are zero). step "" picks the step like Timeseries; minute,
+// hour or day force it (the previous range of a comparison uses the step of the current one). The status classes
+// come from the rollups, 403 and 404 from raw rows (nil when the range starts before the raw retention). With a
+// raw-only filter every number comes from raw rows and a range starting before the raw retention returns
+// ErrOutsideRawRetention. More than 5000 buckets return ErrRangeTooLong.
+func (q *Query) Split(ctx context.Context, f Filter, step string) (Split, error) {
+	if err := f.validate(); err != nil {
+		return Split{}, err
+	}
+	name, table, size := q.step(f)
+	if step != "" && step != name {
+		st, ok := steps[step]
+		if !ok {
+			return Split{}, &hosts.ValidationError{Field: "step", Reason: "must be minute, hour or day"}
+		}
+		name, table, size = step, st.table, st.size
+	}
+	from, to := alignDown(f.From.UnixMilli(), size), f.To.UnixMilli()
+	n := (to - from + size - 1) / size
+	if n > maxBuckets {
+		return Split{}, fmt.Errorf("%w: %d %s buckets, at most %d", ErrRangeTooLong, n, name, maxBuckets)
+	}
+	raw := f.NeedsRaw()
+	if raw && !q.inRaw(f.From) {
+		return Split{}, errRawFilters
+	}
+	withCodes := q.inRaw(time.UnixMilli(from))
+	sp := Split{From: from, To: to, Step: name, Source: "rollup", Points: make([]SplitPoint, 0, n)}
+	if raw {
+		sp.Source = "raw"
+	}
+	byBucket := map[int64]*SplitPoint{}
+	var s403, s404 int64
+	err := q.run(ctx, func(ctx context.Context) error {
+		w := q.newWhere()
+		var query string
+		if raw {
+			rawScope(&w, f, "r.", from, to)
+			class := func(lo int) string {
+				return "SUM(CASE WHEN r.status BETWEEN " + strconv.Itoa(lo) + " AND " + strconv.Itoa(lo+99) + " THEN 1 ELSE 0 END)"
+			}
+			query = `SELECT r.ts - r.ts % ` + strconv.FormatInt(size, 10) + `, COUNT(*), ` + class(200) + `, ` + class(300) + `, ` +
+				class(400) + `, ` + class(500) + `, SUM(CASE WHEN r.status = 403 THEN 1 ELSE 0 END), SUM(CASE WHEN r.status = 404 THEN 1 ELSE 0 END)
+FROM an_requests r WHERE ` + w.String() + ` GROUP BY 1`
+		} else {
+			scope(&w, f, "r.", "bucket", from, to)
+			dims(&w, f, "r.", "r.status_class")
+			class := func(c int) string {
+				return "SUM(CASE WHEN r.status_class = " + strconv.Itoa(c) + " THEN r.requests ELSE 0 END)"
+			}
+			query = `SELECT r.bucket, SUM(r.requests), ` + class(2) + `, ` + class(3) + `, ` + class(4) + `, ` + class(5) + `, 0, 0
+FROM ` + table + ` r WHERE ` + w.String() + ` GROUP BY r.bucket`
+		}
+		err := q.each(ctx, query, w.args, func(rs *sql.Rows) error {
+			var p SplitPoint
+			var c403, c404 int64
+			if err := rs.Scan(&p.T, &p.Requests, &p.S2xx, &p.S3xx, &p.S4xx, &p.S5xx, &c403, &c404); err != nil {
+				return err
+			}
+			s403, s404 = s403+c403, s404+c404
+			if b := byBucket[p.T]; b != nil {
+				b.Requests, b.S2xx, b.S3xx, b.S4xx, b.S5xx = b.Requests+p.Requests, b.S2xx+p.S2xx, b.S3xx+p.S3xx, b.S4xx+p.S4xx, b.S5xx+p.S5xx
+			} else {
+				byBucket[p.T] = &p
+			}
+			return nil
+		})
+		if err != nil {
+			return fmt.Errorf("split: %w", err)
+		}
+		if !raw && withCodes {
+			w := q.newWhere()
+			rawScope(&w, f, "", from, to)
+			w.add("status IN (403, 404)")
+			if err := q.db.R.QueryRowContext(ctx, q.db.Rebind(`SELECT COALESCE(SUM(CASE WHEN status = 403 THEN 1 ELSE 0 END), 0),
+	COALESCE(SUM(CASE WHEN status = 404 THEN 1 ELSE 0 END), 0) FROM an_requests WHERE `+w.String()), w.args...).Scan(&s403, &s404); err != nil {
+				return fmt.Errorf("split 403/404: %w", err)
+			}
+		}
+		sp.Visitors, err = q.visitors(ctx, f, from, to)
+		return err
+	})
+	if err != nil {
+		return Split{}, err
+	}
+	for t := from; t < to; t += size {
+		p := SplitPoint{T: t}
+		if b := byBucket[t]; b != nil {
+			p = *b
+		}
+		sp.Points = append(sp.Points, p)
+		sp.Requests += p.Requests
+		sp.Status.S2xx, sp.Status.S3xx, sp.Status.S4xx, sp.Status.S5xx = sp.Status.S2xx+p.S2xx, sp.Status.S3xx+p.S3xx,
+			sp.Status.S4xx+p.S4xx, sp.Status.S5xx+p.S5xx
+	}
+	if raw || withCodes {
+		sp.Status.S403, sp.Status.S404 = &s403, &s404
+	}
+	return sp, nil
+}
+
 // rawTopDims: join and key expression of every dimension on an_requests r.
 var rawTopDims = map[string]struct{ join, key, extra string }{
 	"domains":       {"JOIN an_domains x ON x.id = r.domain_id", "x.name", ""},
