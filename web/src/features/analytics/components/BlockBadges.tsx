@@ -11,7 +11,8 @@ import { Tooltip } from "../../../components/ui/tooltip";
 import { formatDateTime } from "../../../lib/format";
 import { toProblem } from "../../../lib/problem";
 import { useCan } from "../../auth/useMe";
-import { InstanceProvider, type InstanceRef } from "../../fleet/instance";
+import { InstanceProvider, listPath, type InstanceRef } from "../../fleet/instance";
+import { useFleetInstances, useSelection } from "../../fleet/lists";
 import { AllowAddressDialog } from "../../scanner/AllowDialog";
 import { useUnblockIP } from "../../scanner/api";
 import { BlockDialog } from "../../scanner/BlockDialog";
@@ -72,9 +73,15 @@ export function AddressBadge({ ip, info, link = true, instance }: { ip: string; 
   );
 }
 
-/** "Blocked UA" with the matching entry of the blocked user-agent list; link to Rules → Blocked user agents. */
-export function UABadge({ match, link = true }: { match?: UAMatch; link?: boolean }) {
+/**
+ * "Blocked UA" with the matching entry of the blocked user-agent list; link to Rules → Blocked user agents of the
+ * row's instance (instance; undefined = the page's selection).
+ */
+export function UABadge({ match, link = true, instance }: { match?: UAMatch; link?: boolean; instance?: InstanceRef }) {
+  const fleet = useFleetInstances();
+  const sel = useSelection();
   if (!match) return null;
+  const on = instance === undefined ? (sel.value === "all" ? null : sel.value) : (instance ?? (fleet.isController ? "local" : null));
   const tip = `Matches the blocked user agent “${match.pattern}”${match.builtin ? " (built in)" : ""}${match.ban ? "; bans the address at once" : ""}.`;
   const badge = (
     <Badge tone="danger" className="px-1.5 font-sans">
@@ -84,7 +91,7 @@ export function UABadge({ match, link = true }: { match?: UAMatch; link?: boolea
   return (
     <Tooltip content={tip}>
       {link ? (
-        <Link to="/rules#user_agents" className="inline-flex shrink-0 rounded-full" aria-label={`Blocked UA: ${match.pattern}, show the blocked user agents`}>
+        <Link to={listPath(on, "/rules#user_agents")} className="inline-flex shrink-0 rounded-full" aria-label={`Blocked UA: ${match.pattern}, show the blocked user agents`}>
           {badge}
         </Link>
       ) : (

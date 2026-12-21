@@ -191,7 +191,7 @@ function Details({ r, now, blocks }: { r: FleetRequest; now: number; blocks?: Bl
           {text(r.user_agent)}
           {blocks?.ua(r) && (
             <span className="ml-1.5 inline-flex align-middle">
-              <UABadge match={blocks.ua(r)} />
+              <UABadge match={blocks.ua(r)} instance={r._instance} />
             </span>
           )}
         </Field>

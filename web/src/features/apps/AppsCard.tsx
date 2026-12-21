@@ -123,7 +123,7 @@ function AppsCardBody({ remote, all }: { remote: boolean; all: boolean }) {
   // Other instances have apps without this instance having them: the card shows when any app exists.
   if (!remote && (!one.data || !enabled)) return null;
   if (remote && !enabled && (apps.data ?? []).length === 0) return null;
-  const to = listPath(selectionRef(sel.value) ?? null, "/apps");
+  const to = listPath(sel.value === "all" ? null : sel.value, "/apps");
   const blocked = on.filter((s) => !s.available);
   const memory: Memory[] = on.filter((s) => s.available).map((s) => ({ key: s._instance ?? "local", name: all ? s._instanceName : undefined, c: s.container }));
   return (

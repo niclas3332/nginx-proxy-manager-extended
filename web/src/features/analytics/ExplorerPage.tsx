@@ -180,7 +180,7 @@ function Rows({
               <span className="flex min-w-0 items-baseline gap-1.5">
                 {r.browser ? <FilterValue k="browser" value={r.browser} state={state} onChange={onChange} className="min-w-0 shrink" /> : <span className="text-muted">–</span>}
                 <span className="truncate text-xs text-muted">{[r.os, r.device && deviceLabel(r.device)].filter(Boolean).join(", ")}</span>
-                <UABadge match={blocks.ua(r)} />
+                <UABadge match={blocks.ua(r)} instance={r._instance} />
               </span>
             </TD>
             <TD className="hidden max-w-48 font-mono text-[13px] whitespace-nowrap xl:table-cell">
