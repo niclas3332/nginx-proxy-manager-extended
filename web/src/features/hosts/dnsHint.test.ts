@@ -53,3 +53,10 @@ describe("verdictHint", () => {
     );
   });
 });
+
+describe("verdictHint without the right to see everything", () => {
+  it("names a private answer without an address and a domain that was not checked", () => {
+    expect(verdictHint(res({ verdict: "private" }), ["192.0.2.10"])).toMatchObject({ tone: "warn", text: expect.stringContaining("private address") });
+    expect(verdictHint(res({ verdict: "not_allowed" }), ["192.0.2.10"]).text).toMatch(/^Not checked/);
+  });
+});

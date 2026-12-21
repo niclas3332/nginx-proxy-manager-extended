@@ -426,7 +426,7 @@ export function HostForm({
         if (dnsDone.length > 0) toast({ title: "DNS records", description: dnsDone.join(", ") });
         // certificate_mismatch: saved, but browsers will show a certificate error for some domains
         for (const w of r.warnings ?? [])
-          toast({ title: w.code === "dns_failed" ? "Check the DNS records" : "Check the certificate", description: w.message, tone: "danger" });
+          toast({ title: w.code.startsWith("dns_") ? "Check the DNS records" : "Check the certificate", description: w.message, tone: "danger" });
         if (onDone) onDone(r.host);
         else navigate(listPath("/hosts"));
       },

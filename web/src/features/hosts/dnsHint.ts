@@ -89,6 +89,10 @@ export function verdictHint(r: DNSCheckResult, target: string[]): Hint {
       return { tone: "warn", text: set ? `No record yet — set ${set}` : "No record yet" };
     case "error":
       return { tone: "warn", text: `DNS check failed: ${r.error || "no answer"}` };
+    case "private":
+      return { tone: "warn", text: "Points to a private address (LAN, loopback or CGNAT) — only reachable in that network" };
+    case "not_allowed":
+      return { tone: "muted", text: "Not checked: you may check only the domains of hosts you can read" };
     default:
       return { tone: "muted", text: "Not a domain name" };
   }

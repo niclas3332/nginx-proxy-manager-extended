@@ -10,7 +10,7 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Link } from "react-router";
 import { clientFor, unwrap } from "../../api/client";
 import { Checkbox } from "../../components/ui/checkbox";
-import { Select } from "../../components/ui/select";
+import { Input } from "../../components/ui/input";
 import { Switch } from "../../components/ui/switch";
 import { cn } from "../../lib/cn";
 import { toProblem } from "../../lib/problem";
@@ -59,12 +59,15 @@ function ChangeLine({
   opts,
   setOpts,
   disabled,
+  mayDelete,
 }: {
   c: DNSHostChange | undefined;
   addr: string;
   opts: Opts;
   setOpts: (o: Opts) => void;
   disabled: boolean;
+  /** certs:delete: replacing a record in the way removes the one that was there */
+  mayDelete: boolean;
 }) {
   const id = useId();
   if (!c) return null;
@@ -91,6 +94,10 @@ function ChangeLine({
     case "delete":
       text = "Delete npme's record (the domain was removed)";
       break;
+    case "keep":
+      tone = "warn";
+      text = `npme's record stays (the domain was removed; deleting DNS records needs the certs:delete permission)`;
+      break;
     case "skip":
       tone = "warn";
       text =
@@ -107,8 +114,8 @@ function ChangeLine({
   }
   if (!text) return null;
   const Icon = tone === "ok" ? CircleCheck : tone === "warn" ? CircleAlert : CircleDashed;
-  const canReplace = c.action === "skip" && (c.reason === "foreign" || c.reason === "other_host");
-  const canProxy = (c.action !== "skip" && c.action !== "delete") || (canReplace && opts.replace);
+  const canReplace = mayDelete && c.action === "skip" && (c.reason === "foreign" || c.reason === "other_host");
+  const canProxy = (c.action !== "skip" && c.action !== "delete" && c.action !== "keep") || (canReplace && opts.replace);
   return (
     <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
       <span className="inline-flex items-center gap-1.5">
@@ -138,6 +145,7 @@ export function HostDNSRecords({ form, hostId }: { form: HostFormApi; hostId?: s
   const fleet = useFleetInstances();
   const allowed = can("certs:read", "*");
   const canWrite = can("certs:write", "*");
+  const canDelete = can("certs:delete", "*");
   const canShare = canWrite && can("settings:write", "*");
   const zonesQ = useDNSZones({ selection: "all", enabled: allowed });
   const resolve = useFleetResolve();
@@ -178,8 +186,13 @@ export function HostDNSRecords({ form, hostId }: { form: HostFormApi; hostId?: s
     remote ? [remote.peer] : [],
     remote?.url,
   );
-  const [chosen, setChosen] = useState("");
-  const addr = targets.includes(chosen) ? chosen : (targets[0] ?? "");
+  // The user confirms or edits the address; npme never picks one silently (a controller's own address is known only
+  // from what the instances report).
+  const [typed, setTyped] = useState<string | null>(null);
+  const addr = (typed ?? targets[0] ?? "").trim();
+  const addrValid = addr === "" || /^[0-9.]+$|:/.test(addr);
+  const addrListId = useId();
+  const planAddr = useDebounced(addr, 700);
 
   const [opts, setOptsState] = useState<Record<string, Opts>>({});
   const managed = names.some((d) => zoneOf(d, ownZones));
@@ -200,13 +213,13 @@ export function HostDNSRecords({ form, hostId }: { form: HostFormApi; hostId?: s
           ...(addr ? { address: addr } : {}),
           domains: Object.entries(opts)
             .filter(([d]) => names.includes(d))
-            .map(([domain, o]) => ({ domain, ...(o.proxied !== undefined ? { proxied: o.proxied } : {}), replace: o.replace ?? false })),
+            .map(([domain, o]) => ({ domain, ...(o.proxied !== undefined ? { proxied: o.proxied } : {}), replace: canDelete && (o.replace ?? false) })),
         }
       : undefined;
 
   // The plan: the same sync as the save, as a dry run on the host's instance.
   const plan = useQuery({
-    queryKey: ikey(inst, ["dns", "host-plan", hostId ?? "", names, input]),
+    queryKey: ikey(inst, ["dns", "host-plan", hostId ?? "", names, planAddr, input?.domains, canDelete]),
     queryFn: () =>
       syncHostDNS(
         inst,
@@ -214,11 +227,11 @@ export function HostDNSRecords({ form, hostId }: { form: HostFormApi; hostId?: s
           host_id: hostId,
           records: names.map((d) => ({
             domain: d,
-            ...(addr ? { content: addr } : {}),
+            ...(planAddr ? { content: planAddr } : {}),
             ...(opts[d]?.proxied !== undefined ? { proxied: opts[d].proxied } : {}),
-            replace: opts[d]?.replace ?? false,
+            replace: canDelete && (opts[d]?.replace ?? false),
           })),
-          prune: hostId !== undefined,
+          prune: hostId !== undefined && canDelete,
         },
         true,
       ),
@@ -228,7 +241,7 @@ export function HostDNSRecords({ form, hostId }: { form: HostFormApi; hostId?: s
   });
   const byDomain = new Map<string, DNSHostChange>();
   for (const c of plan.data ?? []) if (c.action !== "delete") byDomain.set(c.domain, c);
-  const deletes = (plan.data ?? []).filter((c) => c.action === "delete");
+  const deletes = (plan.data ?? []).filter((c) => c.action === "delete" || c.action === "keep");
 
   // The save step reads the latest state through a ref (the form calls it while saving).
   const prepare: Prepare = async (dryRun, onProgress) => {
@@ -295,14 +308,27 @@ export function HostDNSRecords({ form, hostId }: { form: HostFormApi; hostId?: s
         <label htmlFor={manageId} className="font-medium">
           Manage DNS records for this host
         </label>
-        {manage && targets.length > 1 && (
-          <Select
-            value={addr}
-            onValueChange={setChosen}
-            options={targets.map((t) => ({ value: t, label: t }))}
-            aria-label="Address the records point to"
-            className="h-8 w-auto min-w-40"
-          />
+        {manage && canWrite && (
+          <span className="inline-flex items-center gap-1.5">
+            <label htmlFor={`${addrListId}-a`} className="text-muted">
+              Points to
+            </label>
+            <Input
+              id={`${addrListId}-a`}
+              mono
+              value={typed ?? targets[0] ?? ""}
+              onChange={(e) => setTyped(e.target.value)}
+              list={addrListId}
+              placeholder="192.0.2.10"
+              aria-invalid={!addrValid || undefined}
+              className="h-8 w-48"
+            />
+            <datalist id={addrListId}>
+              {targets.map((t) => (
+                <option key={t} value={t} />
+              ))}
+            </datalist>
+          </span>
         )}
         <Link to="/dns" className="text-accent hover:underline">
           DNS records
@@ -310,7 +336,10 @@ export function HostDNSRecords({ form, hostId }: { form: HostFormApi; hostId?: s
       </div>
       {!canWrite && <p className="text-muted">Changing DNS records needs the certs:write permission.</p>}
       {manage && canWrite && !addr && !ownAddrs.isPending && (
-        <p className="text-warn">npme knows no public address of this instance, so it cannot set the records.</p>
+        <p className="text-warn">npme knows no public address of this instance: enter the address the domains should point to.</p>
+      )}
+      {manage && canWrite && addr !== "" && targets.length > 0 && !targets.includes(addr) && (
+        <p className="text-muted">This address is not one the fleet reports for {instName}; check it before you save.</p>
       )}
       {manage && canWrite && (
         <ul className="space-y-1">
@@ -321,7 +350,14 @@ export function HostDNSRecords({ form, hostId }: { form: HostFormApi; hostId?: s
               <li key={d} className="flex flex-wrap items-center gap-x-2 gap-y-1">
                 <span className="font-mono wrap-anywhere">{d}</span>
                 {c ? (
-                  <ChangeLine c={c} addr={addr} opts={opts[d] ?? {}} setOpts={(o) => setOptsState((s) => ({ ...s, [d]: o }))} disabled={!canWrite} />
+                  <ChangeLine
+                    c={c}
+                    addr={addr}
+                    opts={opts[d] ?? {}}
+                    setOpts={(o) => setOptsState((s) => ({ ...s, [d]: o }))}
+                    disabled={!canWrite}
+                    mayDelete={canDelete}
+                  />
                 ) : plan.isError ? (
                   <span className="text-danger">{toProblem(plan.error).detail}</span>
                 ) : (
@@ -344,7 +380,7 @@ export function HostDNSRecords({ form, hostId }: { form: HostFormApi; hostId?: s
           {deletes.map((c) => (
             <li key={`del-${c.domain}-${c.type}`} className="flex flex-wrap items-center gap-x-2 gap-y-1">
               <span className="font-mono wrap-anywhere">{c.domain}</span>
-              <ChangeLine c={c} addr={addr} opts={{}} setOpts={() => {}} disabled />
+              <ChangeLine c={c} addr={addr} opts={{}} setOpts={() => {}} disabled mayDelete={canDelete} />
             </li>
           ))}
         </ul>
