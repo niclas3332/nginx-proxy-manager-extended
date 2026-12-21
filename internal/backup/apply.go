@@ -435,8 +435,15 @@ func (e *Engine) replaceConfig(ctx context.Context, st *store.Store, dir, stageI
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	fleetTokens, err := readFleetTokens(ctx, tx)
+	if err != nil {
+		return fmt.Errorf("restore: read the fleet tokens: %w", err)
+	}
 	if err := ReplaceTables(ctx, src, tx, st.Dialect, tables); err != nil {
 		return fmt.Errorf("restore: %w", err)
+	}
+	if err := fleetTokens.restore(ctx, tx, st.Rebind); err != nil {
+		return fmt.Errorf("restore: keep the fleet tokens: %w", err)
 	}
 	for k, v := range kept {
 		if _, err := tx.ExecContext(ctx, st.Rebind(`DELETE FROM kv WHERE key = ?`), k); err != nil {
@@ -829,4 +836,73 @@ func NoteNginxOutcome(ctx context.Context, st *store.Store, warning, detail stri
 		return err
 	}
 	return st.KVSet(ctx, LastRestoreKey, string(b))
+}
+
+// fleetTokenCols are the api_tokens columns a restore keeps for the fleet tokens.
+const fleetTokenCols = "id, name, secret_hash, created_by, created_at, expires_at, last_used_at, last_used_ip, revoked_at, kind, oauth_client_id, oauth_redirect_uri, root_id"
+
+// fleetTokens are the live api_tokens rows of kind fleet with their grants. A fleet token is the link of this
+// instance to its controller (kv fleet.membership names it, and the fleet.* keys stay), so a restore keeps the live
+// rows and drops the fleet tokens of the backup: else a restore (also one the controller started through the fleet)
+// would cut the instance off its fleet or bring back a fleet token that was revoked since.
+type fleetTokens struct {
+	tokens [][]any
+	grants [][]any
+}
+
+func readFleetTokens(ctx context.Context, tx *sql.Tx) (fleetTokens, error) {
+	var f fleetTokens
+	read := func(q string, n int, into *[][]any) error {
+		rows, err := tx.QueryContext(ctx, q)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			vals := make([]any, n)
+			ptrs := make([]any, n)
+			for i := range vals {
+				ptrs[i] = &vals[i]
+			}
+			if err := rows.Scan(ptrs...); err != nil {
+				return err
+			}
+			*into = append(*into, vals)
+		}
+		return rows.Err()
+	}
+	if err := read("SELECT "+fleetTokenCols+" FROM api_tokens WHERE kind = 'fleet'", 13, &f.tokens); err != nil {
+		return f, err
+	}
+	err := read("SELECT token_id, scope, resource_kind, resource_id FROM token_grants WHERE token_id IN "+
+		"(SELECT id FROM api_tokens WHERE kind = 'fleet')", 4, &f.grants)
+	return f, err
+}
+
+// restore replaces the fleet tokens the restored tables hold with the live ones.
+func (f fleetTokens) restore(ctx context.Context, tx *sql.Tx, rebind func(string) string) error {
+	if _, err := tx.ExecContext(ctx, "DELETE FROM token_grants WHERE token_id IN (SELECT id FROM api_tokens WHERE kind = 'fleet')"); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM api_tokens WHERE kind = 'fleet'"); err != nil {
+		return err
+	}
+	for _, row := range f.tokens {
+		// a restored token of another kind with the same ID (practically impossible: UUIDv7) gives way
+		if _, err := tx.ExecContext(ctx, rebind("DELETE FROM token_grants WHERE token_id = ?"), row[0]); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, rebind("DELETE FROM api_tokens WHERE id = ?"), row[0]); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, rebind("INSERT INTO api_tokens ("+fleetTokenCols+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"), row...); err != nil {
+			return err
+		}
+	}
+	for _, row := range f.grants {
+		if _, err := tx.ExecContext(ctx, rebind("INSERT INTO token_grants (token_id, scope, resource_kind, resource_id) VALUES (?, ?, ?, ?)"), row...); err != nil {
+			return err
+		}
+	}
+	return nil
 }

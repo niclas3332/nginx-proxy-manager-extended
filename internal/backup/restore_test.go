@@ -459,3 +459,37 @@ func TestRestoreMovesAppsNotInBackup(t *testing.T) {
 		})
 	}
 }
+
+// TestRestoreKeepsFleetTokens: the fleet tokens (the link to the controller) are the live ones after a restore: a
+// fleet token made after the backup stays with its grants, and one the backup holds that was revoked since stays
+// revoked.
+func TestRestoreKeepsFleetTokens(t *testing.T) {
+	storetest.ForEachDSN(t, func(t *testing.T, d config.DBDriver, dsn string) {
+		ctx := context.Background()
+		r := newRestoreEnv(t, d, dsn)
+		mustExec(t, r.st, `INSERT INTO api_tokens (id, name, secret_hash, created_by, created_at, kind, root_id) VALUES ('f-old', 'Fleet controller A', 'x', 'u1', 5, 'fleet', 'f-old')`)
+		r.backupAndChange(t)
+		mustExec(t, r.st, `UPDATE api_tokens SET revoked_at = 20 WHERE id = 'f-old'`)
+		mustExec(t, r.st, `INSERT INTO api_tokens (id, name, secret_hash, created_by, created_at, kind, root_id) VALUES ('f-new', 'Fleet controller B', 'y', 'u1', 30, 'fleet', 'f-new')`)
+		mustExec(t, r.st, `INSERT INTO token_grants (token_id, scope, resource_kind, resource_id) VALUES ('f-new', 'hosts:read', '*', '*')`)
+		if applied, err := r.e.ApplyPending(ctx, r.audit); err != nil || !applied {
+			t.Fatalf("apply: %v %v", applied, err)
+		}
+		var revoked any
+		if err := r.st.DB.QueryRow(`SELECT revoked_at FROM api_tokens WHERE id = 'f-old'`).Scan(&revoked); err != nil || revoked == nil {
+			t.Fatalf("f-old revoked_at = %v, %v", revoked, err)
+		}
+		var name string
+		if err := r.st.DB.QueryRow(`SELECT name FROM api_tokens WHERE id = 'f-new' AND kind = 'fleet' AND revoked_at IS NULL`).Scan(&name); err != nil {
+			t.Fatalf("f-new gone: %v", err)
+		}
+		var grants int
+		if err := r.st.DB.QueryRow(`SELECT count(*) FROM token_grants WHERE token_id = 'f-new'`).Scan(&grants); err != nil || grants != 1 {
+			t.Fatalf("f-new grants: %d %v", grants, err)
+		}
+		// the other tokens come from the backup
+		if err := r.st.DB.QueryRow(`SELECT name FROM api_tokens WHERE id = 't1'`).Scan(&name); err != nil || name != "one" {
+			t.Fatalf("t1: %q %v", name, err)
+		}
+	})
+}
