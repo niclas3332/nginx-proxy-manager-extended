@@ -54,10 +54,103 @@ type publicAddrBody struct {
 
 type publicAddrsOutput struct {
 	Body struct {
-		Role        string           `json:"role" enum:"off,controller,managed"`
-		Addresses   []publicAddrBody `json:"addresses" doc:"The public addresses of this instance npme knows from the fleet; empty when none is known"`
-		PrivateOnly bool             `json:"private_only" doc:"The fleet knows addresses of this instance, but all of them are private (LAN, loopback, CGNAT): it is only reachable in its network"`
+		Role         string           `json:"role" enum:"off,controller,managed"`
+		Addresses    []publicAddrBody `json:"addresses" doc:"The public addresses of this instance npme knows from the fleet; empty when none is known"`
+		PrivateOnly  bool             `json:"private_only" doc:"The fleet knows addresses of this instance, but all of them are private (LAN, loopback, CGNAT): it is only reachable in its network"`
+		LANAddresses []lanAddrBody    `json:"lan_addresses" doc:"The LAN addresses of this instance, where the domains of a host only private networks may reach (network local, vpn, or custom networks that are all private) must point: the stored lan_addresses setting first, then the private addresses of its own network interfaces (Docker's bridge interfaces and, inside a container, 172.16.0.0/12 left out). Only for callers with hosts:write on all hosts (else empty; lan_known says whether one is known)"`
+		LANKnown     bool             `json:"lan_known" doc:"npme knows at least one LAN address of this instance"`
 	}
+}
+
+type lanAddrBody struct {
+	Addr   string `json:"addr"`
+	Source string `json:"source" enum:"setting,interface" doc:"setting: the lan_addresses setting (update-lan-address-settings); interface: an address of one of this instance's network interfaces"`
+}
+
+// lanInterfaces returns the LAN addresses of this machine's network interfaces (tests replace it).
+var lanInterfaces = dnscheck.SystemLAN
+
+// lanAddrs returns the LAN addresses of this instance: the stored setting first, then its interfaces' addresses.
+func lanAddrs(ctx context.Context, d Deps) []dnscheck.LANAddr {
+	var kv dnscheck.KV
+	if d.Store != nil {
+		kv = d.Store
+	}
+	list, err := dnscheck.LANAddrs(ctx, kv, lanInterfaces)
+	if err != nil {
+		d.Log.Error("dns check: read the LAN addresses", "error", err)
+	}
+	return list
+}
+
+func lanStrings(list []dnscheck.LANAddr) []string {
+	out := make([]string, len(list))
+	for i, a := range list {
+		out[i] = a.Addr
+	}
+	return out
+}
+
+// previewHost reports whether h is a preview host (hosts.Host.previewHost): an empty network mode means local.
+func previewHost(h hosts.Host) bool {
+	return (h.Site != nil && h.Site.Previews) || (h.App != nil && h.App.Previews)
+}
+
+// networkLocal reports whether a host with this network policy is reached only from private networks: mode local or
+// vpn, or custom with CIDRs and networks whose ranges are all private, ULA, CGNAT, loopback or link-local. nets maps
+// network IDs to their CIDRs (an unknown network counts as public). An empty mode is everyone, local for a preview
+// host.
+func networkLocal(p hosts.NetworkPolicy, preview bool, nets map[string][]string) bool {
+	mode := p.Mode
+	if mode == "" {
+		mode = "everyone"
+		if preview {
+			mode = "local"
+		}
+	}
+	switch mode {
+	case "local":
+		return dnscheck.LocalOnly(hosts.LocalCIDRs)
+	case "vpn":
+		return dnscheck.LocalOnly(hosts.VPNCIDRs)
+	case "custom":
+		cidrs := slices.Clone(p.CIDRs)
+		for _, id := range p.NetworkIDs {
+			c, ok := nets[id]
+			if !ok {
+				return false
+			}
+			cidrs = append(cidrs, c...)
+		}
+		return dnscheck.LocalOnly(cidrs)
+	}
+	return false
+}
+
+// networkMap returns the CIDRs of every network of this instance by ID, read only when a policy is custom.
+func networkMap(ctx context.Context, d Deps, policies ...hosts.NetworkPolicy) map[string][]string {
+	out := map[string][]string{}
+	need := false
+	for _, p := range policies {
+		need = need || p.Mode == "custom" && len(p.NetworkIDs) > 0
+	}
+	if !need || d.Proxy == nil {
+		return out
+	}
+	list, err := d.Proxy.ListNetworks(ctx)
+	if err != nil {
+		d.Log.Error("dns check: list networks", "error", err)
+		return out
+	}
+	for _, n := range list {
+		out[n.ID] = n.CIDRs
+	}
+	return out
+}
+
+// hostLocal reports whether h is reached only from private networks (networkLocal).
+func hostLocal(ctx context.Context, d Deps, h hosts.Host) bool {
+	return networkLocal(h.Network, previewHost(h), networkMap(ctx, d, h.Network))
 }
 
 // ownAddrs returns the addresses this instance knows of itself from the fleet, with their source (public and
@@ -110,14 +203,18 @@ func ownAddrs(ctx context.Context, d Deps) (string, []publicAddrBody) {
 }
 
 type dnsCheckInput struct {
-	Domains   []string `query:"domains" minItems:"1" maxItems:"20" doc:"The domains of the host, comma-separated (a wildcard *.example.com is checked with a random name below it)"`
-	Addresses []string `query:"addresses" maxItems:"20" doc:"More addresses of this instance the caller knows, comma-separated (for example the controller's view of it from list-fleet-instances); private ones are ignored"`
+	Domains    []string `query:"domains" minItems:"1" maxItems:"20" doc:"The domains of the host, comma-separated (a wildcard *.example.com is checked with a random name below it)"`
+	Addresses  []string `query:"addresses" maxItems:"20" doc:"More addresses of this instance the caller knows, comma-separated (for example the controller's view of it from list-fleet-instances); private ones are ignored"`
+	Network    string   `query:"network" enum:"everyone,local,vpn,custom" doc:"Who may reach the host (its network.mode, for a host that is not saved yet or changes): a host only private networks may reach (local, vpn, or custom with network_ids and cidrs that are all private) must point to a LAN address of this instance (expect lan). Omitted: per domain the network of the saved host of this instance that has the domain, else everyone"`
+	NetworkIDs []string `query:"network_ids" maxItems:"50" doc:"With network=custom: the host's network IDs, comma-separated"`
+	CIDRs      []string `query:"cidrs" maxItems:"100" doc:"With network=custom: the host's CIDRs, comma-separated"`
 }
 
 type dnsCheckResultBody struct {
 	Domain            string   `json:"domain"`
 	Checked           string   `json:"checked" doc:"The name that was looked up (a random name below a wildcard domain)"`
-	Verdict           string   `json:"verdict" enum:"points_here,proxied,elsewhere,resolves,none,error,invalid,private,not_allowed" doc:"points_here: a record is a public address of this instance; proxied: every record is in Cloudflare's proxy ranges (the origin is not visible in DNS); elsewhere: the records point to other addresses; resolves: records exist but no public address of this instance is known; none: no A or AAAA record; error: the lookup failed; invalid: not a domain name; private: the domain resolves only to private addresses (LAN, loopback, CGNAT), which are shown only to callers with hosts:write on all hosts; not_allowed: the caller may check only domains of hosts it can read (other domains need hosts:write on all hosts)"`
+	Expect            string   `json:"expect,omitempty" enum:"public,lan" doc:"Always set. Where the domain must point: public = a public address of this instance; lan = a LAN address of this instance, because only private networks may reach the host"`
+	Verdict           string   `json:"verdict" enum:"points_here,proxied,elsewhere,resolves,none,error,invalid,private,not_allowed,lan_other,not_local" doc:"points_here: a record is a public address of this instance (expect lan: a LAN address of this instance); proxied: every record is in Cloudflare's proxy ranges (the origin is not visible in DNS); elsewhere: the records point to other addresses; resolves: records exist but no public address (expect lan: no LAN address) of this instance is known; none: no A or AAAA record; error: the lookup failed; invalid: not a domain name; private: the domain resolves only to private addresses (LAN, loopback, CGNAT), which are shown only to callers with hosts:write on all hosts; not_allowed: the caller may check only domains of hosts it can read (other domains need hosts:write on all hosts); lan_other (expect lan): the records are private addresses, but none is a known LAN address of this instance (npme cannot confirm it is this server); not_local (expect lan): a record is a public address (also Cloudflare's proxy ranges) or Cloudflare proxies it, so the private network would reach the host through the internet"`
 	Records           []string `json:"records" doc:"The A/AAAA addresses (with source cloudflare_api: the origin addresses of the zone's records). Private addresses only for callers with hosts:write on all hosts"`
 	Other             []string `json:"other" doc:"With points_here: records that do not point here (for example an old AAAA record)"`
 	Error             string   `json:"error,omitempty"`
@@ -131,6 +228,8 @@ type dnsCheckResultBody struct {
 type dnsCheckOutput struct {
 	Body struct {
 		PublicAddresses []string             `json:"public_addresses" doc:"The public addresses of this instance the check compared with"`
+		LANAddresses    []string             `json:"lan_addresses" doc:"The LAN addresses of this instance the check compared the domains with expect lan with (get-public-addresses lan_addresses); only for callers with hosts:write on all hosts, else empty"`
+		LANKnown        bool                 `json:"lan_known" doc:"npme knows at least one LAN address of this instance"`
 		CloudflareLinks int                  `json:"cloudflare_links" doc:"How many Cloudflare credentials are linked for the check"`
 		Notes           []string             `json:"notes" enum:"cloudflare_budget" doc:"cloudflare_budget: the instance's DNS checks used their Cloudflare budget (600 calls per 5 minutes), so some or all verdicts come from DNS only; the Cloudflare check is paused for a few minutes"`
 		Results         []dnsCheckResultBody `json:"results"`
@@ -248,7 +347,8 @@ func hidePrivate(r *dnscheck.Result) {
 	var hid bool
 	r.Records, hid = pub(r.Records)
 	r.Other, _ = pub(r.Other)
-	if hid && len(r.Records) == 0 {
+	// a local-only host is expected to point to a private address: its verdict stays, only the addresses go
+	if hid && len(r.Records) == 0 && r.Expect != dnscheck.ExpectLAN {
 		r.Verdict = "private"
 	}
 }
@@ -278,6 +378,41 @@ func cfClients(ctx context.Context, d Deps, ids []string) ([]string, []*cfapi.Cl
 	return outIDs, out
 }
 
+// domainsLocal returns per domain whether it belongs to a host only private networks may reach: from the network
+// parameters of the check (an unsaved host), else from the saved host of this instance that has the domain.
+func domainsLocal(ctx context.Context, d Deps, in *dnsCheckInput) (func(string) bool, error) {
+	if in.Network != "" {
+		pol := hosts.NetworkPolicy{Mode: in.Network, NetworkIDs: in.NetworkIDs, CIDRs: in.CIDRs}
+		local := networkLocal(pol, false, networkMap(ctx, d, pol))
+		return func(string) bool { return local }, nil
+	}
+	norm := func(s string) string { return strings.ToLower(strings.TrimSuffix(strings.TrimSpace(s), ".")) }
+	byDomain := map[string]bool{}
+	if d.Proxy != nil {
+		all, err := d.Proxy.ListHosts(ctx)
+		if err != nil {
+			return nil, proxyError(ctx, d.Log, err, "host_not_found")
+		}
+		var pols []hosts.NetworkPolicy
+		for _, h := range all {
+			pols = append(pols, h.Network)
+		}
+		nets := networkMap(ctx, d, pols...)
+		for _, h := range all {
+			if h.Kind == hosts.KindStream {
+				continue
+			}
+			local := networkLocal(h.Network, previewHost(h), nets)
+			for _, dom := range h.Domains {
+				if _, seen := byDomain[norm(dom)]; !seen {
+					byDomain[norm(dom)] = local
+				}
+			}
+		}
+	}
+	return func(dom string) bool { return byDomain[norm(dom)] }, nil
+}
+
 func registerDNSCheck(h huma.API, d Deps) {
 	read := authz.ScopeHostsRead
 	Register(h, huma.Operation{
@@ -286,11 +421,20 @@ func registerDNSCheck(h huma.API, d Deps) {
 		Description: "The addresses a domain must point to so that this instance serves it, as far as npme knows them from the fleet: " +
 			"on a controller the address the instances see it connect from, on a managed instance the address of its fleet URL. " +
 			"npme never asks an outside \"what is my IP\" service, so an instance outside a fleet knows none. Private addresses " +
-			"(LAN, loopback, CGNAT) are left out; private_only says that only such were known. Needs hosts:read.",
+			"(LAN, loopback, CGNAT) are left out; private_only says that only such were known. lan_addresses are the LAN addresses " +
+			"of this instance (the lan_addresses setting, then the private addresses of its network interfaces), where the domains of a host " +
+			"only private networks may reach must point; they are listed only for callers with hosts:write on all hosts. Needs hosts:read.",
 	}, OpMeta{Scope: read}, func(ctx context.Context, _ *struct{}) (*publicAddrsOutput, error) {
 		role, all := ownAddrs(ctx, d)
 		out := &publicAddrsOutput{}
 		out.Body.Role, out.Body.Addresses = role, []publicAddrBody{}
+		lan := lanAddrs(ctx, d)
+		out.Body.LANKnown, out.Body.LANAddresses = len(lan) > 0, []lanAddrBody{}
+		if p, _ := authz.FromContext(ctx); p.Can(authz.ScopeHostsWrite, authz.KindHost, "*") {
+			for _, a := range lan {
+				out.Body.LANAddresses = append(out.Body.LANAddresses, lanAddrBody{Addr: a.Addr, Source: a.Source})
+			}
+		}
 		seen := map[string]bool{}
 		for _, a := range all {
 			if len(dnscheck.PublicOnly([]string{a.Addr})) == 0 {
@@ -313,7 +457,11 @@ func registerDNSCheck(h huma.API, d Deps) {
 		Description: "Read-only (nothing is changed or audited). Looks up the A and AAAA records of up to 20 domains " +
 			"with the resolver of this instance (3 s per lookup) and compares them with the public addresses of this instance " +
 			"(get-public-addresses plus the addresses sent): points_here, proxied (every record is in Cloudflare's published ranges), " +
-			"elsewhere, resolves (no public address known), none, error or invalid. It also looks up the NS records of each registrable domain: " +
+			"elsewhere, resolves (no public address known), none, error or invalid. A domain of a host only private networks may reach " +
+			"(network local or vpn, or custom networks that are all private; from the network parameters, else from the saved host with the domain) " +
+			"is compared with the LAN addresses of this instance instead (expect lan): points_here (a LAN address of this instance), lan_other " +
+			"(another private address), not_local (a public address or a record Cloudflare proxies), resolves (no LAN address known: set " +
+			"update-lan-address-settings). It also looks up the NS records of each registrable domain: " +
 			"when they are Cloudflare's, a Cloudflare DNS credential is linked (update-dns-check-settings) and the caller has certs:read on " +
 			"all resources, the zone's records are read through the Cloudflare API (read-only, 10 s, at most 40 Cloudflare calls per check, " +
 			"at most 600 per 5 minutes for all checks of the instance (then note cloudflare_budget and DNS only), zone lookups cached 10 minutes), so a proxied record is judged by its origin address. " +
@@ -330,6 +478,16 @@ func registerDNSCheck(h huma.API, d Deps) {
 			if _, err := netip.ParseAddr(strings.TrimSpace(v)); err != nil {
 				return nil, invalidAnalyticsInput(fmt.Sprintf("addresses[%d]", i), "not an IP address")
 			}
+		}
+		for i, v := range in.CIDRs {
+			if _, err := netip.ParsePrefix(strings.TrimSpace(v)); err != nil {
+				if _, err := netip.ParseAddr(strings.TrimSpace(v)); err != nil {
+					return nil, invalidAnalyticsInput(fmt.Sprintf("cidrs[%d]", i), "not a CIDR")
+				}
+			}
+		}
+		if in.Network != "custom" && (len(in.NetworkIDs) > 0 || len(in.CIDRs) > 0) {
+			return nil, invalidAnalyticsInput("network", "network_ids and cidrs need network=custom")
 		}
 		p, _ := authz.FromContext(ctx)
 		if !lim.allow(streamKey(p), d.Now()) {
@@ -364,17 +522,28 @@ func registerDNSCheck(h huma.API, d Deps) {
 				}
 			}
 		}
+		localOf, err := domainsLocal(ctx, d, in)
+		if err != nil {
+			return nil, err
+		}
 		var domains []string
+		var local []bool
 		for i, dom := range in.Domains {
 			if allowed[i] {
 				domains = append(domains, dom)
+				local = append(local, localOf(dom))
 			}
 		}
+		lan := lanStrings(lanAddrs(ctx, d))
 		cctx, cancel := context.WithTimeout(ctx, 25*time.Second)
 		defer cancel()
-		res := c.Check(cctx, domains, here)
+		res := c.CheckReach(cctx, domains, local, here, lan)
 		out := &dnsCheckOutput{}
 		out.Body.PublicAddresses = orEmpty(here)
+		out.Body.LANKnown, out.Body.LANAddresses = len(lan) > 0, []string{}
+		if writeAll {
+			out.Body.LANAddresses = orEmpty(lan)
+		}
 		out.Body.CloudflareLinks = links
 		if c.Cloudflare != nil && c.Cloudflare.Paused() {
 			paused = true
@@ -392,7 +561,7 @@ func registerDNSCheck(h huma.API, d Deps) {
 		j := 0
 		for i, dom := range in.Domains {
 			if !allowed[i] {
-				out.Body.Results[i] = dnsCheckResultBody{Domain: dom, Verdict: "not_allowed", Records: []string{}, Other: []string{},
+				out.Body.Results[i] = dnsCheckResultBody{Domain: dom, Expect: dnscheck.ExpectPublic, Verdict: "not_allowed", Records: []string{}, Other: []string{},
 					Error: "You may check only the domains of hosts you can read; other domains need hosts:write on all hosts."}
 				continue
 			}
@@ -402,7 +571,7 @@ func registerDNSCheck(h huma.API, d Deps) {
 				hidePrivate(&r)
 			}
 			out.Body.Results[i] = dnsCheckResultBody{
-				Domain: r.Domain, Checked: r.Checked, Verdict: r.Verdict, Records: orEmpty(r.Records), Other: orEmpty(r.Other),
+				Domain: r.Domain, Checked: r.Checked, Expect: r.Expect, Verdict: r.Verdict, Records: orEmpty(r.Records), Other: orEmpty(r.Other),
 				Error: r.Error, Zone: r.Zone, Nameservers: r.Nameservers, Source: r.Source,
 				CloudflareProxied: r.CloudflareProxied, CloudflareError: r.CloudflareError,
 			}
@@ -502,6 +671,113 @@ func registerDNSCheck(h huma.API, d Deps) {
 			if err := d.Audit.Record(context.WithoutCancel(ctx), p, in.ip, "settings.dns_check_updated", "settings", "",
 				map[string]any{"cloudflare_credentials": names}); err != nil {
 				d.Log.Error("writing audit entry failed", "action", "settings.dns_check_updated", "error", err)
+			}
+		}
+		return out, nil
+	})
+
+	registerLANSettings(h, d)
+}
+
+type lanSettingsBody struct {
+	LANAddresses       []string `json:"lan_addresses" doc:"The stored LAN addresses of this instance (at most 10): for setups npme cannot see on its interfaces (a container on a Docker bridge network, a port forward from another machine)"`
+	InterfaceAddresses []string `json:"interface_addresses" doc:"The private addresses of this instance's own network interfaces, which npme uses next to the stored ones (Docker's bridge interfaces and, inside a container, 172.16.0.0/12 left out)"`
+}
+
+type lanSettingsOutput struct {
+	Body lanSettingsBody
+}
+
+type updateLANSettingsInput struct {
+	clientInfo
+	DryRun bool `query:"dry_run" doc:"Validate without saving"`
+	Body   struct {
+		LANAddresses []string `json:"lan_addresses" maxItems:"10" doc:"The LAN addresses of this instance (IPv4 or IPv6, no loopback, link-local or multicast); empty = only the addresses of its interfaces"`
+	}
+}
+
+type updateLANSettingsOutput struct {
+	Body struct {
+		lanSettingsBody
+		DryRun bool `json:"dry_run"`
+	}
+}
+
+func lanSettings(ctx context.Context, d Deps) (lanSettingsBody, error) {
+	var kv dnscheck.KV
+	if d.Store != nil {
+		kv = d.Store
+	}
+	stored, err := dnscheck.StoredLAN(ctx, kv)
+	if err != nil {
+		return lanSettingsBody{}, err
+	}
+	return lanSettingsBody{LANAddresses: orEmpty(stored), InterfaceAddresses: orEmpty(lanInterfaces())}, nil
+}
+
+// registerLANSettings registers the LAN address setting of this instance (next to the DNS check settings).
+func registerLANSettings(h huma.API, d Deps) {
+	Register(h, huma.Operation{
+		OperationID: "get-lan-address-settings", Method: http.MethodGet, Path: "/api/v1/settings/lan-addresses",
+		Summary: "Get the LAN addresses of this instance", Tags: []string{"settings"},
+		Description: "The LAN addresses a host only private networks may reach (network local or vpn, or custom networks that are all private) " +
+			"must point to: the stored ones and those of this instance's network interfaces. The host DNS check (check-host-dns) and the " +
+			"host DNS records (dns.manage without dns.address) use them. Needs hosts:write on all hosts or settings:write.",
+	}, OpMeta{Scope: authz.ScopeHostsRead}, func(ctx context.Context, _ *struct{}) (*lanSettingsOutput, error) {
+		p, _ := authz.FromContext(ctx)
+		if !p.Can(authz.ScopeHostsWrite, authz.KindHost, "*") && !p.Can(authz.ScopeSettingsWrite, authz.KindAll, "*") {
+			return nil, missingScope(authz.ScopeHostsWrite)
+		}
+		b, err := lanSettings(ctx, d)
+		if err != nil {
+			d.Log.Error("lan addresses: read settings", "error", err)
+			return nil, internalError()
+		}
+		return &lanSettingsOutput{Body: b}, nil
+	})
+
+	Register(h, huma.Operation{
+		OperationID: "update-lan-address-settings", Method: http.MethodPut, Path: "/api/v1/settings/lan-addresses",
+		Summary: "Set the LAN addresses of this instance", Tags: []string{"settings"},
+		Description: "Replaces the stored LAN addresses of this instance (at most 10; each an IPv4 or IPv6 address of a network, " +
+			"422 invalid_input otherwise). npme uses them next to the private addresses of its own network interfaces, so set them when " +
+			"npme cannot see its LAN address (for example in a container on a Docker bridge network, which sees only 172.x). Needs " +
+			"settings:write. Recorded in the audit log as settings.lan_addresses_updated.",
+	}, OpMeta{Scope: authz.ScopeSettingsWrite}, func(ctx context.Context, in *updateLANSettingsInput) (*updateLANSettingsOutput, error) {
+		if err := requireGlobal(ctx, authz.ScopeSettingsWrite); err != nil {
+			return nil, err
+		}
+		var list []string
+		for i, v := range in.Body.LANAddresses {
+			a, err := dnscheck.ParseLAN(v)
+			if err != nil {
+				return nil, invalidAnalyticsInput(fmt.Sprintf("lan_addresses[%d]", i), err.Error())
+			}
+			if !slices.Contains(list, a) {
+				list = append(list, a)
+			}
+		}
+		if len(list) > dnscheck.MaxLANAddrs {
+			return nil, invalidAnalyticsInput("lan_addresses", "at most 10 addresses")
+		}
+		out := &updateLANSettingsOutput{}
+		out.Body.DryRun = in.DryRun
+		if !in.DryRun && d.Store != nil {
+			b, _ := json.Marshal(dnscheck.LANDoc{Addrs: orEmpty(list)})
+			if err := d.Store.KVSet(ctx, dnscheck.LANKey, string(b)); err != nil {
+				d.Log.Error("lan addresses: store settings", "error", err)
+				return nil, internalError()
+			}
+		}
+		out.Body.LANAddresses, out.Body.InterfaceAddresses = orEmpty(list), orEmpty(lanInterfaces())
+		if in.DryRun {
+			return out, nil
+		}
+		if d.Audit != nil {
+			p, _ := authz.FromContext(ctx)
+			if err := d.Audit.Record(context.WithoutCancel(ctx), p, in.ip, "settings.lan_addresses_updated", "settings", "",
+				map[string]any{"lan_addresses": orEmpty(list)}); err != nil {
+				d.Log.Error("writing audit entry failed", "action", "settings.lan_addresses_updated", "error", err)
 			}
 		}
 		return out, nil

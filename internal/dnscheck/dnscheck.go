@@ -38,6 +38,12 @@ const (
 	Failed = "error"
 	// Invalid: the value is not a domain name.
 	Invalid = "invalid"
+	// LANOther: a local-only host (ExpectLAN) whose records are private addresses, but none is a known LAN address
+	// of this instance (it may be this server under another address; npme cannot confirm it).
+	LANOther = "lan_other"
+	// NotLocal: a local-only host (ExpectLAN) whose records include a public address (also Cloudflare's proxy ranges,
+	// or a record Cloudflare proxies): visitors of the private network would reach it through the internet.
+	NotLocal = "not_local"
 )
 
 // LookupTimeout bounds every single DNS lookup.
@@ -66,6 +72,9 @@ type Result struct {
 	Error string
 	// Nameservers is "cloudflare" when the registrable domain's NS records are Cloudflare's, else "".
 	Nameservers string
+	// Expect is where the domain must point: ExpectPublic (a public address of this instance) or ExpectLAN (a LAN
+	// address, for a host only private networks may reach).
+	Expect string
 	// Zone is the zone of the domain: the longest label suffix with NS records (a delegated sub-zone wins), else the
 	// registrable domain.
 	Zone string
@@ -175,13 +184,30 @@ func (c *Checker) resolver() Resolver {
 // Check checks every domain (at most MaxDomains; the caller enforces it) against the public addresses here of this
 // instance. Domains are checked in parallel; the results keep the order of domains.
 func (c *Checker) Check(ctx context.Context, domains []string, here []string) []Result {
+	return c.CheckReach(ctx, domains, nil, here, nil)
+}
+
+// CheckReach is Check where local[i] says that domains[i] belongs to a host only private networks may reach: such a
+// domain is judged against lan, the LAN addresses of this instance (ExpectLAN), the others against the public
+// addresses here (ExpectPublic). local may be shorter than domains (missing = false).
+func (c *Checker) CheckReach(ctx context.Context, domains []string, local []bool, here, lan []string) []Result {
 	hereSet := map[netip.Addr]bool{}
 	for _, s := range PublicOnly(here) {
 		hereSet[netip.MustParseAddr(s)] = true
 	}
+	lanSet := map[netip.Addr]bool{}
+	for _, s := range lan {
+		if a, err := netip.ParseAddr(strings.TrimSpace(s)); err == nil {
+			lanSet[a.WithZone("").Unmap()] = true
+		}
+	}
 	out := make([]Result, len(domains))
 	for i, raw := range domains {
 		out[i].Domain = raw
+		out[i].Expect = ExpectPublic
+		if i < len(local) && local[i] {
+			out[i].Expect = ExpectLAN
+		}
 		if normalize(raw) == "" {
 			out[i].Verdict = Invalid
 			out[i].Error = "not a domain name"
@@ -207,7 +233,11 @@ func (c *Checker) Check(ctx context.Context, domains []string, here []string) []
 					break
 				}
 			}
-			c.checkOne(ctx, r, hereSet)
+			if r.Expect == ExpectLAN {
+				c.checkOne(ctx, r, lanSet)
+			} else {
+				c.checkOne(ctx, r, hereSet)
+			}
 		})
 	}
 	wg.Wait()
@@ -273,11 +303,19 @@ func (c *Checker) checkOne(ctx context.Context, r *Result, here map[netip.Addr]b
 			r.CloudflareError = err.Error()
 		default:
 			r.Source, r.CloudflareProxied = "cloudflare_api", proxied
+			if r.Expect == ExpectLAN {
+				judgeLAN(r, recs, nil, here, proxied)
+				return
+			}
 			judge(r, recs, nil, here, false)
 			return
 		}
 	}
 	addrs, err := c.lookup(ctx, r.Checked)
+	if r.Expect == ExpectLAN {
+		judgeLAN(r, addrs, err, here, false)
+		return
+	}
 	judge(r, addrs, err, here, true)
 }
 
@@ -319,9 +357,8 @@ func (c *Checker) lookup(ctx context.Context, name string) ([]netip.Addr, error)
 	return all, nil
 }
 
-// judge sets records and the verdict of r. proxyRanges: records all in Cloudflare's ranges are "proxied" (DNS
-// answers); records from the Cloudflare API are origin addresses, so they are judged as they are.
-func judge(r *Result, addrs []netip.Addr, err error, here map[netip.Addr]bool, proxyRanges bool) {
+// setRecords sets r.Records from addrs (canonical, distinct, sorted) and returns them.
+func setRecords(r *Result, addrs []netip.Addr) []netip.Addr {
 	seen := map[netip.Addr]bool{}
 	var list []netip.Addr
 	for _, a := range addrs {
@@ -336,6 +373,52 @@ func judge(r *Result, addrs []netip.Addr, err error, here map[netip.Addr]bool, p
 	for i, a := range list {
 		r.Records[i] = a.String()
 	}
+	return list
+}
+
+// judgeLAN sets records and the verdict of a domain of a local-only host; lan are the LAN addresses of this
+// instance. A record that is a LAN address = points_here (other records in Other); only other private addresses =
+// lan_other (resolves when no LAN address is known); any public address (also Cloudflare's proxy ranges) or a record
+// Cloudflare proxies (cfProxied, from the Cloudflare API) = not_local.
+func judgeLAN(r *Result, addrs []netip.Addr, err error, lan map[netip.Addr]bool, cfProxied bool) {
+	list := setRecords(r, addrs)
+	if err != nil {
+		r.Verdict, r.Error = Failed, err.Error()
+		return
+	}
+	if len(list) == 0 {
+		r.Verdict = None
+		return
+	}
+	var hit, public bool
+	var other []string
+	for _, a := range list {
+		if lan[a] {
+			hit = true
+		} else {
+			other = append(other, a.String())
+		}
+		public = public || Public(a)
+	}
+	switch {
+	case cfProxied:
+		r.Verdict = NotLocal
+	case hit:
+		r.Verdict = PointsHere
+		r.Other = other
+	case public:
+		r.Verdict = NotLocal
+	case len(lan) == 0:
+		r.Verdict = Resolves
+	default:
+		r.Verdict = LANOther
+	}
+}
+
+// judge sets records and the verdict of r. proxyRanges: records all in Cloudflare's ranges are "proxied" (DNS
+// answers); records from the Cloudflare API are origin addresses, so they are judged as they are.
+func judge(r *Result, addrs []netip.Addr, err error, here map[netip.Addr]bool, proxyRanges bool) {
+	list := setRecords(r, addrs)
 	if err != nil {
 		r.Verdict, r.Error = Failed, err.Error()
 		return

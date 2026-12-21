@@ -33,15 +33,24 @@ const (
 	ReasonForeign   = "foreign"            // a record this installation does not keep is in the way (also another installation's host record; send replace to update it)
 	ReasonOtherHost = "other_host"         // the record of another host of this installation is in the way (send replace to take it over)
 	ReasonNoDelete  = "delete_not_allowed" // keep: the caller may not delete DNS records (certs:delete)
+	// ReasonPointsAlready (unchanged): a record this installation does not keep, at the name or a wildcard one level
+	// up, already points to the private address the host wants; npme leaves it as it is.
+	ReasonPointsAlready = "points_already"
 )
+
+// NoteProxyOff: the record's Cloudflare proxy is off because the record points to a private address (or the host is
+// only for private networks): Cloudflare cannot reach a LAN address.
+const NoteProxyOff = "proxy_off_private"
 
 // HostRecordInput is one wanted record of a host: the domain points at Content (an IPv4 address = A record, an IPv6
 // address = AAAA record). Replace lets the sync update a record npme did not create (it becomes npme's). KeepProxied
-// keeps Cloudflare's proxy setting of the record that is there (a new record gets Proxied).
+// keeps Cloudflare's proxy setting of the record that is there (a new record gets Proxied). NoProxy turns the proxy
+// off whatever Proxied and KeepProxied say (a host only for private networks); a private Content does the same.
 type HostRecordInput struct {
 	Domain, Content  string
 	Proxied, Replace bool
 	KeepProxied      bool
+	NoProxy          bool
 }
 
 // HostSync is the wanted DNS state of a host of this installation; the record comment is
@@ -62,7 +71,8 @@ type HostChange struct {
 	Domain    string
 	Type      string
 	Action    string
-	Reason    string    // skip only
+	Reason    string    // skip, keep and unchanged (points_already)
+	Note      string    // NoteProxyOff or ""
 	Zone      *ZoneInfo // nil: no zone
 	Record    Record    // the record after the change, the deleted one, or the one in the way (skip)
 	Conflicts []Record  // records in the way (skip) or left next to the replaced one (update with replace)
@@ -91,6 +101,15 @@ func wildcardOf(domain string) string {
 		return ""
 	}
 	return "*" + domain[i:]
+}
+
+var cgnat = netip.MustParsePrefix("100.64.0.0/10")
+
+// sameAddr reports whether two record contents are the same address.
+func sameAddr(a, b string) bool {
+	x, err1 := netip.ParseAddr(strings.TrimSpace(a))
+	y, err2 := netip.ParseAddr(strings.TrimSpace(b))
+	return err1 == nil && err2 == nil && x.WithZone("").Unmap() == y.WithZone("").Unmap()
 }
 
 // hostOwns reports whether r is a record this installation keeps for the host (r must be marked: Host).
@@ -180,6 +199,16 @@ func (s *Service) SyncHost(ctx context.Context, a Actor, in HostSync, dryRun boo
 			typ = "A"
 		}
 		ch := HostChange{Domain: domain, Type: typ}
+		private := false
+		if content != "" {
+			ad := netip.MustParseAddr(content)
+			private = !ad.IsGlobalUnicast() || ad.IsPrivate() || cgnat.Contains(ad)
+		}
+		if it.NoProxy || private {
+			// Cloudflare cannot reach a LAN address: never proxied, also when the record that is there is
+			it.Proxied, it.KeepProxied = false, false
+			ch.Note = NoteProxyOff
+		}
 		z, ok := v.forName(domain)
 		if !ok {
 			ch.Action, ch.Reason = ActionSkip, ReasonNoZone
@@ -215,6 +244,32 @@ func (s *Service) SyncHost(ctx context.Context, a Actor, in HostSync, dryRun boo
 				// the host's record of the other address family
 			case strings.EqualFold(r.Type, typ) || strings.EqualFold(r.Type, "CNAME"):
 				blockers = append(blockers, r)
+			}
+		}
+		if private && own == nil && !tunnel && !it.Replace {
+			// a record npme does not keep already points to the private address: leave it (exact name, else a wildcard
+			// one level up when nothing is at the name)
+			var same *Record
+			for i := range blockers {
+				if strings.EqualFold(blockers[i].Type, typ) && sameAddr(blockers[i].Content, content) && !blockers[i].Proxied {
+					same = &blockers[i]
+					break
+				}
+			}
+			if same == nil && len(blockers) == 0 {
+				if wc := wildcardOf(domain); wc != "" {
+					for i, r := range byZone[z.ID] {
+						if normName(r.Name) == wc && strings.EqualFold(r.Type, typ) && sameAddr(r.Content, content) && !r.Proxied {
+							same = &byZone[z.ID][i]
+							break
+						}
+					}
+				}
+			}
+			if same != nil {
+				ch.Action, ch.Reason, ch.Record = ActionUnchanged, ReasonPointsAlready, *same
+				steps = append(steps, step{ch: ch})
+				continue
 			}
 		}
 		if !tunnel && own == nil && len(blockers) == 0 && !it.Replace {

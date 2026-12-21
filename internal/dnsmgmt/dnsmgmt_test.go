@@ -450,3 +450,69 @@ func TestPreviousInstallationMarker(t *testing.T) {
 		}
 	})
 }
+
+// A host record that points to a private address is never proxied, and a record npme did not create that already
+// points to the wanted private address (at the name, else a wildcard one level up) is left as it is.
+func TestSyncHostPrivateAddress(t *testing.T) {
+	storetest.ForEachDialect(t, func(t *testing.T, s *store.Store) {
+		ctx := context.Background()
+		svc, dns := newTest(t, s)
+		dns.recs["wild"] = Record{ID: "wild", Type: "A", Name: "*.local.example.com", Content: "192.168.1.9"}
+		dns.recs["byhand"] = Record{ID: "byhand", Type: "A", Name: "nas.example.com", Content: "192.168.1.9", Comment: "by hand"}
+		dns.recs["proxlan"] = Record{ID: "proxlan", Type: "A", Name: "www.example.com", Content: "192.168.1.9", Proxied: true,
+			Comment: HostComment("local", "h1")}
+		delete(dns.recs, "mine")
+		before := dns.writes
+		changes, err := svc.SyncHost(ctx, Actor{}, HostSync{HostID: "h1", Records: []HostRecordInput{
+			{Domain: "npme.local.example.com", Content: "192.168.1.9", KeepProxied: true},
+			{Domain: "nas.example.com", Content: "192.168.1.9"},
+			{Domain: "www.example.com", Content: "192.168.1.9", KeepProxied: true},
+			{Domain: "new.example.com", Content: "192.168.1.9", Proxied: true},
+			{Domain: "pub.example.com", Content: "198.51.100.20", Proxied: true, NoProxy: true},
+			{Domain: "cloud.example.com", Content: "198.51.100.20", Proxied: true},
+		}}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []struct{ action, reason, note string }{
+			{ActionUnchanged, ReasonPointsAlready, NoteProxyOff}, // the wildcard already points there
+			{ActionUnchanged, ReasonPointsAlready, NoteProxyOff}, // a record by hand already points there
+			{ActionUpdate, "", NoteProxyOff},                     // the host's own proxied record: proxy turned off
+			{ActionCreate, "", NoteProxyOff},
+			{ActionCreate, "", NoteProxyOff}, // NoProxy (a local-only host)
+			{ActionCreate, "", ""},           // a public host keeps its proxy choice
+		}
+		for i, w := range want {
+			c := changes[i]
+			if c.Action != w.action || c.Reason != w.reason || c.Note != w.note {
+				t.Errorf("%s: %s/%s/%s, want %s/%s/%s", c.Domain, c.Action, c.Reason, c.Note, w.action, w.reason, w.note)
+			}
+		}
+		if dns.recs["proxlan"].Proxied {
+			t.Error("the host's LAN record is still proxied")
+		}
+		for _, r := range dns.recs {
+			switch r.Name {
+			case "new.example.com", "pub.example.com":
+				if r.Proxied {
+					t.Errorf("%s created proxied", r.Name)
+				}
+			case "cloud.example.com":
+				if !r.Proxied {
+					t.Error("public record lost its proxy")
+				}
+			}
+		}
+		if n := dns.writes - before; n != 4 {
+			t.Errorf("writes = %d, want 4 (wildcard and hand-made record untouched)", n)
+		}
+		if dns.recs["byhand"].Comment != "by hand" || dns.recs["wild"].Comment != "" {
+			t.Error("a record npme did not create was changed")
+		}
+		// a public address never counts as "already there": a hand-made public record stays in the way
+		changes, err = svc.SyncHost(ctx, Actor{}, HostSync{HostID: "h1", Records: []HostRecordInput{{Domain: "shop.example.com", Content: "198.51.100.7"}}}, true)
+		if err != nil || changes[0].Action != ActionSkip || changes[0].Reason != ReasonForeign {
+			t.Errorf("public foreign record = %+v, %v", changes, err)
+		}
+	})
+}

@@ -576,7 +576,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		hostwatch: hostWatch,
 		uptime:    up,
 		adminHost: api.Deps{Proxy: svc, Certs: certsSvc, Now: now}.AdminHostDomain,
-		health:    newFleetHealth(dataDir, cfg.Apps, ctl, certsSvc, up, now, log).Report,
+		health:    newFleetHealth(dataDir, cfg.Apps, ctl, certsSvc, up, now, log).withLAN(st).Report,
 		now:       now, log: log, metrics: m,
 	})
 	m.RegisterFleetCache(fleetSvc.LiveCacheBytes)

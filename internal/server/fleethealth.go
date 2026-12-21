@@ -4,11 +4,13 @@ import (
 	"context"
 	"log/slog"
 	"math"
+	"slices"
 	"sync"
 	"syscall"
 	"time"
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/certs"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/dnscheck"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/fleet"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/nginx"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/uptime"
@@ -39,11 +41,14 @@ type fleetHealthSource struct {
 	now     func() time.Time
 	log     *slog.Logger
 	statfs  func(path string) (uint64, error)
+	// lan returns the LAN addresses of this instance (nil: none reported).
+	lan func(ctx context.Context) []string
 
 	mu        sync.Mutex
 	cachedAt  time.Time
 	expiring  int
 	incidents int
+	lanAddrs  []string
 	free      uint64
 	haveFree  bool
 	freeWarn  bool // the unreadable free space was logged (once until it is readable again)
@@ -53,6 +58,22 @@ func newFleetHealth(dataDir string, apps bool, ctl *nginx.Controller, certsSvc *
 	now func() time.Time, log *slog.Logger) *fleetHealthSource {
 	return &fleetHealthSource{dataDir: dataDir, apps: apps, ctl: ctl, certs: certsSvc, uptime: up, now: now, log: log,
 		statfs: dataFree}
+}
+
+// withLAN makes the report carry the LAN addresses of this instance (the stored setting, then its interfaces).
+func (h *fleetHealthSource) withLAN(kv dnscheck.KV) *fleetHealthSource {
+	h.lan = func(ctx context.Context) []string {
+		list, err := dnscheck.LANAddrs(ctx, kv, dnscheck.SystemLAN)
+		if err != nil {
+			return nil
+		}
+		out := make([]string, len(list))
+		for i, a := range list {
+			out[i] = a.Addr
+		}
+		return out
+	}
+	return h
 }
 
 // Report is MemberOptions.Health.
@@ -90,11 +111,15 @@ func (h *fleetHealthSource) Report(ctx context.Context) fleet.Health {
 		} else if ctx.Err() == nil {
 			h.log.Warn("fleet health: list open uptime incidents", "error", err)
 		}
+		if h.lan != nil {
+			h.lanAddrs = h.lan(ctx)
+		}
 		if ctx.Err() != nil {
 			h.cachedAt = time.Time{} // cut off by the caller: read again next time
 		}
 	}
 	out.CertsExpiring14d, out.OpenIncidents = h.expiring, h.incidents
+	out.LANAddrs = slices.Clone(h.lanAddrs)
 	return out
 }
 

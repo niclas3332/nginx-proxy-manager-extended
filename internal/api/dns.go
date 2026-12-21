@@ -250,7 +250,8 @@ type dnsHostChangeBody struct {
 	Domain    string          `json:"domain"`
 	Type      string          `json:"type"`
 	Action    string          `json:"action" enum:"create,update,unchanged,delete,skip,keep" doc:"keep: a record of a domain the host no longer has stays, because the caller may not delete DNS records"`
-	Reason    string          `json:"reason,omitempty" enum:"no_zone,tunnel,foreign,other_host,delete_not_allowed" doc:"skip: no_zone = no zone of a credential used for DNS management holds the domain; tunnel = served by a Cloudflare Tunnel (also a wildcard tunnel record one level up), npme leaves it alone; foreign / other_host = a record npme did not create or another host's record is in the way (send replace=true to update it). keep: delete_not_allowed = deleting needs certs:delete on all resources"`
+	Reason    string          `json:"reason,omitempty" enum:"no_zone,tunnel,foreign,other_host,delete_not_allowed,points_already" doc:"skip: no_zone = no zone of a credential used for DNS management holds the domain; tunnel = served by a Cloudflare Tunnel (also a wildcard tunnel record one level up), npme leaves it alone; foreign / other_host = a record npme did not create or another host's record is in the way (send replace=true to update it). keep: delete_not_allowed = deleting needs certs:delete on all resources. unchanged: points_already = a record npme did not create (at the name, or a wildcard one level up) already points to the wanted private address, npme leaves it"`
+	Note      string          `json:"note,omitempty" enum:"proxy_off_private" doc:"proxy_off_private: the record is never proxied by Cloudflare, because it points to a private address or the host is only for private networks (Cloudflare cannot reach a LAN address)"`
 	ZoneID    string          `json:"zone_id,omitempty"`
 	ZoneName  string          `json:"zone_name,omitempty"`
 	Record    *dnsRecordBody  `json:"record,omitempty" doc:"The record after the change, the deleted one, or the one in the way (skip)"`
@@ -267,7 +268,7 @@ type syncHostDNSOutput struct {
 func dnsHostChanges(list []dnsmgmt.HostChange) []dnsHostChangeBody {
 	out := make([]dnsHostChangeBody, 0, len(list))
 	for _, c := range list {
-		b := dnsHostChangeBody{Domain: c.Domain, Type: c.Type, Action: c.Action, Reason: c.Reason}
+		b := dnsHostChangeBody{Domain: c.Domain, Type: c.Type, Action: c.Action, Reason: c.Reason, Note: c.Note}
 		var zi dnsmgmt.ZoneInfo
 		if c.Zone != nil {
 			zi = *c.Zone
@@ -469,7 +470,10 @@ func registerDNS(h huma.API, d Deps) {
 			"Never touches a tunnel record; a record this installation does not keep (also another installation's host record) or another " +
 			"host's only with replace. create-host and update-host " +
 			"run the same sync with their dns field after the save; use this operation for a plan or a sync without a host save. Run it on the instance " +
-			"whose DNS credential reaches the zone; content is the public address of the instance that serves the host. " +
+			"whose DNS credential reaches the zone; content is the public address of the instance that serves the host (for a host only private " +
+			"networks may reach: its LAN address). A record that points to a private address, and every record of a host only private networks " +
+			"may reach, is never proxied by Cloudflare (note proxy_off_private); a record npme did not create that already points to the wanted " +
+			"private address (also a wildcard one level up) is left as it is (unchanged, reason points_already). " +
 			"dry_run=true only plans (the host form shows the plan). Needs certs:write on all resources and hosts:write on the host " +
 			"(a host of this instance, else 404 host_not_found; without host_id: hosts:write on all hosts); " +
 			"prune and replace need certs:delete on all resources too." + dnsWriteLimit,
@@ -478,6 +482,7 @@ func registerDNS(h huma.API, d Deps) {
 			return nil, err
 		}
 		p, _ := authz.FromContext(ctx)
+		noProxy := false // the host is only for private networks: never proxied by Cloudflare
 		if inst := in.Body.Instance; inst != "" && inst != dnsmgmt.LegacyInstallation {
 			own := ""
 			if d.DNS != nil {
@@ -500,9 +505,11 @@ func registerDNS(h huma.API, d Deps) {
 			if d.Proxy == nil {
 				return nil, Err(http.StatusNotFound, "host_not_found", "No host has this ID.", "Use list-hosts to find the host.")
 			}
-			if _, err := d.Proxy.GetHost(ctx, in.Body.HostID); err != nil {
+			host, err := d.Proxy.GetHost(ctx, in.Body.HostID)
+			if err != nil {
 				return nil, proxyError(ctx, d.Log, err, "host_not_found")
 			}
+			noProxy = hostLocal(ctx, d, host)
 		}
 		replace := false
 		for _, r := range in.Body.Records {
@@ -519,7 +526,7 @@ func registerDNS(h huma.API, d Deps) {
 		sync := dnsmgmt.HostSync{HostID: in.Body.HostID, Prune: in.Body.Prune}
 		for _, r := range in.Body.Records {
 			sync.Records = append(sync.Records, dnsmgmt.HostRecordInput{Domain: r.Domain, Content: r.Content,
-				Proxied: r.Proxied != nil && *r.Proxied, KeepProxied: r.Proxied == nil, Replace: r.Replace})
+				Proxied: r.Proxied != nil && *r.Proxied, KeepProxied: r.Proxied == nil, Replace: r.Replace, NoProxy: noProxy})
 		}
 		changes, err := d.DNS.SyncHost(ctx, dnsActor(ctx, in.ip), sync, in.DryRun)
 		if err != nil {

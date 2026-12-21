@@ -21,7 +21,7 @@ import (
 type hostDNSBody struct {
 	Manage  bool                `json:"manage" doc:"true: after the save, create or update an A/AAAA record for every domain in a zone used for DNS management (comment npme:<installation id>:<host id>) and delete this host's records of domains it no longer has. false: no DNS change (same as leaving dns out)"`
 	Proxied *bool               `json:"proxied,omitempty" doc:"Cloudflare's proxy for every record. Omitted: keep the setting of the record that is there (a new record: off)"`
-	Address string              `json:"address,omitempty" maxLength:"64" example:"192.0.2.10" doc:"The address the records point to (IPv4 = A, IPv6 = AAAA). Omitted: on a managed fleet instance the public address of its fleet URL (IPv4 first); on a fleet controller the public address that at least two and more than half of the reporting instances see it connect from; else (or when they do not agree) 422 invalid_input: send it"`
+	Address string              `json:"address,omitempty" maxLength:"64" example:"192.0.2.10" doc:"The address the records point to (IPv4 = A, IPv6 = AAAA). Omitted: for a host only private networks may reach (network local or vpn, or custom networks that are all private) the LAN address of this instance (get-public-addresses lan_addresses, IPv4 first; such a host's records are never proxied by Cloudflare); else on a managed fleet instance the public address of its fleet URL (IPv4 first); on a fleet controller the public address that at least two and more than half of the reporting instances see it connect from; else (or when they do not agree, or no LAN address is known) 422 invalid_input: send it"`
 	Domains []hostDNSDomainBody `json:"domains,omitempty" maxItems:"100" doc:"Settings of single domains (others use proxied above)"`
 }
 
@@ -38,12 +38,14 @@ const hostDNSAbout = " With dns.manage=true (needs certs:write on all resources)
 	"all resources (else they stay: action keep, warning dns_records_kept); replace needs certs:delete too. " +
 	"A DNS failure does not undo the save: the answer has the warning dns_failed. Without dns (or manage false) nothing in DNS changes."
 
-// hostDNSCheck refuses a dns field the caller may not use or that is invalid, before the host is saved, and fills in
-// dns.address when it was omitted and this instance knows a trusted public address of itself.
-func hostDNSCheck(ctx context.Context, d Deps, b *hostDNSBody, domains int) error {
+// hostDNSCheck refuses a dns field the caller may not use or that is invalid, before the host h is saved, and fills in
+// dns.address when it was omitted: for a host only private networks may reach the LAN address of this instance, else
+// a trusted public address of itself.
+func hostDNSCheck(ctx context.Context, d Deps, b *hostDNSBody, h hosts.Host) error {
 	if b == nil || !b.Manage {
 		return nil
 	}
+	domains := len(h.Domains)
 	if err := requireGlobal(ctx, authz.ScopeCertsWrite); err != nil {
 		return err
 	}
@@ -68,6 +70,16 @@ func hostDNSCheck(ctx context.Context, d Deps, b *hostDNSBody, domains int) erro
 		if err != nil || a.Zone() != "" || a.Is4In6() {
 			return Err(http.StatusUnprocessableEntity, "invalid_input", "dns.address must be an IPv4 or IPv6 address.",
 				"Send the public address the domains should point to, or leave it out.")
+		}
+		return nil
+	}
+	if hostLocal(ctx, d, h) {
+		b.Address = dnscheck.FirstLAN(lanAddrs(ctx, d))
+		if b.Address == "" {
+			return Err(http.StatusUnprocessableEntity, "invalid_input",
+				"dns.address is required: this host is only for private networks and npme knows no LAN address of this instance.",
+				"Send dns.address, the LAN address of this instance the domains should point to, or store it with "+
+					"update-lan-address-settings (npme cannot see it, for example in a container on a Docker bridge network).")
 		}
 		return nil
 	}
@@ -159,6 +171,7 @@ func hostDNSSync(ctx context.Context, d Deps, ip string, h hosts.Host, b *hostDN
 	}
 	p, _ := authz.FromContext(ctx)
 	sync := dnsmgmt.HostSync{HostID: h.ID, Prune: true, DenyDelete: !p.Can(authz.ScopeCertsDelete, authz.KindAll, "*")}
+	local := hostLocal(ctx, d, h) // only private networks reach it: Cloudflare's proxy could not either
 	if h.Kind != hosts.KindStream {
 		for _, dom := range h.Domains {
 			in := dnsmgmt.HostRecordInput{Domain: dom, Content: addr}
@@ -170,6 +183,7 @@ func hostDNSSync(ctx context.Context, d Deps, ip string, h hosts.Host, b *hostDN
 				}
 			}
 			in.Proxied, in.KeepProxied = proxied != nil && *proxied, proxied == nil
+			in.NoProxy = local
 			sync.Records = append(sync.Records, in)
 		}
 	}

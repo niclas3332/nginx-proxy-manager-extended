@@ -1701,7 +1701,7 @@ export interface paths {
         put?: never;
         /**
          * Keep the DNS records of a host
-         * @description Makes the records of a host match records: creates missing A/AAAA records (comment npme:<installation id>:<host id>, the ID of this npme installation), updates the host's records (content, proxied; a legacy npme:local:<host id> marker of the host is rewritten to this installation's) and with prune deletes the host's records that are no longer wanted. Never touches a tunnel record; a record this installation does not keep (also another installation's host record) or another host's only with replace. create-host and update-host run the same sync with their dns field after the save; use this operation for a plan or a sync without a host save. Run it on the instance whose DNS credential reaches the zone; content is the public address of the instance that serves the host. dry_run=true only plans (the host form shows the plan). Needs certs:write on all resources and hosts:write on the host (a host of this instance, else 404 host_not_found; without host_id: hosts:write on all hosts); prune and replace need certs:delete on all resources too. At most 20 DNS operations per minute per user or token and 30 per instance (429 rate_limited); a host sync or a host's record delete counts as one operation, however many records it changes (a host sync changes at most 50 records, else 422 invalid_input).
+         * @description Makes the records of a host match records: creates missing A/AAAA records (comment npme:<installation id>:<host id>, the ID of this npme installation), updates the host's records (content, proxied; a legacy npme:local:<host id> marker of the host is rewritten to this installation's) and with prune deletes the host's records that are no longer wanted. Never touches a tunnel record; a record this installation does not keep (also another installation's host record) or another host's only with replace. create-host and update-host run the same sync with their dns field after the save; use this operation for a plan or a sync without a host save. Run it on the instance whose DNS credential reaches the zone; content is the public address of the instance that serves the host (for a host only private networks may reach: its LAN address). A record that points to a private address, and every record of a host only private networks may reach, is never proxied by Cloudflare (note proxy_off_private); a record npme did not create that already points to the wanted private address (also a wildcard one level up) is left as it is (unchanged, reason points_already). dry_run=true only plans (the host form shows the plan). Needs certs:write on all resources and hosts:write on the host (a host of this instance, else 404 host_not_found; without host_id: hosts:write on all hosts); prune and replace need certs:delete on all resources too. At most 20 DNS operations per minute per user or token and 30 per instance (429 rate_limited); a host sync or a host's record delete counts as one operation, however many records it changes (a host sync changes at most 50 records, else 422 invalid_input).
          */
         post: operations["sync-host-dns"];
         delete?: never;
@@ -2193,7 +2193,7 @@ export interface paths {
         };
         /**
          * Ask every instance now
-         * @description Runs a live read operation (get-analytics-summary, get-analytics-timeseries, get-analytics-top, get-analytics-values, get-analytics-split, list-analytics-requests, list-audit, list-errors, list-error-groups, get-error-timeseries, list-notification-events, list-security-findings, list-uptime-incidents, get-uptime-overview, get-scanner-status, get-scanner-rules, list-scanner-blocks, check-ip-block, list-crowdsec-decisions, get-crowdsec-status, get-crowdsec-analytics, list-crowdsec-history, list-scanner-allow-list, list-tokens, list-builds, list-error-incidents, list-broken-endpoints, get-apps-system, list-runtimes, get-sites-settings, get-uptime-settings, list-backups, get-backup-settings, list-orphaned-apps, get-notification-settings, list-proxy-profile-suggestions, list-domain-expiry, get-system-status, get-system-history, get-threats, list-threat-addresses, get-threat-address, get-honeypot-stats, nginx-status, list-analytics-segments, get-admin-port-settings, get-analytics-settings, get-apps-settings, get-build-settings, get-crowdsec-settings, get-domain-expiry-settings, get-error-settings, get-oauth-settings, get-oidc-settings, get-scanner-settings, get-block-responses, get-security-settings, list-oauth-clients, list-dns-zones, list-dns-records) on this instance and, on a controller, on every selected online instance in parallel (errors instance_offline, instance_timeout, response_too_large). The controller keeps the instances' answers in its live cache (per instance, operation, query and the caller's rights): a fresh answer (15 s, slow-changing operations up to 10 min) is served without asking the instance, else the call waits at most 1.5 s: an instance that has not answered by then gets its last answer with stale true and as_of, or state pending without one (its fetch goes on, 5 s per instance, analytics 15 s; ask again in about 2 s). An offline instance gets its last answer with stale true. Writes through the controller and change notices of the instance end the fresh time early. On a controller the local entry goes through the same cache and budget (keyed by the caller's whole principal; writes and changes on the controller end its fresh time). Every query parameter except instance, cursors and dimension (and ip for get-threat-address, its {ip} path parameter) is passed to the operation. Remote instances run it with the caller's scopes on all resources. An instance of another npme version is not asked when the query has filter conditions (filter) or a traffic class (traffic): its entry has error instance_outdated.
+         * @description Runs a live read operation (get-analytics-summary, get-analytics-timeseries, get-analytics-top, get-analytics-values, get-analytics-split, list-analytics-requests, list-audit, list-errors, list-error-groups, get-error-timeseries, list-notification-events, list-security-findings, list-uptime-incidents, get-uptime-overview, get-scanner-status, get-scanner-rules, list-scanner-blocks, check-ip-block, list-crowdsec-decisions, get-crowdsec-status, get-crowdsec-analytics, list-crowdsec-history, list-scanner-allow-list, list-tokens, list-builds, list-error-incidents, list-broken-endpoints, get-apps-system, list-runtimes, get-sites-settings, get-uptime-settings, list-backups, get-backup-settings, list-orphaned-apps, get-notification-settings, list-proxy-profile-suggestions, list-domain-expiry, get-system-status, get-system-history, get-threats, list-threat-addresses, get-threat-address, get-honeypot-stats, nginx-status, list-analytics-segments, get-admin-port-settings, get-analytics-settings, get-apps-settings, get-build-settings, get-crowdsec-settings, get-domain-expiry-settings, get-error-settings, get-oauth-settings, get-oidc-settings, get-scanner-settings, get-block-responses, get-security-settings, get-lan-address-settings, list-oauth-clients, list-dns-zones, list-dns-records) on this instance and, on a controller, on every selected online instance in parallel (errors instance_offline, instance_timeout, response_too_large). The controller keeps the instances' answers in its live cache (per instance, operation, query and the caller's rights): a fresh answer (15 s, slow-changing operations up to 10 min) is served without asking the instance, else the call waits at most 1.5 s: an instance that has not answered by then gets its last answer with stale true and as_of, or state pending without one (its fetch goes on, 5 s per instance, analytics 15 s; ask again in about 2 s). An offline instance gets its last answer with stale true. Writes through the controller and change notices of the instance end the fresh time early. On a controller the local entry goes through the same cache and budget (keyed by the caller's whole principal; writes and changes on the controller end its fresh time). Every query parameter except instance, cursors and dimension (and ip for get-threat-address, its {ip} path parameter) is passed to the operation. Remote instances run it with the caller's scopes on all resources. An instance of another npme version is not asked when the query has filter conditions (filter) or a traffic class (traffic): its entry has error instance_outdated.
          */
         get: operations["get-fleet-live"];
         put?: never;
@@ -2577,7 +2577,7 @@ export interface paths {
         };
         /**
          * Check where the domains of a host point
-         * @description Read-only (nothing is changed or audited). Looks up the A and AAAA records of up to 20 domains with the resolver of this instance (3 s per lookup) and compares them with the public addresses of this instance (get-public-addresses plus the addresses sent): points_here, proxied (every record is in Cloudflare's published ranges), elsewhere, resolves (no public address known), none, error or invalid. It also looks up the NS records of each registrable domain: when they are Cloudflare's, a Cloudflare DNS credential is linked (update-dns-check-settings) and the caller has certs:read on all resources, the zone's records are read through the Cloudflare API (read-only, 10 s, at most 40 Cloudflare calls per check, at most 600 per 5 minutes for all checks of the instance (then note cloudflare_budget and DNS only), zone lookups cached 10 minutes), so a proxied record is judged by its origin address. A caller with hosts:write on all hosts may check any domain and sees private answers; others may check only the domains of hosts they can read (verdict not_allowed for the rest) and get the verdict private without the addresses for a domain that resolves only to private addresses. At most 30 checks per minute per user or token (429 rate_limited).
+         * @description Read-only (nothing is changed or audited). Looks up the A and AAAA records of up to 20 domains with the resolver of this instance (3 s per lookup) and compares them with the public addresses of this instance (get-public-addresses plus the addresses sent): points_here, proxied (every record is in Cloudflare's published ranges), elsewhere, resolves (no public address known), none, error or invalid. A domain of a host only private networks may reach (network local or vpn, or custom networks that are all private; from the network parameters, else from the saved host with the domain) is compared with the LAN addresses of this instance instead (expect lan): points_here (a LAN address of this instance), lan_other (another private address), not_local (a public address or a record Cloudflare proxies), resolves (no LAN address known: set update-lan-address-settings). It also looks up the NS records of each registrable domain: when they are Cloudflare's, a Cloudflare DNS credential is linked (update-dns-check-settings) and the caller has certs:read on all resources, the zone's records are read through the Cloudflare API (read-only, 10 s, at most 40 Cloudflare calls per check, at most 600 per 5 minutes for all checks of the instance (then note cloudflare_budget and DNS only), zone lookups cached 10 minutes), so a proxied record is judged by its origin address. A caller with hosts:write on all hosts may check any domain and sees private answers; others may check only the domains of hosts they can read (verdict not_allowed for the rest) and get the verdict private without the addresses for a domain that resolves only to private addresses. At most 30 checks per minute per user or token (429 rate_limited).
          */
         get: operations["check-host-dns"];
         put?: never;
@@ -3871,6 +3871,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/settings/lan-addresses": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the LAN addresses of this instance
+         * @description The LAN addresses a host only private networks may reach (network local or vpn, or custom networks that are all private) must point to: the stored ones and those of this instance's network interfaces. The host DNS check (check-host-dns) and the host DNS records (dns.manage without dns.address) use them. Needs hosts:write on all hosts or settings:write.
+         */
+        get: operations["get-lan-address-settings"];
+        /**
+         * Set the LAN addresses of this instance
+         * @description Replaces the stored LAN addresses of this instance (at most 10; each an IPv4 or IPv6 address of a network, 422 invalid_input otherwise). npme uses them next to the private addresses of its own network interfaces, so set them when npme cannot see its LAN address (for example in a container on a Docker bridge network, which sees only 172.x). Needs settings:write. Recorded in the audit log as settings.lan_addresses_updated.
+         */
+        put: operations["update-lan-address-settings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/settings/notifications": {
         parameters: {
             query?: never;
@@ -4541,7 +4565,7 @@ export interface paths {
         };
         /**
          * Get the public addresses of this instance
-         * @description The addresses a domain must point to so that this instance serves it, as far as npme knows them from the fleet: on a controller the address the instances see it connect from, on a managed instance the address of its fleet URL. npme never asks an outside "what is my IP" service, so an instance outside a fleet knows none. Private addresses (LAN, loopback, CGNAT) are left out; private_only says that only such were known. Needs hosts:read.
+         * @description The addresses a domain must point to so that this instance serves it, as far as npme knows them from the fleet: on a controller the address the instances see it connect from, on a managed instance the address of its fleet URL. npme never asks an outside "what is my IP" service, so an instance outside a fleet knows none. Private addresses (LAN, loopback, CGNAT) are left out; private_only says that only such were known. lan_addresses are the LAN addresses of this instance (the lan_addresses setting, then the private addresses of its network interfaces), where the domains of a host only private networks may reach must point; they are listed only for callers with hosts:write on all hosts. Needs hosts:read.
          */
         get: operations["get-public-addresses"];
         put?: never;
@@ -7867,6 +7891,10 @@ export interface components {
              * @description How many Cloudflare credentials are linked for the check
              */
             cloudflare_links: number;
+            /** @description The LAN addresses of this instance the check compared the domains with expect lan with (get-public-addresses lan_addresses); only for callers with hosts:write on all hosts, else empty */
+            lan_addresses: string[] | null;
+            /** @description npme knows at least one LAN address of this instance */
+            lan_known: boolean;
             /** @description cloudflare_budget: the instance's DNS checks used their Cloudflare budget (600 calls per 5 minutes), so some or all verdicts come from DNS only; the Cloudflare check is paused for a few minutes */
             notes: "cloudflare_budget"[] | null;
             /** @description The public addresses of this instance the check compared with */
@@ -7882,6 +7910,11 @@ export interface components {
             cloudflare_proxied: boolean;
             domain: string;
             error?: string;
+            /**
+             * @description Always set. Where the domain must point: public = a public address of this instance; lan = a LAN address of this instance, because only private networks may reach the host
+             * @enum {string}
+             */
+            expect?: "public" | "lan";
             /** @description cloudflare when the zone's NS records are Cloudflare's */
             nameservers: string;
             /** @description With points_here: records that do not point here (for example an old AAAA record) */
@@ -7891,10 +7924,10 @@ export interface components {
             /** @description Empty for an invalid domain; dns: this instance's resolver; cloudflare_api: the zone's records read with a linked Cloudflare credential */
             source: string;
             /**
-             * @description points_here: a record is a public address of this instance; proxied: every record is in Cloudflare's proxy ranges (the origin is not visible in DNS); elsewhere: the records point to other addresses; resolves: records exist but no public address of this instance is known; none: no A or AAAA record; error: the lookup failed; invalid: not a domain name; private: the domain resolves only to private addresses (LAN, loopback, CGNAT), which are shown only to callers with hosts:write on all hosts; not_allowed: the caller may check only domains of hosts it can read (other domains need hosts:write on all hosts)
+             * @description points_here: a record is a public address of this instance (expect lan: a LAN address of this instance); proxied: every record is in Cloudflare's proxy ranges (the origin is not visible in DNS); elsewhere: the records point to other addresses; resolves: records exist but no public address (expect lan: no LAN address) of this instance is known; none: no A or AAAA record; error: the lookup failed; invalid: not a domain name; private: the domain resolves only to private addresses (LAN, loopback, CGNAT), which are shown only to callers with hosts:write on all hosts; not_allowed: the caller may check only domains of hosts it can read (other domains need hosts:write on all hosts); lan_other (expect lan): the records are private addresses, but none is a known LAN address of this instance (npme cannot confirm it is this server); not_local (expect lan): a record is a public address (also Cloudflare's proxy ranges) or Cloudflare proxies it, so the private network would reach the host through the internet
              * @enum {string}
              */
-            verdict: "points_here" | "proxied" | "elsewhere" | "resolves" | "none" | "error" | "invalid" | "private" | "not_allowed";
+            verdict: "points_here" | "proxied" | "elsewhere" | "resolves" | "none" | "error" | "invalid" | "private" | "not_allowed" | "lan_other" | "not_local";
             /** @description The zone of the domain: the longest label suffix with NS records (a delegated sub-zone such as dev.example.com wins), else the registrable domain */
             zone: string;
         };
@@ -7995,10 +8028,15 @@ export interface components {
             conflicts?: components["schemas"]["DnsRecordBody"][] | null;
             domain: string;
             /**
-             * @description skip: no_zone = no zone of a credential used for DNS management holds the domain; tunnel = served by a Cloudflare Tunnel (also a wildcard tunnel record one level up), npme leaves it alone; foreign / other_host = a record npme did not create or another host's record is in the way (send replace=true to update it). keep: delete_not_allowed = deleting needs certs:delete on all resources
+             * @description proxy_off_private: the record is never proxied by Cloudflare, because it points to a private address or the host is only for private networks (Cloudflare cannot reach a LAN address)
              * @enum {string}
              */
-            reason?: "no_zone" | "tunnel" | "foreign" | "other_host" | "delete_not_allowed";
+            note?: "proxy_off_private";
+            /**
+             * @description skip: no_zone = no zone of a credential used for DNS management holds the domain; tunnel = served by a Cloudflare Tunnel (also a wildcard tunnel record one level up), npme leaves it alone; foreign / other_host = a record npme did not create or another host's record is in the way (send replace=true to update it). keep: delete_not_allowed = deleting needs certs:delete on all resources. unchanged: points_already = a record npme did not create (at the name, or a wildcard one level up) already points to the wanted private address, npme leaves it
+             * @enum {string}
+             */
+            reason?: "no_zone" | "tunnel" | "foreign" | "other_host" | "delete_not_allowed" | "points_already";
             /** @description The record after the change, the deleted one, or the one in the way (skip) */
             record?: components["schemas"]["DnsRecordBody"];
             type: string;
@@ -9288,6 +9326,7 @@ export interface components {
             controller_addr?: string;
             /** Format: int64 */
             data_free_bytes: number;
+            lan_addrs?: string[] | null;
             last_reload_error: string;
             nginx_running: boolean;
             /** Format: int64 */
@@ -9496,7 +9535,7 @@ export interface components {
         };
         HostDNSBody: {
             /**
-             * @description The address the records point to (IPv4 = A, IPv6 = AAAA). Omitted: on a managed fleet instance the public address of its fleet URL (IPv4 first); on a fleet controller the public address that at least two and more than half of the reporting instances see it connect from; else (or when they do not agree) 422 invalid_input: send it
+             * @description The address the records point to (IPv4 = A, IPv6 = AAAA). Omitted: for a host only private networks may reach (network local or vpn, or custom networks that are all private) the LAN address of this instance (get-public-addresses lan_addresses, IPv4 first; such a host's records are never proxied by Cloudflare); else on a managed fleet instance the public address of its fleet URL (IPv4 first); on a fleet controller the public address that at least two and more than half of the reporting instances see it connect from; else (or when they do not agree, or no LAN address is known) 422 invalid_input: send it
              * @example 192.0.2.10
              */
             address?: string;
@@ -9857,6 +9896,26 @@ export interface components {
             action: string;
             /** @example 192.168.0.0/16 */
             cidr: string;
+        };
+        LanAddrBody: {
+            addr: string;
+            /**
+             * @description setting: the lan_addresses setting (update-lan-address-settings); interface: an address of one of this instance's network interfaces
+             * @enum {string}
+             */
+            source: "setting" | "interface";
+        };
+        LanSettingsBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/LanSettingsBody.json
+             */
+            readonly $schema?: string;
+            /** @description The private addresses of this instance's own network interfaces, which npme uses next to the stored ones (Docker's bridge interfaces and, inside a container, 172.16.0.0/12 left out) */
+            interface_addresses: string[] | null;
+            /** @description The stored LAN addresses of this instance (at most 10): for setups npme cannot see on its interfaces (a container on a Docker bridge network, a port forward from another machine) */
+            lan_addresses: string[] | null;
         };
         ListAccessListsOutputBody: {
             /**
@@ -11355,6 +11414,10 @@ export interface components {
             readonly $schema?: string;
             /** @description The public addresses of this instance npme knows from the fleet; empty when none is known */
             addresses: components["schemas"]["PublicAddrBody"][] | null;
+            /** @description The LAN addresses of this instance, where the domains of a host only private networks may reach (network local, vpn, or custom networks that are all private) must point: the stored lan_addresses setting first, then the private addresses of its own network interfaces (Docker's bridge interfaces and, inside a container, 172.16.0.0/12 left out). Only for callers with hosts:write on all hosts (else empty; lan_known says whether one is known) */
+            lan_addresses: components["schemas"]["LanAddrBody"][] | null;
+            /** @description npme knows at least one LAN address of this instance */
+            lan_known: boolean;
             /** @description The fleet knows addresses of this instance, but all of them are private (LAN, loopback, CGNAT): it is only reachable in its network */
             private_only: boolean;
             /** @enum {string} */
@@ -14215,6 +14278,25 @@ export interface components {
             source: components["schemas"]["GitSourceBody"];
             /** @description Only when this change turned the webhook on: URL and secret (shown only now) */
             webhook?: components["schemas"]["GitWebhookSecretBody"];
+        };
+        UpdateLANSettingsInputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/UpdateLANSettingsInputBody.json
+             */
+            readonly $schema?: string;
+            /** @description The LAN addresses of this instance (IPv4 or IPv6, no loopback, link-local or multicast); empty = only the addresses of its interfaces */
+            lan_addresses: string[] | null;
+        };
+        UpdateLANSettingsOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/UpdateLANSettingsOutputBody.json
+             */
+            readonly $schema?: string;
+            dry_run: boolean;
         };
         UpdateNotificationSettingsOutputBody: {
             /**
@@ -21053,6 +21135,12 @@ export interface operations {
                 domains?: string[] | null;
                 /** @description More addresses of this instance the caller knows, comma-separated (for example the controller's view of it from list-fleet-instances); private ones are ignored */
                 addresses?: string[] | null;
+                /** @description Who may reach the host (its network.mode, for a host that is not saved yet or changes): a host only private networks may reach (local, vpn, or custom with network_ids and cidrs that are all private) must point to a LAN address of this instance (expect lan). Omitted: per domain the network of the saved host of this instance that has the domain, else everyone */
+                network?: "everyone" | "local" | "vpn" | "custom";
+                /** @description With network=custom: the host's network IDs, comma-separated */
+                network_ids?: string[] | null;
+                /** @description With network=custom: the host's CIDRs, comma-separated */
+                cidrs?: string[] | null;
             };
             header?: never;
             path?: never;
@@ -24116,6 +24204,71 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["UpdateErrorSettingsOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "get-lan-address-settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LanSettingsBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "update-lan-address-settings": {
+        parameters: {
+            query?: {
+                /** @description Validate without saving */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateLANSettingsInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpdateLANSettingsOutputBody"];
                 };
             };
             /** @description Error */

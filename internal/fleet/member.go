@@ -867,7 +867,7 @@ func (m *Member) sendHealth(ctx context.Context, conn *transport.Conn) {
 		case <-t.C:
 		}
 		h := m.health(ctx)
-		if !force && h == last && time.Since(lastSent) < m.o.HealthEvery {
+		if !force && h.Equal(last) && time.Since(lastSent) < m.o.HealthEvery {
 			continue
 		}
 		if err := send(h); err != nil {

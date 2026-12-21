@@ -88,6 +88,8 @@ var catalog = []catalogEntry{
 	{op: "get-public-addresses"},
 	{op: "get-dns-check-settings"},
 	{op: "update-dns-check-settings", notes: []string{noteReplace}},
+	{op: "get-lan-address-settings"},
+	{op: "update-lan-address-settings", notes: []string{noteReplace}},
 
 	{op: "list-access-lists"},
 	{op: "get-access-list"},
