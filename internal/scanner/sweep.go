@@ -49,7 +49,11 @@ type sweepTracker struct {
 	// refused counts addresses not tracked because the table was full, namesRefused names not interned because the
 	// name table was full.
 	refused, namesRefused uint64
-	fullSweep             time.Time
+	// seen is the latest request time observed (it only moves forward); fullSweep is seen at the last sweep started by
+	// a full table and fullSweeps counts those sweeps. Request times are not monotonic (the union's ages differ per
+	// host), so the once-a-minute limit uses seen.
+	seen, fullSweep time.Time
+	fullSweeps      uint64
 }
 
 // unixSec returns the unix seconds of t clamped to uint32 (0 before 1970).
@@ -82,12 +86,16 @@ func inWindow(at, ref uint32, window time.Duration) bool {
 
 // observe records a request of ip to the host name at at and reports the distinct hosts of ip inside the window and
 // whether they reached threshold. A host counts while its last request is later than now − window (now = the latest
-// request of ip). A full table first drops addresses without a host inside the window (at most once a minute), then
-// refuses new addresses; a full name table refuses new names.
+// request of ip). A full table first drops addresses without a host inside the window and then addresses with only
+// one (at most once a minute of the latest request time seen), then refuses new addresses; a full name table refuses
+// new names.
 func (t *sweepTracker) observe(ip netip.Addr, name string, at time.Time, window time.Duration, threshold int) (distinct int, reached bool) {
 	sec := unixSec(at)
 	if sec == 0 {
 		return 0, false
+	}
+	if at.After(t.seen) {
+		t.seen = at
 	}
 	ip = ip.WithZone("").Unmap()
 	a := t.m[ip]
@@ -96,9 +104,13 @@ func (t *sweepTracker) observe(ip netip.Addr, name string, at time.Time, window 
 			t.m = map[netip.Addr]*sweepAddr{}
 		}
 		if len(t.m) >= maxSweepAddrs {
-			if !at.Before(t.fullSweep.Add(time.Minute)) || at.Before(t.fullSweep) {
-				t.fullSweep = at
-				t.sweep(at, window)
+			if t.fullSweep.IsZero() || !t.seen.Before(t.fullSweep.Add(time.Minute)) {
+				t.fullSweep = t.seen
+				t.fullSweeps++
+				t.sweep(t.seen, window)
+				if len(t.m) >= maxSweepAddrs {
+					t.dropSingles(t.seen, window)
+				}
 			}
 			if len(t.m) >= maxSweepAddrs {
 				t.refused++
@@ -185,8 +197,19 @@ func (t *sweepTracker) forget(ip netip.Addr) {
 	delete(t.m, ip.WithZone("").Unmap())
 }
 
-// sweep drops hosts outside the window before now and addresses without hosts; once the name table is half full it
-// is rebuilt from the names still in use.
+// dropSingles drops the addresses with at most one host inside the window before now: they can neither be reported
+// nor reach a threshold yet (a full table keeps the room for addresses that requested several hosts).
+func (t *sweepTracker) dropSingles(now time.Time, window time.Duration) {
+	ref := unixSec(now)
+	for ip, a := range t.m {
+		if a.count(ref, window) <= 1 {
+			delete(t.m, ip)
+		}
+	}
+}
+
+// sweep drops hosts outside the window before now and addresses without hosts; once the name table is half full and
+// at least half of its names are unused, it is rebuilt from the names still in use.
 func (t *sweepTracker) sweep(now time.Time, window time.Duration) {
 	ref := unixSec(now)
 	for ip, a := range t.m {
@@ -197,6 +220,18 @@ func (t *sweepTracker) sweep(now time.Time, window time.Duration) {
 		a.hosts = slices.DeleteFunc(a.hosts, func(h sweepHost) bool { return !inWindow(h.at, ref, window) })
 	}
 	if len(t.names) < maxSweepNames/2 {
+		return
+	}
+	used, n := make([]bool, len(t.names)), 0
+	for _, a := range t.m {
+		for _, h := range a.hosts {
+			if !used[h.name] {
+				used[h.name] = true
+				n++
+			}
+		}
+	}
+	if n*2 > len(t.names) {
 		return
 	}
 	ids, names := map[string]uint32{}, []string{}
@@ -365,7 +400,11 @@ func (s *Service) ObserveFleetSweep(reports []SweepReport, received time.Time) {
 			}
 			// an age beyond a day is outside every window (and would overflow the duration)
 			at := received.Add(-time.Duration(min(max(h.AgeMS, 0), maxSweepAgeMS)) * time.Millisecond)
-			if n, _ := s.fleetSw.observe(ip, strings.ToLower(h.Name), at, window, threshold); n > distinct {
+			n, _ := s.fleetSw.observe(ip, strings.ToLower(h.Name), at, window, threshold)
+			if s.fleetSw.m[ip] == nil {
+				break // refused (full table): the other hosts of the report would be refused too
+			}
+			if n > distinct {
 				distinct = n
 			}
 			if at.After(last) {

@@ -456,15 +456,17 @@ func (s *Service) Observe(r *analytics.Request) {
 	_, queued := s.queued[ip]
 	if !blocked && !queued {
 		sus, reached := s.tr.observeHits(ip, at, hits, r.HostID, notFound, *eff)
+		swept := false // the host sweep reached: counted once the block is queued
 		if sweep != "" {
 			window := sweepWindow(*eff)
 			if n, ok := s.sw.observe(ip, sweep, at, window, eff.HostSweep.Hosts); ok && !reached {
 				sus, reached = s.sw.sweepSuspect(ip, n, at, window), true
 				sus.HostIDs = []string{r.HostID}
-				s.stats.add(RuleHostSweep, at)
+				swept = true
 			}
 		}
 		if ban {
+			swept = false
 			sus, reached = s.tr.snapshotOf(ip, at, *eff), true
 			sus.Rule = RuleUserAgents
 			if !slices.Contains(sus.Patterns, hits[0]) { // not tracked (full table) or below the top 5
@@ -476,6 +478,9 @@ func (s *Service) Observe(r *analytics.Request) {
 			select {
 			case s.queue <- sus:
 				s.queued[ip] = struct{}{}
+				if swept {
+					s.stats.add(RuleHostSweep, at)
+				}
 			default:
 				full = true // the score stays: the next hit tries again
 			}

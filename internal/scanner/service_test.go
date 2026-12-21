@@ -765,6 +765,9 @@ func TestFleetSweepUnion(t *testing.T) {
 		if sus.IP != netip.MustParseAddr("203.0.113.91") || sus.Rule != RuleHostSweep || !sus.Fleet {
 			t.Fatalf("fleet suspect = %+v", sus)
 		}
+		if n := len(s.queue); n != 0 {
+			t.Fatalf("%d more suspects queued (the private address)", n)
+		}
 		s.autoBlock(ctx, sus) // no fleet blocker: blocked here
 		if l := activeBlocks(t, s); len(l) != 1 || l[0].Reason != "rule:host_sweep" {
 			t.Fatalf("fleet sweep block = %+v", l)

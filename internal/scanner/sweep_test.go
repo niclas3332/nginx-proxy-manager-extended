@@ -58,11 +58,7 @@ func TestSweepTracker(t *testing.T) {
 	})
 
 	t.Run("full table refuses after a sweep found nothing", func(t *testing.T) {
-		var tr sweepTracker
-		for i := range maxSweepAddrs {
-			a := netip.AddrFrom4([4]byte{10, byte(i >> 16), byte(i >> 8), byte(i)})
-			tr.observe(a, "x", t0, window, 8)
-		}
+		tr := fullSweepTable(t0, window)
 		if n, _ := tr.observe(ip, "x", t0.Add(time.Minute), window, 8); n != 0 || tr.refused != 1 || tr.m[ip] != nil {
 			t.Fatalf("50 001st address: distinct %d refused %d", n, tr.refused)
 		}
@@ -71,6 +67,43 @@ func TestSweepTracker(t *testing.T) {
 			t.Fatalf("after the window: distinct %d, %d addresses", n, len(tr.m))
 		}
 	})
+
+	t.Run("full table sweeps at most once a minute with out-of-order times", func(t *testing.T) {
+		tr := fullSweepTable(t0, window)
+		for i := range 100 {
+			at := t0.Add(9 * time.Minute) // ages alternate like the union's reports
+			if i%2 == 1 {
+				at = t0
+			}
+			tr.observe(netip.AddrFrom4([4]byte{192, 0, 2, byte(i)}), "x", at, window, 8)
+		}
+		if tr.fullSweeps != 1 || tr.refused != 100 {
+			t.Fatalf("full sweeps %d, refused %d", tr.fullSweeps, tr.refused)
+		}
+	})
+
+	t.Run("full table drops one-host addresses first", func(t *testing.T) {
+		tr := fullSweepTable(t0, window)
+		single := netip.AddrFrom4([4]byte{10, 0, 0, 0})
+		tr.forget(single)
+		tr.observe(single, "x", t0, window, 8) // one host only
+		next := netip.MustParseAddr("192.0.2.2")
+		if n, _ := tr.observe(next, "x", t0.Add(time.Minute), window, 8); n != 1 || tr.m[single] != nil || len(tr.m) != maxSweepAddrs {
+			t.Fatalf("new address: distinct %d, single kept %v, %d addresses", n, tr.m[single] != nil, len(tr.m))
+		}
+	})
+}
+
+// fullSweepTable returns a sweep tracker with 50 000 addresses of two hosts each at t0 (none can be dropped inside
+// the window).
+func fullSweepTable(t0 time.Time, window time.Duration) *sweepTracker {
+	tr := &sweepTracker{}
+	for i := range maxSweepAddrs {
+		a := netip.AddrFrom4([4]byte{10, byte(i >> 16), byte(i >> 8), byte(i)})
+		tr.observe(a, "x", t0, window, 8)
+		tr.observe(a, "y", t0, window, 8)
+	}
+	return tr
 }
 
 // sweepService returns a service with the default settings in use and st as its hosts.
