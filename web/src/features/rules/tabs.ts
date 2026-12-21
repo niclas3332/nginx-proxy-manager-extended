@@ -3,13 +3,14 @@ import { formatNumber } from "../../lib/format";
 import type { RulesView } from "./api";
 import { ruleTitle, type RuleId } from "./model";
 
-export type RulesTab = "blocking" | "user_agents" | "dos" | "honeypot" | "appsec" | "instances" | "sharing";
+export type RulesTab = "blocking" | "user_agents" | "dos" | "honeypot" | "responses" | "appsec" | "instances" | "sharing";
 
 export const rulesTabNames: Record<RulesTab, string> = {
   blocking: "Blocking rules",
   user_agents: "User agents",
   dos: "DoS limits",
   honeypot: "Honeypot",
+  responses: "Responses",
   appsec: "AppSec",
   instances: "Instances",
   sharing: "Sharing",

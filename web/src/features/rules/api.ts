@@ -89,3 +89,24 @@ export function useSetHostAppSec() {
     onSettled: (_d, _e, v) => invalidateFor(v.instance, qk.hosts),
   });
 }
+
+/** The answers to blocked addresses and limited requests of the current instance; needs logs:read on all resources. */
+export function useBlockResponses(enabled = true) {
+  const inst = useInstance();
+  return useQuery({
+    queryKey: ikey(inst, qk.blockResponses),
+    enabled,
+    queryFn: async ({ signal }) => unwrap(await clientFor(inst).GET("/api/v1/settings/responses", { signal })),
+  });
+}
+
+export type ResponseSettingsInput = components["schemas"]["ResponseSettingsInputBody"];
+
+/** Saves the answers of an instance (nginx reloads); refreshes its answers and hosts. */
+export async function saveBlockResponses(instance: InstanceRef, body: ResponseSettingsInput, dryRun = false) {
+  try {
+    return unwrap(await clientFor(instance).PUT("/api/v1/settings/responses", { body, params: { query: { dry_run: dryRun } } }));
+  } finally {
+    if (!dryRun) await Promise.all([invalidateFor(instance, qk.blockResponses), invalidateFor(instance, qk.hosts)]);
+  }
+}

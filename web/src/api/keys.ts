@@ -74,6 +74,8 @@ export const qk = {
   scannerStatus: ["scanner", "status"] as const,
   scannerBlocks: (params: Record<string, string>) => ["scanner", "blocks", params] as const,
   scannerSettings: ["settings", "scanner"] as const,
+  /** The answers to blocked addresses and limited requests (get-block-responses). */
+  blockResponses: ["settings", "responses"] as const,
   npmImport: ["import", "npm"] as const,
   /** Prefix of every site query (list, site, versions, release source, workflow). */
   sites: ["sites"] as const,

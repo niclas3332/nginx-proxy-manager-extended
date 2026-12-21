@@ -1955,6 +1955,21 @@ These settings apply to every rule: hits of all rules count toward `threshold`, 
 
 Change them on the **Rules** page or with `PUT /api/v1/settings/scanner` (`settings:write`). If the stored settings cannot be read, the blocker stays off (`stored_invalid`) and the form shows the defaults with the blocker switched off, until you switch it on and save, so a broken allow list never starts blocking.
 
+### Block and limit responses
+
+By default nginx closes the connection of a blocked address without an answer (status 444) and answers a request the DoS limits refuse with 429 and a small npme page. **Rules → Responses** chooses other answers, for every host of the instance; a host can choose its own (host form → **Responses**):
+
+- **When an address is blocked** (scanner and CrowdSec blocks, blocked ranges, blocked user agents; not captcha decisions, not the admin host): `close` (444), `status` (400–599 except 444 and 499, default 403) with npme's page (`body: page`) or an empty body (`body: empty`), or `site`: a [static site](#static-sites) of this instance with a status (default 403). A site answers every path with its file of that path, else its `index.html`, also for POST; dotfiles are never served.
+- **When a visitor is rate-limited** (the request rate of a host or the default): `close` (444), `status` 429 (default, keeps `Retry-After: 1`) or 503 with npme's page or an empty body, or `site` with 429 or 503. A connection limit always answers 503 with the same page or site.
+
+Cloudflare shows its own 520 error page for `close`; choose a page so visitors behind Cloudflare see yours. Refused requests stay refused in the analytics, on Threats and in the error counts: the access log stores the status nginx answered and the block check (`blk`), so a 403 page of a blocked address never counts as a visit, and a 5xx block page is never an error of the host. A blocked address that gets a static site is never rate limited.
+
+- REST: `GET`/`PUT /api/v1/settings/responses` (`get-block-responses` with `logs:read`, `update-block-responses` with `settings:write`, both on all resources; `dry_run`; audit `settings.responses_updated`; MCP `get_block_responses`, `update_block_responses`): `mode` (`own` or `fleet`), `blocked`, `limited` (`{kind, status, body, site_id}`; a PUT may name the site by `site_name` instead of `site_id`). The answer adds the fleet default (`fleet`, `controller`), the answers in use (`in_use`, `source`) and `blocked_fallback`/`limited_fallback`.
+- Hosts: `block_response` (kinds proxy, redirect, dead, status, site, app) and `limit_response` (proxy, site, app), each `{kind: inherit|close|status|site, …}`; omitted on create or update means `inherit`. A site that does not exist is 422 `invalid_input`.
+- Fleet: a controller shares its own answers with the instances that take its blocking rules (sites by name). An instance with `mode: fleet` (the default) uses them; without a site of that name it answers status 403 (blocked) or 429 (limited) with npme's page, and Rules → Responses says so. Under **All** the Responses tab shows every instance, **Edit the settings of** one instance and **Apply to all instances** (sites by name).
+- Deleting a site that a host, a honeypot or the instance setting uses as an answer is 409 `in_use`; the detail names where.
+- YAML v2: the setting `responses` (sites by `site_name`) and the host fields `block_response` / `limit_response` (`site:` by name; absent keeps the stored answer, `kind: inherit` resets it).
+
 ### What is never blocked
 
 An address is never blocked, neither automatically nor by hand (a manual block answers 422 `ip_not_blockable`):
@@ -2047,7 +2062,7 @@ Set it up:
 
 Only completed HTTP requests on port 80 or 443 ban: a TLS handshake with the honeypot's name that sends no request is not counted (nginx logs nothing for it), and a honeypot host never listens on QUIC (HTTP/3).
 
-- `honeypot.response`: `close` (default: nginx closes the connection without an answer, 444), `not_found` (404) or `it_works` (200 with a tiny "It works!" page).
+- `honeypot.response`: `close` (default: nginx closes the connection without an answer, 444), `not_found` (404), `it_works` (200 with a tiny "It works!" page) or `site`: the static site `honeypot.site_id` with `honeypot.status` (200, default, or 400–599 except 444 and 499); every path answers the site's file of that path, else its `index.html`.
 - `honeypot.ban`: `scanner` (default: the scanner block duration with its escalation) or `forever` (until you unblock the address).
 - A honeypot host can have a certificate (HTTP-only without one) and HTTP/2, but no wildcard domain, snippet, access list, network other than `everyone`, force-HTTPS, HSTS, security headers, CrowdSec AppSec or deploy endpoint (422 `invalid_input`). Its privacy is always `full`. It gets no HTTP/3, no default uptime check, no captcha and no request limits.
 - Addresses of [What is never blocked](#what-is-never-blocked) are never blocked by a honeypot either. npme logs `honeypot: would have banned an address in the never-block set` with the host and the address (at most once per address per hour) and counts them: **would have banned** on the Rules page means that one of your own, private or allowed addresses opened the honeypot (for example you tested it yourself). The requests are not hidden as own traffic.

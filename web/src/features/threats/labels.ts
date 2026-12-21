@@ -49,13 +49,13 @@ export function rejectionLabel(cls: string): string {
   return rejectionNames[cls] ?? cls;
 }
 
-/** Classes nginx refuses by closing the connection without an answer (logged as status 444). */
+/** Classes the block checks refuse: closed without an answer (status 444) or answered with the block response (Rules → Responses). */
 export const CLOSED_CLASSES = ["scanner", "crowdsec", "ua"];
 
 /** Tooltip of a block class on the Threats page. */
 export function rejectionHelp(cls: string): string {
   const h = refusedHelp[cls] ?? "";
-  return CLOSED_CLASSES.includes(cls) ? `${h} Logged as status 444.` : h;
+  return CLOSED_CLASSES.includes(cls) ? `${h} Logged as status 444, or with the status of the chosen block response.` : h;
 }
 
 /** The rules a request can hit (filter rule:is:<rule>); the others (many_404s, host_sweep, rate_limit) come from blocks. */

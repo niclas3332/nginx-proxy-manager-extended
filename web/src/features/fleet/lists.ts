@@ -100,6 +100,7 @@ const livePaths = {
   "get-oauth-settings": "/api/v1/settings/oauth",
   "get-oidc-settings": "/api/v1/settings/oidc",
   "get-scanner-settings": "/api/v1/settings/scanner",
+  "get-block-responses": "/api/v1/settings/responses",
   "get-security-settings": "/api/v1/settings/security",
   "list-oauth-clients": "/api/v1/oauth/clients",
   "list-dns-zones": "/api/v1/dns/zones",

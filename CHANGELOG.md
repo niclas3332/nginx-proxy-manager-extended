@@ -26,6 +26,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Record address: without `dns.address` a controller uses an address only when at least two and more than half of the reporting instances agree on it, else 422 `invalid_input`; the host form shows the address in a field to confirm or edit.
 - DNS check: only domains of hosts the caller can read (any domain with `hosts:write` on all hosts, else verdict `not_allowed`); private answers only with `hosts:write` on all hosts (else verdict `private` without addresses); the Cloudflare lookup only with `certs:read` on all resources, at most 40 Cloudflare calls per check and 600 per 5 minutes per instance (then DNS only, note `cloudflare_budget`), zone lookups cached 10 minutes. `get-dns-check-settings` needs `certs:read`; `update-dns-check-settings` needs `certs:write` to link a credential and uses the same code path as the DNS management switch.
 
+### Block and limit responses
+
+- Blocked addresses and rate-limited visitors can get another answer than a closed connection: a status (403, 451, …) with npme's page or an empty body, or one of your static sites with a status. **Rules → Responses** sets the answers of an instance, the host form (**Responses**) those of one host, and a honeypot can answer with a site too (`honeypot.response: site`, with `status` and `site_id`). A fleet controller shares its answers as the default (sites by name; an instance without that site falls back to the 403 or 429 page).
+- The DoS limits now answer 429 with a small npme page (before: nginx's own page); `Retry-After` stays.
+- Refused requests are recognized by the block check of the access log line (`blk`), not by status 444: Threats, the scanner hit counters, the host sweep, the honeypot statistics and the error spike detection keep treating a 403 block page as refused.
+- REST/MCP: `get-block-responses`, `update-block-responses` (MCP `get_block_responses`, `update_block_responses`; 235 tools), host fields `block_response` and `limit_response`, audit `settings.responses_updated`. YAML v2: setting `responses` and the host fields (sites by name). Deleting a site used as an answer is 409 `in_use`.
+
 ### Blocking rules
 
 - New page **Rules** (menu group Security) with every blocking rule, its switch, settings and 24-hour hit and block counters; the general scanner settings and **Never block private addresses** moved there from Settings → Scanner blocker. New operation `get-scanner-rules` (`GET /api/v1/scanner/rules`, `logs:read`, MCP `get_scanner_rules`).

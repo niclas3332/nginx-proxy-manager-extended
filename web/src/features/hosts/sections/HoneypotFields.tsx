@@ -1,6 +1,12 @@
 import { Sparkles } from "lucide-react";
 import { useMemo } from "react";
-import { Controller } from "react-hook-form";
+import { Plus } from "lucide-react";
+import { useState } from "react";
+import { Controller, useWatch } from "react-hook-form";
+import { Input } from "../../../components/ui/input";
+import { useCan } from "../../auth/useMe";
+import { useSites } from "../../sites/api";
+import { NewSiteDialog } from "../../sites/NewSiteDialog";
 import { FormField } from "../../../components/FormField";
 import { Button } from "../../../components/ui/button";
 import { Select } from "../../../components/ui/select";
@@ -14,6 +20,7 @@ const responses = [
   { value: "close", label: "Close connection", description: "nginx closes the connection without an answer." },
   { value: "not_found", label: "404 page", description: "Answers 404 Not Found." },
   { value: "it_works", label: "\u201cIt works\u201d page", description: "Answers 200 with a tiny default page, like a freshly installed server." },
+  { value: "site", label: "Static site", description: "One of your sites, with 200 or an error status: the trap looks like a real website." },
 ];
 
 const bans = [
@@ -36,6 +43,7 @@ function useOwnDomains(certificates: Certificate[]): string[] {
 /** Kind honeypot: the answer, the ban length, a name suggestion and the DNS hint. */
 export function HoneypotFields({ form, certificates }: { form: HostFormApi; certificates: Certificate[] }) {
   const own = useOwnDomains(certificates);
+  const response = useWatch({ control: form.control, name: "honeypot.response" });
   const suggest = () => {
     const name = suggestHoneypotName(own);
     if (!name) return;
@@ -72,6 +80,7 @@ export function HoneypotFields({ form, certificates }: { form: HostFormApi; cert
             </FormField>
           )}
         />
+        {response === "site" && <HoneypotSite form={form} />}
         <Controller
           control={form.control}
           name="honeypot.ban"
@@ -83,5 +92,62 @@ export function HoneypotFields({ form, certificates }: { form: HostFormApi; cert
         />
       </div>
     </Section>
+  );
+}
+
+/** The site and status of a honeypot that answers with a static site (with "New site" inline). */
+function HoneypotSite({ form }: { form: HostFormApi }) {
+  const can = useCan();
+  const sites = useSites();
+  const [adding, setAdding] = useState(false);
+  const siteId = useWatch({ control: form.control, name: "honeypot.site_id" });
+  const options = (sites.data ?? [])
+    .slice()
+    .sort((a, b) => a.name.localeCompare(b.name))
+    .map((s) => ({ value: s.id, label: s.name, description: s.active_version ? `Version #${s.active_version.number} live` : "Nothing live yet" }));
+  if (siteId && sites.data && !options.some((o) => o.value === siteId)) options.push({ value: siteId, label: "Site not visible to you", description: siteId });
+  return (
+    <>
+      <Controller
+        control={form.control}
+        name="honeypot.site_id"
+        rules={{ validate: (v) => form.getValues("honeypot.response") !== "site" || v !== "" || "Choose a site." }}
+        render={({ field }) => (
+          <FormField label="Site" error={errorOf(form, "honeypot.site_id")} help="Every path answers the site's file of that path, else its index.html.">
+            <Select
+              value={field.value || undefined}
+              onValueChange={field.onChange}
+              options={options}
+              placeholder={sites.isPending ? "Loading sites…" : options.length === 0 ? "No sites yet" : "Choose a site"}
+            />
+          </FormField>
+        )}
+      />
+      <FormField label="Status" error={errorOf(form, "honeypot.status")} help="200, or 400 to 599 (not 444 or 499).">
+        <Input
+          type="number"
+          inputMode="numeric"
+          min={200}
+          max={599}
+          className="sm:max-w-40"
+          {...form.register("honeypot.status", {
+            validate: (v) => {
+              if (form.getValues("honeypot.response") !== "site") return true;
+              const n = Number(v);
+              return n === 200 || (Number.isInteger(n) && n >= 400 && n <= 599 && n !== 444 && n !== 499) || "Enter 200 or a status from 400 to 599 (not 444 or 499).";
+            },
+          })}
+        />
+      </FormField>
+      {can("sites:write", "site", "*") && (
+        <div className="-mt-2 sm:col-span-2">
+          <Button type="button" variant="ghost" size="sm" onClick={() => setAdding(true)}>
+            <Plus aria-hidden />
+            New site
+          </Button>
+        </div>
+      )}
+      <NewSiteDialog open={adding} onOpenChange={setAdding} onCreated={(s) => form.setValue("honeypot.site_id", s.id, { shouldDirty: true, shouldValidate: true })} />
+    </>
   );
 }

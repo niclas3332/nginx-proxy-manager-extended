@@ -497,7 +497,7 @@ function ThreatsContent() {
                 <CardHeader title="Refused requests over time" description={`By reason, per ${data.step === "day" ? "day" : "hour"} (UTC). The totals open the request list.`} />
                 <CardContent className="space-y-2">
                   <RejectionsChart series={data.rejections} step={data.step} href={(cls) => href([{ field: "blocked", op: "is", values: [cls] }])} />
-                  <p className="text-xs text-muted">Scanner blocks, CrowdSec bans and user-agent blocks close the connection without an answer (logged as status 444).</p>
+                  <p className="text-xs text-muted">Scanner blocks, CrowdSec bans and user-agent blocks close the connection without an answer (logged as status 444) or answer with the block response chosen in Rules → Responses.</p>
                 </CardContent>
               </Card>
               <div className="grid gap-4 lg:grid-cols-2">

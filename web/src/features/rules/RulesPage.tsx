@@ -35,6 +35,7 @@ import { HoneypotStatsCard } from "./HoneypotStatsCard";
 import { RulesInstances } from "./Instances";
 import { countParts, floodText, requestRateText, ruleHitCond, ruleSentence, ruleTitle, type RuleId } from "./model";
 import { FormSwitch, LimitsTable, OverrideButton, RuleCard, SwitchRow, type LimitRow } from "./RuleCard";
+import { ResponsesTab } from "./ResponsesTab";
 import { RuleSharing } from "./Sharing";
 import { firstErrorTab, FLEET_TABS, FORM_TABS, ruleScope, rulesTabNames, scopeHelp, scopeText, tabOfHash, type RulesTab } from "./tabs";
 import { UserAgentsSettings, type UAValues } from "./UserAgentsCard";
@@ -698,6 +699,7 @@ function Rules({ all }: { all: boolean }) {
         )}
         <RulesEditor tab={tab} onTab={setTab} all={all} views={all ? views : undefined} scope={scope} />
         {tab === "honeypot" && <HoneypotStatsCard showInstance={all} />}
+        {tab === "responses" && <ResponsesTab />}
         {tab === "appsec" && <AppSecHosts showInstance={all} />}
         {tab === "instances" && all && (
           <RulesInstances views={views} instances={fleetRules.instances} pending={fleetRules.query.isPending}>

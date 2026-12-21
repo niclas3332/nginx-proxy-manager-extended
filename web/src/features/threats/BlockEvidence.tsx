@@ -1,7 +1,7 @@
 // Why an address was blocked (owner UX round 2026-12-21, item 21): the requests of the address that led to a block,
 // on the instance that made the block (its origin; All when the origin is not known): the stored single requests in a
 // window that ends at the block's start, refused requests left out (blocked:is:none), rule hits first. Never the
-// refused requests after the block (444 answers), which say nothing about the cause.
+// refused requests after the block (444 or the block response), which say nothing about the cause.
 import { ExternalLink } from "lucide-react";
 import { useMemo, type ReactNode } from "react";
 import { Link } from "react-router";

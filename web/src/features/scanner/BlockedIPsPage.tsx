@@ -1020,6 +1020,7 @@ export function BlockedIPsPage() {
 
 function BlockedIPs({ all }: { all: boolean }) {
   const can = useCan();
+  const listPath = useListPath();
   const panel = useInstance();
   const allowed = can("logs:read", "*");
   const canWrite = can("scanner:write", "*");
@@ -1095,7 +1096,15 @@ function BlockedIPs({ all }: { all: boolean }) {
   const header = (
     <PageHeader
       title="Blocked IPs"
-      description="Addresses the blocking rules catch (see Rules) or that you block by hand are blocked on all hosts except the admin host. nginx closes their connections without an answer."
+      description={
+        <>
+          Addresses the blocking rules catch (see Rules) or that you block by hand are blocked on all hosts except the admin host. nginx closes their connections without an answer, or answers with the page you choose in{" "}
+          <Link to={listPath("/rules#responses")} className="font-medium text-accent hover:underline">
+            Rules → Responses
+          </Link>
+          .
+        </>
+      }
       actions={
         allowed &&
         canWrite && (

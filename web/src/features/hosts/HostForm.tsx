@@ -38,6 +38,7 @@ import {
 import {
   formFieldErrors,
   hasField,
+  hasBlockResponse,
   hasLimits,
   hasSnippetSection,
   newCertBody,
@@ -54,6 +55,7 @@ import { GeneralSection } from "./sections/GeneralSection";
 import { hostDNSForSave } from "./HostDNSRecords";
 import { HoneypotFields } from "./sections/HoneypotFields";
 import { LimitsSection } from "./sections/LimitsSection";
+import { ResponsesSection } from "./sections/ResponsesSection";
 import { LocationsSection } from "./sections/LocationsSection";
 import { NetworkSection } from "./sections/NetworkSection";
 import { PrivacySection } from "./sections/PrivacySection";
@@ -518,6 +520,7 @@ export function HostForm({
         )}
         {!trap && <NetworkSection form={form} networks={networks.data ?? []} />}
         {hasLimits(k) && <LimitsSection form={form} kind={k} />}
+        {hasBlockResponse(k) && <ResponsesSection form={form} kind={k} />}
         {k === "proxy" && (
           <ProfilesSection form={form} profiles={profiles.data ?? []} />
         )}

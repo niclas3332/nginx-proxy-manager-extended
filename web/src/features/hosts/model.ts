@@ -1,5 +1,6 @@
 import type { CertificateInput } from "../certificates/api";
 import { domainGroup, otherGroup, splitGroupBy, streamsGroup, type GroupBy } from "../../lib/domainGroup";
+import { responseBody, responseValues, type ResponseValues } from "../rules/responses";
 import type { Host, HostInput } from "./api";
 
 export const kinds = [
@@ -66,7 +67,10 @@ export type HostFormValues = {
   };
   app: { app_id: string; websockets: boolean; previews: boolean };
   /** Kind honeypot: what it answers and how long a hit bans the address. */
-  honeypot: { response: HoneypotResponse; ban: HoneypotBan };
+  honeypot: { response: HoneypotResponse; ban: HoneypotBan; status: string; site_id: string };
+  /** The host's own answers to blocked addresses and limited requests (inherit = the instance's). */
+  block_response: ResponseValues;
+  limit_response: ResponseValues;
   /** POST /api/deploy of this host accepts deploys (kinds proxy, site, app and dead; needs a certificate). */
   deploy_endpoint: boolean;
   snippet: string;
@@ -109,7 +113,12 @@ export type HostFormValues = {
   };
 };
 
-export type HoneypotResponse = "close" | "not_found" | "it_works";
+export type HoneypotResponse = "close" | "not_found" | "it_works" | "site";
+
+/** Kinds with their own answer to blocked addresses (the block checks run on them). */
+export function hasBlockResponse(kind: Kind): boolean {
+  return ["proxy", "redirect", "dead", "status", "site", "app"].includes(kind);
+}
 export type HoneypotBan = "scanner" | "forever";
 
 export type LimitMode = "inherit" | "off" | "own";
@@ -232,7 +241,14 @@ export function toForm(
       websockets: ap?.websockets ?? true,
       previews: ap?.previews ?? (!h && k === "app" && previews),
     },
-    honeypot: { response: h?.honeypot?.response ?? "close", ban: h?.honeypot?.ban ?? "scanner" },
+    honeypot: {
+      response: h?.honeypot?.response ?? "close",
+      ban: h?.honeypot?.ban ?? "scanner",
+      status: String(h?.honeypot?.status || 200),
+      site_id: h?.honeypot?.site_id ?? "",
+    },
+    block_response: responseValues(h?.block_response, false, true),
+    limit_response: responseValues(h?.limit_response, true, true),
     deploy_endpoint: h?.deploy_endpoint ?? false,
     snippet: h?.snippet ?? "",
     access_list_id: h?.access_list_id ?? "",
@@ -316,6 +332,11 @@ export function toBody(v: HostFormValues, canSnippets = true): HostInput {
     if (rate || upstream || conn)
       body.limits = { ...(rate && { rate }), ...(upstream && { upstream_concurrency: upstream }), ...(conn && { conn_per_address: conn }) };
   }
+  // Omitted means inherit.
+  const block = hasBlockResponse(v.kind) ? responseBody(v.block_response) : undefined;
+  if (block) body.block_response = block;
+  const limit = hasLimits(v.kind) ? responseBody(v.limit_response) : undefined;
+  if (limit) body.limit_response = limit;
   if (v.profiles === "none") body.proxy_profile_ids = [];
   else if (v.profiles === "pick") body.proxy_profile_ids = v.proxy_profile_ids;
 
@@ -351,7 +372,8 @@ export function toBody(v: HostFormValues, canSnippets = true): HostInput {
   } else if (v.kind === "app") {
     body.app = { ...v.app, previews: v.app.previews || undefined };
   } else if (honeypot) {
-    body.honeypot = { ...v.honeypot };
+    const hp = v.honeypot;
+    body.honeypot = { response: hp.response, ban: hp.ban, ...(hp.response === "site" && { status: Number(hp.status), site_id: hp.site_id }) };
   } else if (stream) {
     const s = v.stream;
     body.stream = {
@@ -520,7 +542,7 @@ export function hasField(
   const stream = kind === "stream";
   // A honeypot form shows name, domains, certificate, HTTP/2 and its own two fields only.
   if (kind === "honeypot")
-    return /^honeypot\.(response|ban)$/.test(name) || ["name", "domains", "certificate_id", "tls.http2", "new_cert.challenge", "new_cert.dns_credential_id"].includes(name);
+    return /^honeypot\.(response|ban|status|site_id)$/.test(name) || ["name", "domains", "certificate_id", "tls.http2", "new_cert.challenge", "new_cert.dns_credential_id"].includes(name);
   if ((kind === "site" || kind === "app") && name === `${kind}.previews`)
     return true;
   if (
@@ -542,6 +564,8 @@ export function hasField(
   if (name === "privacy") return kind !== "admin";
   if (name === "deploy_endpoint") return hasDeployEndpoint(kind);
   if (name === "security_headers" || name === "crowdsec_appsec") return hasSecurityHeaders(kind);
+  if (name.startsWith("block_response")) return hasBlockResponse(kind);
+  if (name.startsWith("limit_response")) return hasLimits(kind);
   if (/^limits\.(rate|conn_per_address)\.(value|burst|mode)$/.test(name)) return hasLimits(kind);
   if (/^limits\.upstream_concurrency\.(value|mode)$/.test(name)) return hasUpstreamLimit(kind);
   if (name.startsWith("tls.")) return kind !== "admin";
