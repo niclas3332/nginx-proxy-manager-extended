@@ -1,6 +1,6 @@
 import { useMutation } from "@tanstack/react-query";
 import { LoaderCircle, TriangleAlert } from "lucide-react";
-import { api, unwrap } from "../../api/client";
+import { clientFor, unwrap } from "../../api/client";
 import { ProblemAlert } from "../../components/ProblemAlert";
 import { Button } from "../../components/ui/button";
 import { problemCode, toProblem } from "../../lib/problem";
@@ -9,6 +9,7 @@ import { useCan } from "../auth/useMe";
 import { useRenewCertificate } from "../certificates/api";
 import { saveHost, useSetHostEnabled } from "../hosts/api";
 import { toBody, toForm } from "../hosts/model";
+import { useInstance } from "../fleet/instance";
 import { invalidateWizard, type Wizard } from "./api";
 import { Mono, Note, StepCard } from "./StepCard";
 
@@ -23,25 +24,26 @@ function shownProblem(e: unknown) {
  */
 export function StepAdminHost({ wizard, onUseDNS, onChangeDomain }: { wizard: Wizard; onUseDNS: () => void; onChangeDomain: () => void }) {
   const can = useCan();
+  const inst = useInstance();
   const cert = wizard.certificate;
   const host = wizard.admin_host;
   const domain = wizard.domain;
 
   const create = useMutation({
     mutationFn: async () =>
-      saveHost({ name: "Admin", kind: "admin", domains: [domain], certificate_id: cert?.id ?? "", network: { mode: "local" } }, undefined, false, null),
+      saveHost({ name: "Admin", kind: "admin", domains: [domain], certificate_id: cert?.id ?? "", network: { mode: "local" } }, undefined, false, inst),
     onError: (e) => savedButNotLoaded(e, "admin host"),
-    onSettled: () => invalidateWizard(),
+    onSettled: () => invalidateWizard(inst),
   });
   // An admin host from before the wizard that uses another certificate (or none) gets the wizard's certificate.
   const attach = useMutation({
     mutationFn: async () => {
       if (!host || !cert) return;
-      const h = unwrap(await api.GET("/api/v1/hosts/{id}", { params: { path: { id: host.id } } })).host;
-      await saveHost(toBody({ ...toForm(h), certificate_id: cert.id }, can("hosts:snippets")), h.id, false, null);
+      const h = unwrap(await clientFor(inst).GET("/api/v1/hosts/{id}", { params: { path: { id: host.id } } })).host;
+      await saveHost(toBody({ ...toForm(h), certificate_id: cert.id }, can("hosts:snippets")), h.id, false, inst);
     },
     onError: (e) => savedButNotLoaded(e, "admin host"),
-    onSettled: () => invalidateWizard(),
+    onSettled: () => invalidateWizard(inst),
   });
   const renew = useRenewCertificate();
   const enable = useSetHostEnabled();
@@ -97,7 +99,7 @@ export function StepAdminHost({ wizard, onUseDNS, onChangeDomain }: { wizard: Wi
                 onClick={() =>
                   enable.mutate(
                     { id: host.id, enabled: true },
-                    { onError: (e) => savedButNotLoaded(e, "admin host"), onSettled: () => invalidateWizard() },
+                    { onError: (e) => savedButNotLoaded(e, "admin host"), onSettled: () => invalidateWizard(inst) },
                   )
                 }
               >
@@ -135,7 +137,7 @@ export function StepAdminHost({ wizard, onUseDNS, onChangeDomain }: { wizard: Wi
             </Note>
             <ProblemAlert problem={renew.error ? toProblem(renew.error) : null} />
             <div className="flex flex-wrap gap-2">
-              <Button pending={renew.isPending} onClick={() => renew.mutate(cert.id, { onSettled: () => invalidateWizard() })}>
+              <Button pending={renew.isPending} onClick={() => renew.mutate(cert.id, { onSettled: () => invalidateWizard(inst) })}>
                 Try again
               </Button>
               <Button variant="secondary" onClick={onUseDNS}>

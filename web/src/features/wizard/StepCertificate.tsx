@@ -1,6 +1,6 @@
 import { Plus } from "lucide-react";
 import { useState } from "react";
-import { api, unwrap, type Problem } from "../../api/client";
+import { clientFor, unwrap, type Problem } from "../../api/client";
 import { FormField } from "../../components/FormField";
 import { ProblemAlert } from "../../components/ProblemAlert";
 import { Button } from "../../components/ui/button";
@@ -13,6 +13,7 @@ import { saveCertificate } from "../certificates/api";
 import { DNSCredentialDialog } from "../dns-credentials/DNSCredentialDialog";
 import { useDNSCredentials, useDNSProviders } from "../dns-credentials/api";
 import { ProviderPicker } from "../dns-credentials/ProviderPicker";
+import { useInstance } from "../fleet/instance";
 import { useUpdateWizard, type Wizard } from "./api";
 import { StepCard } from "./StepCard";
 
@@ -37,6 +38,7 @@ export function StepCertificate({
   onChangeDomain: () => void;
 }) {
   const domain = wizard.domain;
+  const inst = useInstance();
   const [reach, setReach] = useState<Reach | "">(redo ? "no" : "");
   const [provider, setProvider] = useState("");
   const [credId, setCredId] = useState("");
@@ -66,7 +68,7 @@ export function StepCertificate({
         id = savedId;
       } else if (redo && wizard.certificate) {
         // Keep everything of the existing certificate; only the challenge changes. A new order starts.
-        const c = unwrap(await api.GET("/api/v1/certificates/{id}", { params: { path: { id: wizard.certificate.id } } })).certificate;
+        const c = unwrap(await clientFor(inst).GET("/api/v1/certificates/{id}", { params: { path: { id: wizard.certificate.id } } })).certificate;
         const r = await saveCertificate(
           {
             name: c.name,
@@ -80,6 +82,7 @@ export function StepCertificate({
           },
           c.id,
           false,
+          inst,
         );
         id = r.certificate.id;
       } else {
@@ -94,6 +97,7 @@ export function StepCertificate({
           },
           undefined,
           false,
+          inst,
         );
         id = r.certificate.id;
       }

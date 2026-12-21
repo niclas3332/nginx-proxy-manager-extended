@@ -6,6 +6,7 @@ import { Button } from "../../components/ui/button";
 import { RadioCards } from "../../components/ui/radio-cards";
 import { toast } from "../../components/ui/toast";
 import { toProblem } from "../../lib/problem";
+import { useInstance } from "../fleet/instance";
 import { useSetAdminPort, useUpdateWizard, type AdminPortAccess, type Wizard } from "./api";
 import { Note, StepCard } from "./StepCard";
 import { SwitchedNote } from "./StepSwitch";
@@ -13,6 +14,7 @@ import { SwitchedNote } from "./StepSwitch";
 /** Step 6 (on the admin domain): limit port 8081 to this machine or keep it for the local network, then finish. */
 export function StepAdminPort({ wizard }: { wizard: Wizard }) {
   const navigate = useNavigate();
+  const inst = useInstance();
   const [access, setAccess] = useState<AdminPortAccess>(wizard.admin_port_access);
   const setPort = useSetAdminPort();
   const update = useUpdateWizard();
@@ -24,7 +26,7 @@ export function StepAdminPort({ wizard }: { wizard: Wizard }) {
     },
     onSuccess: () => {
       toast({ title: "Setup finished" });
-      navigate("/", { replace: true });
+      navigate(inst === null ? "/" : `/settings?instance=${encodeURIComponent(inst)}`, { replace: true });
     },
   });
   const allow = (wizard.admin_allowlist ?? []).join(", ");
@@ -34,7 +36,7 @@ export function StepAdminPort({ wizard }: { wizard: Wizard }) {
       title="Admin port"
       why="Port 8081 has a self-signed certificate and is not needed anymore now that npme works on your domain. Closing it leaves one way in less."
     >
-      <SwitchedNote domain={wizard.domain} />
+      {inst === null && <SwitchedNote domain={wizard.domain} />}
       <RadioCards
         aria-label="Who may use port 8081"
         value={access}
@@ -53,7 +55,10 @@ export function StepAdminPort({ wizard }: { wizard: Wizard }) {
           {
             value: "loopback",
             title: "Only this machine (recommended)",
-            description: "Only the Docker health check and commands inside the container use port 8081. You use npme through your domain.",
+            description:
+              inst === null
+                ? "Only the Docker health check and commands inside the container use port 8081. You use npme through your domain."
+                : "Only the Docker health check and commands inside the container use port 8081. The controller keeps reaching the instance over the fleet connection.",
           },
         ]}
       />

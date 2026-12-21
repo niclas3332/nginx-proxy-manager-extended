@@ -159,7 +159,7 @@ func registerAdminPort(h huma.API, d Deps) {
 		OperationID: "update-admin-port-settings", Method: http.MethodPut, Path: "/api/v1/settings/admin-port",
 		Summary: "Change the admin port access", Tags: []string{"settings"},
 		Description: "loopback limits the admin port (8081) to this machine. It needs an enabled admin host whose certificate is valid and " +
-			"not expired, and the request must come through the admin host or from this machine (else 409 admin_host_required). npme reset-admin --admin-port-only sets network again. Recorded in the audit log as settings.admin_port_updated.",
+			"not expired, and the request must come through the admin host, from this machine or from a fleet controller (else 409 admin_host_required). npme reset-admin --admin-port-only sets network again. Recorded in the audit log as settings.admin_port_updated.",
 	}, OpMeta{SessionOnly: true, FleetSession: true, Scope: authz.ScopeSettingsWrite}, func(ctx context.Context, in *updateAdminPortSettingsInput) (*adminPortSettingsOutput, error) {
 		p, _ := authz.FromContext(ctx)
 		a := adminnet.Access(in.Body.Access)
@@ -172,7 +172,8 @@ func registerAdminPort(h huma.API, d Deps) {
 			if !ok {
 				return nil, adminHostRequired()
 			}
-			if !keepsAccess(ctx, in.ip) {
+			// A controller reaches this instance over the fleet connection, never through port 8081, so it keeps access.
+			if p.Kind != authz.PrincipalFleet && !keepsAccess(ctx, in.ip) {
 				return nil, notThroughAdminHost()
 			}
 		}

@@ -8,6 +8,8 @@ import { Button } from "../../components/ui/button";
 import { cn } from "../../lib/cn";
 import { toProblem } from "../../lib/problem";
 import { setMeWizard, useMe } from "../auth/useMe";
+import { useInstance } from "../fleet/instance";
+import { useFleetInstances } from "../fleet/lists";
 import { useUpdateWizard, useWizard, type Wizard } from "./api";
 import { StepAdminHost } from "./StepAdminHost";
 import { StepAdminPort } from "./StepAdminPort";
@@ -51,8 +53,12 @@ function StepList({ step }: { step: WizardStep }) {
   );
 }
 
+/** Where the wizard of instance goes when it ends: the dashboard here, the Settings page of another instance. */
+const endPath = (inst: string | null) => (inst === null ? "/" : `/settings?instance=${encodeURIComponent(inst)}`);
+
 function SkipWizard() {
   const navigate = useNavigate();
+  const inst = useInstance();
   const update = useUpdateWizard();
   return (
     <ConfirmDialog
@@ -62,7 +68,7 @@ function SkipWizard() {
       confirmLabel="Skip the wizard"
       onConfirm={async () => {
         await update.mutateAsync({ status: "skipped" });
-        navigate("/", { replace: true });
+        navigate(endPath(inst), { replace: true });
       }}
       pending={update.isPending}
       problem={update.error ? toProblem(update.error) : null}
@@ -71,7 +77,12 @@ function SkipWizard() {
 }
 
 function Steps({ wizard }: { wizard: Wizard }) {
+  const inst = useInstance();
+  // The logged-in user here is not the user of another instance: its TOTP state comes from the wizard state only.
   const me = useMe().data;
+  const meTotp = inst === null && me?.totp_enabled === true;
+  // Another instance never runs on its admin domain in this browser: a good HTTPS test there ends the switch step.
+  const [switched, setSwitched] = useState(false);
   // Local state of this visit: a skipped TOTP step, a domain being changed, "Use DNS instead" after a failed order.
   const [totpSkipped, setTotpSkipped] = useState(false);
   const [editDomain, setEditDomain] = useState(false);
@@ -81,14 +92,14 @@ function Steps({ wizard }: { wizard: Wizard }) {
   const adminHost = wizard.admin_host && (!cert || wizard.admin_host.certificate_id === cert.id) ? wizard.admin_host : null;
   const base = currentStep({
     status: wizard.status,
-    totpEnabled: wizard.totp_enabled || me?.totp_enabled === true,
+    totpEnabled: wizard.totp_enabled || meTotp,
     totpSkipped,
     domain: wizard.domain,
     domainConfirmed: !editDomain,
     certificate: cert,
     adminHost,
     httpsOk: false,
-    viaAdminHost: wizard.via_admin_host,
+    viaAdminHost: wizard.via_admin_host || (inst !== null && switched),
   });
   const step: WizardStep = redoCert && base === "admin-host" ? "certificate" : base;
   // A new domain needs a new certificate: the server clears it when the domain changes.
@@ -115,7 +126,7 @@ function Steps({ wizard }: { wizard: Wizard }) {
           />
         )}
         {step === "admin-host" && <StepAdminHost wizard={wizard} onUseDNS={() => setRedoCert(true)} onChangeDomain={changeDomain} />}
-        {step === "switch" && <StepSwitch wizard={wizard} />}
+        {step === "switch" && <StepSwitch wizard={wizard} onContinue={inst === null ? undefined : () => setSwitched(true)} />}
         {step === "admin-port" && <StepAdminPort wizard={wizard} />}
         {step === "done" && (
           <StepCard title="Setup finished" why="Nothing left to do here.">
@@ -123,7 +134,7 @@ function Steps({ wizard }: { wizard: Wizard }) {
               {wizard.status === "skipped" ? "The setup wizard was skipped." : "The setup wizard is finished."} You can run it again from Settings.
             </p>
             <Button asChild>
-              <Link to="/">Go to the dashboard</Link>
+              <Link to={endPath(inst)}>{inst === null ? "Go to the dashboard" : "Go to its settings"}</Link>
             </Button>
           </StepCard>
         )}
@@ -132,19 +143,25 @@ function Steps({ wizard }: { wizard: Wizard }) {
   );
 }
 
-/** Setup wizard: two-factor login, admin domain, certificate, admin host, switch to HTTPS, admin port. */
+/**
+ * Setup wizard: two-factor login, admin domain, certificate, admin host, switch to HTTPS, admin port. Under
+ * /i/:instance/wizard the wizard of another instance through the controller session.
+ */
 export function WizardPage() {
+  const inst = useInstance();
+  const fleet = useFleetInstances();
   const wizard = useWizard();
-  const running = useMe().data?.setup_wizard === "in_progress";
+  const localRunning = useMe().data?.setup_wizard === "in_progress";
   const status = wizard.data?.status;
+  const running = inst === null ? localRunning : status === "in_progress";
   // Ended elsewhere (another tab or browser): the cached user must not keep sending pages here.
   useEffect(() => {
-    if (running && status && status !== "in_progress") setMeWizard(status);
-  }, [running, status]);
+    if (inst === null && localRunning && status && status !== "in_progress") setMeWizard(status);
+  }, [inst, localRunning, status]);
   return (
     <div className="max-w-3xl">
       <PageHeader
-        title="Set up npme"
+        title={inst === null ? "Set up npme" : `Set up ${fleet.nameOf(inst)}`}
         description="A few steps to reach npme under your own domain with HTTPS. Each step says why it matters."
         actions={running && <SkipWizard />}
       />

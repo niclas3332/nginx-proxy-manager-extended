@@ -68,6 +68,7 @@ const detailRoutes: RouteObject[] = [
   { path: "uptime/monitors/:id", lazy: page(() => import("./features/uptime/MonitorDetailPage"), (m) => m.MonitorDetailPage) },
   { path: "system", lazy: page(() => import("./features/system/SystemPage"), (m) => m.SystemPage) },
   { path: "uptime/monitors/:id/edit", lazy: page(() => import("./features/uptime/MonitorEditPage"), (m) => m.MonitorEditPage) },
+  { path: "wizard", lazy: page(() => import("./features/wizard/WizardPage"), (m) => m.WizardPage) },
 ];
 
 export const router = createBrowserRouter(
@@ -130,7 +131,6 @@ export const router = createBrowserRouter(
         { path: "import", lazy: page(() => import("./features/import/ImportPage"), (m) => m.ImportPage) },
         { path: "settings", lazy: page(() => import("./features/settings/SettingsPage"), (m) => m.SettingsPage) },
         { path: "account", lazy: page(() => import("./features/auth/AccountPage"), (m) => m.AccountPage) },
-        { path: "wizard", lazy: page(() => import("./features/wizard/WizardPage"), (m) => m.WizardPage) },
         { path: "*", Component: NotFoundPage },
       ],
     },

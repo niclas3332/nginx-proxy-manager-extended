@@ -3401,7 +3401,7 @@ export interface paths {
         get: operations["get-admin-port-settings"];
         /**
          * Change the admin port access
-         * @description loopback limits the admin port (8081) to this machine. It needs an enabled admin host whose certificate is valid and not expired, and the request must come through the admin host or from this machine (else 409 admin_host_required). npme reset-admin --admin-port-only sets network again. Recorded in the audit log as settings.admin_port_updated.
+         * @description loopback limits the admin port (8081) to this machine. It needs an enabled admin host whose certificate is valid and not expired, and the request must come through the admin host, from this machine or from a fleet controller (else 409 admin_host_required). npme reset-admin --admin-port-only sets network again. Recorded in the audit log as settings.admin_port_updated.
          */
         put: operations["update-admin-port-settings"];
         post?: never;

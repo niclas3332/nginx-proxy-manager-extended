@@ -17,10 +17,9 @@ import { toProblem } from "../../lib/problem";
 import { AppsSettingsCard } from "../apps/AppsSettingsCard";
 import { BuildsSettingsCard } from "../builds/BuildsSettingsCard";
 import { useCan, useMe } from "../auth/useMe";
-import { ikey, InstanceProvider, type InstanceRef } from "../fleet/instance";
+import { ikey, InstanceProvider, instancePath, useInstance, type InstanceRef } from "../fleet/instance";
 import { stateLabel, stateTone } from "../fleet/model";
 import { selectionRef, useFleetInstances, useSelection } from "../fleet/lists";
-import { RemoteOnly } from "../fleet/RunsOn";
 import { ErrorSettingsCard } from "../errors/ErrorSettingsCard";
 import { useUpdateStatus } from "../notifications/api";
 import { NotificationSettingsCard } from "../notifications/NotificationSettingsCard";
@@ -167,9 +166,10 @@ function About({ instance, all }: { instance: InstanceRef; all: boolean }) {
   );
 }
 
-/** Starts the setup wizard again (status in_progress) and opens it. */
+/** Starts the setup wizard of the current instance again (status in_progress) and opens it (another one under /i/<id>/wizard). */
 function SetupWizardCard() {
   const navigate = useNavigate();
+  const inst = useInstance();
   const update = useUpdateWizard();
   return (
     <Card>
@@ -179,7 +179,7 @@ function SetupWizardCard() {
       />
       <CardContent className="space-y-3">
         <ProblemAlert problem={update.error ? toProblem(update.error) : null} />
-        <Button variant="secondary" pending={update.isPending} onClick={() => update.mutate({ status: "in_progress" }, { onSuccess: () => navigate("/wizard") })}>
+        <Button variant="secondary" pending={update.isPending} onClick={() => update.mutate({ status: "in_progress" }, { onSuccess: () => navigate(instancePath(inst, "/wizard")) })}>
           Run the setup wizard again
         </Button>
       </CardContent>
@@ -268,9 +268,12 @@ function SettingsContent() {
           <OAuthCard />
           <ServerCards />
         </InstanceProvider>
-        {ref === null && session && can("settings:write") && <SetupWizardCard />}
-        {/* The wizard needs a login session on the instance itself (its operations refuse the fleet). */}
-        {ref !== null && <RemoteOnly instance={ref} page="The setup wizard" />}
+        {/* The wizard needs a login session (here; another instance accepts it through the controller). */}
+        {session && can("settings:write") && (
+          <InstanceProvider value={ref}>
+            <SetupWizardCard />
+          </InstanceProvider>
+        )}
         <About instance={ref} all={fleet.isController && sel.value === "all"} />
       </div>
     </>

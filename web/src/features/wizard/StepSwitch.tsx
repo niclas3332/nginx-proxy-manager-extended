@@ -8,11 +8,16 @@ import { formatDateTime } from "../../lib/format";
 import { passkeysSupported } from "../../lib/passkeys";
 import { toProblem } from "../../lib/problem";
 import { AddPasskey } from "../auth/AccountPage";
+import { useInstance } from "../fleet/instance";
 import { useHttpsCheck, type Wizard } from "./api";
 import { Mono, Note, StepCard } from "./StepCard";
 
-/** Step 5 (on port 8081): test HTTPS on the admin domain, then open it there. */
-export function StepSwitch({ wizard }: { wizard: Wizard }) {
+/**
+ * Step 5 (on port 8081): test HTTPS on the admin domain, then open it there. Another instance (through the
+ * controller, onContinue set): after a good test the wizard goes on here, this browser keeps using the controller.
+ */
+export function StepSwitch({ wizard, onContinue }: { wizard: Wizard; onContinue?: () => void }) {
+  const remote = useInstance() !== null;
   const domain = wizard.domain;
   const check = useHttpsCheck();
   const result = check.data && check.variables === domain ? check.data : null;
@@ -46,7 +51,15 @@ export function StepSwitch({ wizard }: { wizard: Wizard }) {
           </Note>
         )}
       </div>
-      {result?.ok && (
+      {result?.ok && remote && onContinue && (
+        <div className="space-y-2 border-t border-line pt-4">
+          <Button onClick={onContinue}>Continue</Button>
+          <p className="text-[13px] text-muted">
+            The instance answers on <Mono>{url}</Mono>. You keep managing it through this controller; open that address to use its own UI.
+          </p>
+        </div>
+      )}
+      {result?.ok && !remote && (
         <div className="space-y-2 border-t border-line pt-4">
           <Button onClick={() => window.location.assign(`${url}/wizard`)}>
             Open {url}
