@@ -74,6 +74,10 @@ type MemberOptions struct {
 	Health func(ctx context.Context) Health
 	// HTTPClient is used for the WebSocket dial to peers; nil = TLS verified, env proxies.
 	HTTPClient *http.Client
+	// OnPeerAddrs gets the addresses of the other instances as this instance sees them on their peer connections
+	// (see PeerAddrSeen) after every change, from Run; the server adds them to the automatic fleet addresses
+	// (AutoSet.SetPeers). nil = none. It must not block.
+	OnPeerAddrs func(addrs []string)
 	// Shares keeps the copies of the controller's shared objects; nil = /fleet/shares answers 404.
 	Shares *ShareApplier
 	// Notices collects the cached lists that changed here; the notice channel sends them as changed lines. nil = none.
@@ -132,21 +136,25 @@ type Member struct {
 
 	opMu sync.Mutex // serializes Pair, peers updates, removal and the alert decision
 
-	mu         sync.Mutex
-	api        http.Handler
-	loaded     bool
-	start      time.Time
-	delay      time.Duration
-	mem        *Membership
-	ctrlKey    []byte // wire form of the controller key
-	peers      []Peer
-	peerByFP   map[string]string // fingerprint → peer id (self excluded)
-	selfID     string
-	selfPrio   int
-	ctrlConns  map[*transport.Conn]struct{}
-	ctrlSeen   time.Time // last contact with the controller (zero = never)
-	peerConns  map[*transport.Conn]peerConnInfo
-	heard      map[string]PeerState
+	mu        sync.Mutex
+	api       http.Handler
+	loaded    bool
+	start     time.Time
+	delay     time.Duration
+	mem       *Membership
+	ctrlKey   []byte // wire form of the controller key
+	peers     []Peer
+	peerByFP  map[string]string // fingerprint → peer id (self excluded)
+	selfID    string
+	selfPrio  int
+	ctrlConns map[*transport.Conn]struct{}
+	ctrlSeen  time.Time // last contact with the controller (zero = never)
+	peerConns map[*transport.Conn]peerConnInfo
+	heard     map[string]PeerState
+	// peerAddrs are the addresses of the listed peers as this instance saw them (peeraddrs.go); addrC tells Run to
+	// publish them (OnPeerAddrs)
+	peerAddrs  map[string]peerSeen
+	addrC      chan struct{}
 	last       Decision
 	pubOffline bool
 	pubPeers   map[string]bool
@@ -199,6 +207,7 @@ func NewMember(o MemberOptions) *Member {
 		api: o.API, start: o.Now(), delay: o.OfflineDelay,
 		peerByFP: map[string]string{}, ctrlConns: map[*transport.Conn]struct{}{},
 		peerConns: map[*transport.Conn]peerConnInfo{}, heard: map[string]PeerState{}, pubPeers: map[string]bool{},
+		peerAddrs: map[string]peerSeen{}, addrC: make(chan struct{}, 1),
 	}
 	if o.Identity != nil {
 		m.selfFP = Fingerprint(o.Identity.PublicKey())
@@ -409,6 +418,9 @@ func (m *Member) setPeersLocked(peers []Peer) {
 		if !listed[id] {
 			delete(m.heard, id)
 		}
+	}
+	if m.prunePeerAddrsLocked() {
+		m.signalPeerAddrs()
 	}
 }
 
@@ -970,11 +982,14 @@ func (m *Member) Run(ctx context.Context) {
 	m.mu.Unlock()
 
 	dialers := map[string]*peerDialer{}
+	var addrs []string // the peer addresses OnPeerAddrs got last
 	t := time.NewTicker(m.o.DecideEvery)
 	for done := false; !done; {
 		select {
 		case <-ctx.Done():
 			done = true
+		case <-m.addrC:
+			m.publishPeerAddrs(&addrs)
 		case <-m.changed:
 			m.syncDialers(ctx, dialers)
 		case <-t.C:

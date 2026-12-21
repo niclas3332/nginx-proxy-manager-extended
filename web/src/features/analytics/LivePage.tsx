@@ -1,3 +1,4 @@
+import { useQueries } from "@tanstack/react-query";
 import { BarChart3, Pause, Play, Radio, RotateCw, TriangleAlert } from "lucide-react";
 import { useId, useMemo, useState } from "react";
 import { EmptyState } from "../../components/EmptyState";
@@ -10,6 +11,7 @@ import { cn } from "../../lib/cn";
 import { formatNumber } from "../../lib/format";
 import { useCan } from "../auth/useMe";
 import { useRunsOnTargets } from "../fleet/RunsOn";
+import { analyticsSettingsQuery } from "../hosts/api";
 import { selectionRef, useFleetInstances, useSelection, type Selection } from "../fleet/lists";
 import { limitBadge } from "../rules/model";
 import { refusedHelp, refusedLabel } from "../threats/labels";
@@ -17,7 +19,7 @@ import { ProfileLink } from "../threats/ProfileLink";
 import { liveParams, type FleetRequest } from "./api";
 import { useBlockState, type BlockIndex } from "./blockState";
 import { AnalyticsViews, BotsSelect } from "./components/AnalyticsNav";
-import { FilterBar } from "./components/FilterBar";
+import { FilterBar, HiddenTraffic } from "./components/FilterBar";
 import { countryName } from "./isoNumeric";
 import { domainLabel, durationText, longLivedKind } from "./labels";
 import { requestClock, requestTimeFull, RequestDetail, statusTone } from "./RequestDetail";
@@ -139,8 +141,15 @@ const segments: { value: Traffic; label: string; help: string }[] = [
   { value: "local", label: "Local only", help: "Requests from your own addresses, private networks and npme's checks" },
 ];
 
-/** Segmented control of the traffic classes of the live view; none pressed = what Settings → Analytics hides. */
-function TrafficSegments({ state, onChange }: { state: AnalyticsState; onChange: (next: AnalyticsState) => void }) {
+/**
+ * Segmented control of the traffic classes of the live view; none pressed = what Settings → Analytics hides on each
+ * streamed instance (the server leaves those classes out, like the analytics queries). Below it the same "Own traffic
+ * hidden — Show" line as on the analytics pages, while a streamed instance hides a class.
+ */
+function TrafficSegments({ state, onChange, sources }: { state: AnalyticsState; onChange: (next: AnalyticsState) => void; sources: LiveSource[] }) {
+  const settings = useQueries({ queries: sources.map((s) => analyticsSettingsQuery(s.ref)) });
+  // Until the settings are read the defaults apply: own traffic, special addresses and npme's checks are hidden.
+  const hidden = settings.some((q) => !q.data || q.data.hide?.own !== false || q.data.hide?.special !== false || q.data.hide?.checks !== false);
   return (
     <div className="flex flex-wrap items-center gap-2">
       <div role="group" aria-label="Traffic" className="inline-flex rounded-lg border border-line bg-surface p-0.5">
@@ -157,7 +166,7 @@ function TrafficSegments({ state, onChange }: { state: AnalyticsState; onChange:
           </button>
         ))}
       </div>
-      {state.traffic === "" && <span className="text-xs text-muted">As set in Settings → Analytics (own traffic hidden unless you changed it)</span>}
+      {state.traffic === "" && <HiddenTraffic state={state} hidden={hidden} onChange={onChange} />}
     </div>
   );
 }
@@ -250,7 +259,7 @@ function LiveView({
             <BotsSelect state={state} onChange={onChange} id={`${ids}-bots`} />
           </div>
         </div>
-        <TrafficSegments state={state} onChange={onChange} />
+        <TrafficSegments state={state} onChange={onChange} sources={sources} />
         <FilterBar state={state} now={now} onChange={onChange} trafficLine={false} />
         <p className="text-xs text-muted">
           Shows requests from the moment this page connects, so the time range does not apply here; the filters, the bots setting and the traffic choice do. The newest {LIVE_MAX_ROWS} stay

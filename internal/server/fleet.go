@@ -138,6 +138,9 @@ func newFleet(ctx context.Context, d fleetDeps) *fleet.Service {
 		AdminUserID: func(ctx context.Context) (string, error) { return adminUserID(ctx, d.store) },
 		Health:      d.health, Shares: applier, OfflineDelay: delay, Notices: notices, MergeAllow: mergeAllow, MergeAllowHosts: mergeAllowHosts,
 		Probes: probeRunner, StatusEntries: entries, StatusUptime: statusUptime, Sweep: d.scanner,
+		// the other instances' addresses seen on their peer connections are never banned (Ruling R2), whatever the
+		// controller's rights or the allow list's share choice
+		OnPeerAddrs: auto.SetPeers,
 	})
 	// The fleet socket may get a connection before Run has loaded the membership.
 	if err := member.Load(ctx); err != nil {
@@ -145,7 +148,7 @@ func newFleet(ctx context.Context, d fleetDeps) *fleet.Service {
 	}
 	sock := fleet.NewSocket(fleet.SocketOptions{
 		Repo: repo, Identity: d.identity, Limiter: auth.NewLoginLimiter(d.now), Now: d.now, Log: d.log,
-		Pair: member.Pair, Member: member, OnControllerAddr: func(string) { auto.Refresh() },
+		Pair: member.Pair, Member: member, OnControllerAddr: func(string) { auto.Refresh() }, OnPeerAddr: member.PeerAddrSeen,
 	})
 	svc = fleet.NewService(fleet.ServiceOptions{
 		Repo: repo, Identity: d.identity, Controller: ctrl, Member: member, Socket: sock, Shares: applier, Notices: notices,

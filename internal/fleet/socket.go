@@ -59,6 +59,9 @@ type SocketOptions struct {
 	// OnControllerAddr is called after a controller connection stored a new controller address (kv
 	// fleet.controller_addr); the server adds it to the automatic fleet addresses. nil = none. It must not block.
 	OnControllerAddr func(addr string)
+	// OnPeerAddr gets the key fingerprint and the client address of every accepted peer connection
+	// (Member.PeerAddrSeen: the peer addresses join the automatic fleet addresses). nil = none. It must not block.
+	OnPeerAddr func(fp, ip string)
 }
 
 // Socket serves /api/fleet/pair and /api/fleet/connect.
@@ -270,6 +273,9 @@ func (s *Socket) connect(w http.ResponseWriter, r *http.Request) {
 		s.storeControllerAddr(ctx, ip)
 		s.o.Member.ServeController(conn)
 	} else {
+		if s.o.OnPeerAddr != nil {
+			s.o.OnPeerAddr(Fingerprint(conn.RemoteKey()), ip)
+		}
 		s.o.Member.ServePeer(conn)
 	}
 }

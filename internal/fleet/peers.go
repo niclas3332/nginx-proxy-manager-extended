@@ -7,7 +7,9 @@ import (
 	"errors"
 	"math/rand/v2"
 	"net"
+	"net/http/httptrace"
 	"sort"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -71,8 +73,22 @@ func (m *Member) dialPeer(ctx context.Context, p Peer) {
 	warned := false
 	for ctx.Err() == nil {
 		dctx, cancel := context.WithTimeout(ctx, dialTimeout)
+		var reached atomic.Pointer[string] // the address the dial reached (peer addresses, peeraddrs.go)
+		dctx = httptrace.WithClientTrace(dctx, &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) {
+			if info.Conn != nil {
+				if a := peerAddr(info.Conn.RemoteAddr()); a != "" {
+					reached.Store(&a)
+				}
+			}
+		}})
 		conn, err := transport.Dial(dctx, dialURL(p.URL), m.o.Identity, p.HostKey, m.o.HTTPClient)
 		cancel()
+		if err == nil && !viaProxy(m.o.HTTPClient, p.URL) {
+			// through a proxy (HTTP(S)_PROXY) the reached address is the proxy's, never the peer's
+			if a := reached.Load(); a != nil {
+				m.peerReached(p.ID, *a)
+			}
+		}
 		if err != nil {
 			if ctx.Err() != nil {
 				return

@@ -893,16 +893,18 @@ func (m *Member) keepAllow(ctx context.Context) (map[string]any, error) {
 }
 
 // AutoSet merges the automatic fleet addresses of this instance and hands the union to apply (scanner.SetFleetAuto):
-// the controller's own list (SetOwn, OnAutoAddrs), the list in the allow-list copy (SetShared, the Allow hook) and, on
-// a managed instance, the controller address it saw at the last connect (kv fleet.controller_addr; Refresh after the
-// socket stored a new one). The controller address applies whatever the controller's rights are: it is the address of
-// the fleet's own controller, not a shared entry.
+// the controller's own list (SetOwn, OnAutoAddrs), the list in the allow-list copy (SetShared, the Allow hook), on
+// a managed instance the controller address it saw at the last connect (kv fleet.controller_addr; Refresh after the
+// socket stored a new one) and the addresses of the other instances as this instance sees them on their fleet peer
+// connections (SetPeers, MemberOptions.OnPeerAddrs). The controller address and the peer addresses apply whatever the
+// controller's rights and share choices are: they are addresses of the fleet's own instances that this instance saw
+// itself on a connection authenticated by the instance's fleet key, not shared entries (Ruling R2).
 type AutoSet struct {
 	repo  *fleetstore.Repo
 	apply func(addrs []string)
 
-	mu          sync.Mutex
-	own, shared []string
+	mu                 sync.Mutex
+	own, shared, peers []string
 }
 
 // NewAutoSet returns an AutoSet; Init reads the start state.
@@ -943,12 +945,20 @@ func (a *AutoSet) SetShared(addrs []string) {
 	a.Refresh()
 }
 
+// SetPeers sets the addresses of the other instances seen on their peer connections.
+func (a *AutoSet) SetPeers(addrs []string) {
+	a.mu.Lock()
+	a.peers = slices.Clone(addrs)
+	a.mu.Unlock()
+	a.Refresh()
+}
+
 // Refresh applies the union again with the stored controller address (gone after the fleet reset).
 func (a *AutoSet) Refresh() {
 	addr := ControllerAddr(context.Background(), a.repo)
 	a.mu.Lock()
 	defer a.mu.Unlock() // apply in order
 	if a.apply != nil {
-		a.apply(UnionAddrs(a.own, a.shared, []string{addr}))
+		a.apply(UnionAddrs(a.own, a.shared, a.peers, []string{addr}))
 	}
 }

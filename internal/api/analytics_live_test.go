@@ -263,3 +263,63 @@ collect:
 		}
 	}
 }
+
+// TestLiveHidesOwnTraffic: the live stream leaves out the classes the analytics settings hide (own, special, checks by
+// default) like the analytics queries; traffic=all shows them.
+func TestLiveHidesOwnTraffic(t *testing.T) {
+	f := newFixture(t)
+	ids, svc := analyticsHosts(t, f, nil)
+	srv := httptest.NewServer(f.handler)
+	t.Cleanup(srv.Close)
+	t.Cleanup(svc.Live().Close) // before srv.Close, which waits for the streams
+	cookie := f.sessionCookie(t)
+	open := func(query string) <-chan string {
+		t.Helper()
+		req, err := http.NewRequest("GET", srv.URL+"/api/v1/analytics/live"+query, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.AddCookie(&http.Cookie{Name: sessionCookie, Value: cookie})
+		resp, err := srv.Client().Do(req)
+		if err != nil || resp.StatusCode != 200 {
+			t.Fatalf("stream %q: %v %v", query, resp, err)
+		}
+		t.Cleanup(func() { _ = resp.Body.Close() })
+		ch := make(chan string, 64)
+		go func() {
+			defer close(ch)
+			sc := bufio.NewScanner(resp.Body)
+			for sc.Scan() {
+				if d, ok := strings.CutPrefix(sc.Text(), "data: "); ok {
+					var ev map[string]any
+					if json.Unmarshal([]byte(d), &ev) == nil {
+						ch <- ev["path"].(string)
+					}
+				}
+			}
+		}()
+		return ch
+	}
+	def, all := open(""), open("?traffic=all") // subscribed: the handler subscribes before it answers 200
+	for _, x := range []struct{ path, traffic string }{{"/own", "own"}, {"/special", "special"}, {"/check", "check"}, {"/remote", "remote"}} {
+		svc.Live().Publish(analytics.RequestRow{HostID: ids[0], Domain: "a.example.com", Path: x.path, Status: 200, Traffic: x.traffic})
+	}
+	next := func(ch <-chan string) string {
+		t.Helper()
+		select {
+		case p := <-ch:
+			return p
+		case <-time.After(5 * time.Second):
+			t.Fatal("no event within 5 s")
+		}
+		return ""
+	}
+	if p := next(def); p != "/remote" {
+		t.Fatalf("default stream: first event %s, want /remote (own, special and checks hidden)", p)
+	}
+	for _, want := range []string{"/own", "/special", "/check", "/remote"} {
+		if p := next(all); p != want {
+			t.Fatalf("traffic=all: event %s, want %s", p, want)
+		}
+	}
+}
