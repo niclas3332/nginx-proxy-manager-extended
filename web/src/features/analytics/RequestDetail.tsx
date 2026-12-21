@@ -175,7 +175,7 @@ function Details({ r, now, blocks }: { r: FleetRequest; now: number; blocks?: Bl
         <Field label="IP address" mono help={ipHelp(r, now)}>
           <span className="flex flex-wrap items-center gap-1.5">
             {text(r.ip)}
-            {r.ip && <AddressBadge ip={r.ip} info={ipInfo} />}
+            {r.ip && <AddressBadge ip={r.ip} info={ipInfo} instance={r._instance} />}
             {r.ip && <RowBlockMenu ip={r.ip} instance={r._instance} info={ipInfo} />}
           </span>
         </Field>

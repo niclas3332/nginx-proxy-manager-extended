@@ -15,14 +15,23 @@ export type CondField =
   | "referrer_domain"
   | "asn"
   | "user_agent"
-  | "bot";
+  | "bot"
+  | "blocked"
+  | "rule";
 
 export type CondOp = "is" | "not" | "contains" | "prefix" | "between";
 
 export type Cond = { field: CondField; op: CondOp; values: string[] };
 
 /** Every field of a condition, in the order of the API (analytics.CondFields). */
-export const COND_FIELDS: CondField[] = ["domain", "path", "ip", "country", "status", "status_class", "method", "browser", "os", "device", "referrer_domain", "asn", "user_agent", "bot"];
+export const COND_FIELDS: CondField[] = ["domain", "path", "ip", "country", "status", "status_class", "method", "browser", "os", "device", "referrer_domain", "asn", "user_agent", "bot", "blocked", "rule"];
+
+/**
+ * Values of a blocked condition (analytics.BlockedValues): the check that refused a request; none = not refused. And
+ * those of a rule condition (analytics.RuleValues): the per-request blocking rule a request hit; none = no rule hit.
+ */
+export const BLOCKED_VALUES = ["none", "scanner", "crowdsec", "ua", "rate", "conn", "appsec", "captcha", "deny", "misdirected", "honeypot"];
+export const RULE_VALUES = ["none", "attack_paths", "default_server", "no_user_agent", "user_agents", "honeypot"];
 
 /** Most conditions in one request, most values in one condition (analytics.MaxConds, MaxCondValues). */
 export const MAX_CONDS = 20;
@@ -58,10 +67,10 @@ export function condMaxLen(field: CondField): number {
 
 /**
  * True when only single stored requests can apply c (the same rule as analytics Filter.NeedsRaw): every field except
- * domain, country, status_class and bot. Such a condition needs a range inside the raw retention.
+ * domain, country, status_class, bot, blocked and rule. Such a condition needs a range inside the raw retention.
  */
 export function rawOnlyCond(c: Cond): boolean {
-  return !(c.field === "domain" || c.field === "country" || c.field === "status_class" || c.field === "bot");
+  return !(c.field === "domain" || c.field === "country" || c.field === "status_class" || c.field === "bot" || c.field === "blocked" || c.field === "rule");
 }
 
 /** The wire form field:op:v1,v2; "\" becomes "\\" and "," becomes "\," inside a value. */
@@ -149,6 +158,8 @@ export function normalizeValue(field: CondField, v: string): string {
     case "referrer_domain":
     case "device":
     case "bot":
+    case "blocked":
+    case "rule":
       return v.toLowerCase();
     case "status":
     case "status_class":
@@ -178,6 +189,10 @@ export function valueError(field: CondField, v: string): string | null {
       return deviceNames.includes(v) ? null : `One of ${deviceNames.join(", ")}.`;
     case "bot":
       return v === "true" || v === "false" ? null : "true or false.";
+    case "blocked":
+      return BLOCKED_VALUES.includes(v) ? null : `One of ${BLOCKED_VALUES.join(", ")}.`;
+    case "rule":
+      return RULE_VALUES.includes(v) ? null : `One of ${RULE_VALUES.join(", ")}.`;
     case "ip":
       return validIP(v) ? null : "An IP address or a CIDR range without host bits, such as 203.0.113.0/24.";
     case "status":
@@ -233,6 +248,8 @@ export const fieldNames: Record<CondField, string> = {
   asn: "Network",
   user_agent: "User agent",
   bot: "Bot",
+  blocked: "Refused by",
+  rule: "Blocking rule",
 };
 
 /** Name of an operator in the builder and in chips. */
@@ -258,4 +275,6 @@ export const valueDimension: Partial<Record<CondField, string>> = {
 export const fixedValues: Partial<Record<CondField, string[]>> = {
   status_class: ["1", "2", "3", "4", "5"],
   device: deviceNames,
+  blocked: BLOCKED_VALUES,
+  rule: RULE_VALUES,
 };

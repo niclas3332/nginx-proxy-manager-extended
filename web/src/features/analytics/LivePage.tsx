@@ -13,6 +13,7 @@ import { useRunsOnTargets } from "../fleet/RunsOn";
 import { selectionRef, useFleetInstances, useSelection, type Selection } from "../fleet/lists";
 import { limitBadge } from "../rules/model";
 import { refusedHelp, refusedLabel } from "../threats/labels";
+import { ProfileLink } from "../threats/ProfileLink";
 import { liveParams, type FleetRequest } from "./api";
 import { useBlockState, type BlockIndex } from "./blockState";
 import { AnalyticsViews, BotsSelect } from "./components/AnalyticsNav";
@@ -77,7 +78,7 @@ function LiveRow({ r, onOpen, showInstance, blocks }: { r: FleetRequest; onOpen:
   const domain = r.domain === "_" ? domainLabel("_") : r.domain;
   const ipState = blocks.ip(r)?.state;
   return (
-    <li className="animate-row-in">
+    <li className="relative animate-row-in">
       <button
         type="button"
         onClick={() => onOpen(r)}
@@ -114,13 +115,20 @@ function LiveRow({ r, onOpen, showInstance, blocks }: { r: FleetRequest; onOpen:
         <span className="hidden text-muted sm:block" title={r.country ? countryName(r.country) : "Unknown country"}>
           {r.country || "–"}
         </span>
-        <span className="hidden truncate font-mono text-xs text-muted lg:block">
-          {ipState === "blocked" && <span className="mr-1 font-sans font-medium text-danger">Blocked</span>}
-          {ipState === "was_blocked" && <span className="mr-1 font-sans font-medium text-warn">Was blocked</span>}
-          {r.ip || "–"}
-        </span>
+        {/* The address is drawn over this column outside the button (a link inside a button is not allowed). */}
+        <span className="hidden lg:block" aria-hidden />
         {showInstance && <span className="hidden truncate text-xs text-muted lg:block">{r._instanceName}</span>}
       </button>
+      <span
+        className={cn(
+          "pointer-events-none absolute inset-y-0 hidden w-[9.5rem] min-w-0 items-center truncate font-mono text-xs text-muted lg:flex",
+          showInstance ? "right-[9.5rem]" : "right-3",
+        )}
+      >
+        {ipState === "blocked" && <span className="mr-1 font-sans font-medium text-danger">Blocked</span>}
+        {ipState === "was_blocked" && <span className="mr-1 font-sans font-medium text-warn">Was blocked</span>}
+        {r.ip ? <ProfileLink ip={r.ip} instance={r._instance} className="pointer-events-auto block min-w-0 truncate" title={`${r.ip}: address profile`} /> : "–"}
+      </span>
     </li>
   );
 }

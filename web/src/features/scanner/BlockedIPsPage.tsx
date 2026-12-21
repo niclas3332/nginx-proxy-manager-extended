@@ -47,6 +47,7 @@ import { useFleetRules, useScannerRules, type RulesView } from "../rules/api";
 import { HoneypotList } from "../rules/HoneypotCard";
 import { reasonLabel } from "../rules/model";
 import { ShareCard } from "../fleet/ShareCard";
+import { ProfileLink } from "../threats/ProfileLink";
 
 type State = "active" | "released";
 type Tab = State | "crowdsec" | "allow";
@@ -324,9 +325,7 @@ function BlocksTable({
         {blocks.map((b) => (
           <TR key={scoped(b._instance, b.id)}>
             <TD className="max-w-48 sm:max-w-64">
-              <span className="block truncate font-mono text-[13px]" title={b.ip}>
-                {b.ip}
-              </span>
+              <ProfileLink ip={b.ip} instance={b._instance} className="block truncate font-mono text-[13px]" title={`${b.ip}: address profile`} />
               <ReasonBadges b={b} />
             </TD>
             {showInstance && (
@@ -628,9 +627,7 @@ function Watching({
             {suspects.map((s) => (
               <TR key={scoped(s._instance, s.ip)}>
                 <TD className="max-w-48 font-mono text-[13px] sm:max-w-64">
-                  <span className="block truncate" title={s.ip}>
-                    {s.ip}
-                  </span>
+                  <ProfileLink ip={s.ip} instance={s._instance} className="block truncate" title={`${s.ip}: address profile`} />
                 </TD>
                 {showInstance && (
                   <TD className="max-w-32">

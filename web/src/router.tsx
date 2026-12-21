@@ -90,6 +90,8 @@ export const router = createBrowserRouter(
         { path: "blocked-ips", lazy: page(() => import("./features/scanner/BlockedIPsPage"), (m) => m.BlockedIPsPage) },
         { path: "rules", lazy: page(() => import("./features/rules/RulesPage"), (m) => m.RulesPage) },
         { path: "crowdsec", lazy: page(() => import("./features/crowdsec/CrowdSecPage"), (m) => m.CrowdSecPage) },
+        { path: "threats", lazy: page(() => import("./features/threats/ThreatsPage"), (m) => m.ThreatsPage) },
+        { path: "threats/address/:ip", lazy: page(() => import("./features/threats/AddressProfile"), (m) => m.AddressProfilePage) },
         { path: "sites", lazy: page(() => import("./features/sites/SitesPage"), (m) => m.SitesPage) },
         { path: "builds", lazy: page(() => import("./features/builds/BuildsPage"), (m) => m.BuildsPage) },
         { path: "security", lazy: page(() => import("./features/security/SecurityPage"), (m) => m.SecurityPage) },

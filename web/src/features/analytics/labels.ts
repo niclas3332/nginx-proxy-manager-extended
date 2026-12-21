@@ -1,4 +1,5 @@
 import { formatMs } from "../../lib/format";
+import { refusedLabel, ruleLabel } from "../threats/labels";
 import { countryName } from "./isoNumeric";
 import { fieldNames, opNames, type Cond, type CondField } from "./conds";
 import type { RangeKey } from "./state";
@@ -31,6 +32,10 @@ export function condValueLabel(field: CondField, v: string): string {
       return `AS${v}`;
     case "bot":
       return v === "true" ? "yes" : "no";
+    case "blocked":
+      return v === "none" ? "not refused" : refusedLabel(v);
+    case "rule":
+      return v === "none" ? "no rule" : ruleLabel(v);
     default:
       return v;
   }

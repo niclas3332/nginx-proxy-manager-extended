@@ -79,6 +79,9 @@ const livePaths = {
   "list-domain-expiry": "/api/v1/domains/expiry",
   "get-system-status": "/api/v1/system/status",
   "get-system-history": "/api/v1/system/history",
+  "get-threats": "/api/v1/threats",
+  "list-threat-addresses": "/api/v1/threats/addresses",
+  "get-threat-address": "/api/v1/threats/addresses/{ip}",
 } as const;
 
 export type LiveOpId = keyof typeof livePaths;
@@ -251,12 +254,22 @@ type GetFn = (
   init: { params: { query: LiveQuery; path?: Record<string, string> }; signal?: AbortSignal },
 ) => Promise<{ data?: unknown; error?: unknown; response: Response }>;
 
-/** GET of a live operation on this instance (the path the page would call without a fleet). */
+/**
+ * GET of a live operation on this instance (the path the page would call without a fleet). A path parameter
+ * ({dimension}, {ip}) comes from the query parameter of the same name, as get-fleet-live takes it.
+ */
 async function getLocal(op: LiveOpId, query: LiveQuery, signal: AbortSignal): Promise<unknown> {
-  const { dimension, ...rest } = query;
   const get = api.GET as unknown as GetFn;
-  const params = livePaths[op].includes("{dimension}") ? { query: rest, path: { dimension: typeof dimension === "string" ? dimension : "" } } : { query };
-  return unwrap(await get(livePaths[op], { params, signal }));
+  const names = [...livePaths[op].matchAll(/\{(\w+)\}/g)].map((m) => m[1]);
+  if (names.length === 0) return unwrap(await get(livePaths[op], { params: { query }, signal }));
+  const rest: LiveQuery = { ...query };
+  const path: Record<string, string> = {};
+  for (const n of names) {
+    const v = rest[n];
+    path[n] = typeof v === "string" ? v : "";
+    delete rest[n];
+  }
+  return unwrap(await get(livePaths[op], { params: { query: rest, path }, signal }));
 }
 
 async function getLive(op: LiveOpId, sel: Selection, query: LiveQuery, signal: AbortSignal, cursors?: Record<string, string>) {
@@ -271,7 +284,8 @@ async function getLive(op: LiveOpId, sel: Selection, query: LiveQuery, signal: A
  * A live read of every instance, one page (summary, timeseries, top lists, overviews, findings). pick turns one
  * instance's answer into items (for a summary: [body]). Not a controller: the operation's own path on this instance
  * under key opts.key (default ["fleet-live", op, query]), so a page keeps its cache key; controller: get-fleet-live of
- * the selection (opts.selection narrows it) under [...key, "fleet", selection]. get-analytics-top and get-analytics-values take their dimension as query.dimension.
+ * the selection (opts.selection narrows it) under [...key, "fleet", selection]. get-analytics-top and get-analytics-values take their dimension as query.dimension,
+ * get-threat-address its address as query.ip.
  */
 export function useLiveFleet<T>(
   op: LiveOpId,

@@ -28,6 +28,39 @@ export const refusedHelp: Record<string, string> = {
   honeypot: "The request went to a honeypot host.",
 };
 
+/** The block classes of the Threats page in chart order (analytics.BlockedValues without none). */
+export const REJECTION_CLASSES = ["scanner", "crowdsec", "ua", "rate", "conn", "appsec", "captcha", "deny", "misdirected", "honeypot"];
+
+/** Series names of the rejections over time (Threats page). */
+export const rejectionNames: Record<string, string> = {
+  scanner: "Scanner block",
+  crowdsec: "CrowdSec ban",
+  ua: "User-agent block",
+  rate: "Rate limit",
+  conn: "Upstream full",
+  honeypot: "Honeypot",
+  appsec: "AppSec block",
+  captcha: "Captcha shown",
+  deny: "Network / access-list deny",
+  misdirected: "Misdirected / unknown host",
+};
+
+export function rejectionLabel(cls: string): string {
+  return rejectionNames[cls] ?? cls;
+}
+
+/** Classes nginx refuses by closing the connection without an answer (logged as status 444). */
+export const CLOSED_CLASSES = ["scanner", "crowdsec", "ua"];
+
+/** Tooltip of a block class on the Threats page. */
+export function rejectionHelp(cls: string): string {
+  const h = refusedHelp[cls] ?? "";
+  return CLOSED_CLASSES.includes(cls) ? `${h} Logged as status 444.` : h;
+}
+
+/** The rules a request can hit (filter rule:is:<rule>); the others (many_404s, host_sweep, rate_limit) come from blocks. */
+export const REQUEST_RULES = ["attack_paths", "default_server", "no_user_agent", "user_agents", "honeypot"];
+
 /** "Refused: <reason>" text of a row's blocked value. */
 export function refusedLabel(blocked: string): string {
   return refusedNames[blocked] ?? blocked;
@@ -58,11 +91,12 @@ export function blockReasonLabel(reason: string): string {
   if (reason === "" || reason === "manual") return reason === "" ? "" : "Manual";
   if (reason === "auto") return "Automatic";
   if (reason.startsWith("rule:")) return `Rule: ${ruleLabel(reason.slice(5))}`;
-  if (reason.startsWith("honeypot:")) return `Honeypot ${reason.slice(9)}`;
+  if (reason.startsWith("honeypot:")) return `Honeypot: ${reason.slice(9)}`;
   if (reason.startsWith("fleet:")) {
     const rest = reason.slice(6);
     if (rest === "manual") return "Fleet: manual";
-    if (rest.startsWith("honeypot:")) return `Fleet: honeypot ${rest.slice(9)}`;
+    // Same form as Rules and Blocked IPs (rules/model.ts reasonLabel): the source already says Fleet.
+    if (rest.startsWith("honeypot:")) return `Honeypot: ${rest.slice(9)}`;
     return `Fleet: ${ruleLabel(rest)}`;
   }
   return reason;

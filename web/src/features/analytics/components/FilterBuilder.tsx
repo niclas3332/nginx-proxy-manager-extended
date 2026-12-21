@@ -27,7 +27,7 @@ import { ValueSuggest } from "./ValueSuggest";
 
 /** Fields the builder offers, in menu order; "bots" is the Bot field (the bots setting, not a condition). */
 type BuilderField = CondField | "bots";
-const fieldOrder: BuilderField[] = ["domain", "path", "status", "status_class", "method", "country", "ip", "asn", "browser", "os", "device", "referrer_domain", "user_agent", "bots"];
+const fieldOrder: BuilderField[] = ["domain", "path", "status", "status_class", "method", "country", "ip", "asn", "browser", "os", "device", "referrer_domain", "user_agent", "blocked", "rule", "bots"];
 
 const botChoices: { value: Bots; label: string }[] = [
   { value: "include", label: "All requests" },

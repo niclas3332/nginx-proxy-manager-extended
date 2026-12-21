@@ -159,7 +159,7 @@ function Rows({
               {r.ip ? (
                 <span className="flex min-w-0 items-center gap-1.5">
                   <FilterValue k="ip" value={r.ip} state={state} onChange={onChange} className="min-w-0" />
-                  <AddressBadge ip={r.ip} info={blocks.ip(r)} />
+                  <AddressBadge ip={r.ip} info={blocks.ip(r)} instance={r._instance} />
                 </span>
               ) : (
                 <span className="text-muted" title="Not stored (privacy level of the host)">
