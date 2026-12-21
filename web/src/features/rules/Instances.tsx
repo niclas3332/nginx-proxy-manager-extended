@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useState } from "react";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Card, CardContent, CardHeader } from "../../components/ui/card";
@@ -8,14 +8,12 @@ import { toast } from "../../components/ui/toast";
 import { formatDateTime, formatRelative } from "../../lib/format";
 import { toProblem } from "../../lib/problem";
 import { useCan } from "../auth/useMe";
-import { FleetSettings } from "../fleet/FleetSettings";
 import { InstanceBanners } from "../fleet/InstanceBanners";
 import type { InstanceRef } from "../fleet/instance";
 import { SwitchInstanceButton } from "../fleet/SelectionHint";
 import { useFleetInstances, type ListInstance, type Tagged } from "../fleet/lists";
 import { useReadOnlyInstances } from "../fleet/listUtil";
-import { applyRules, rulesKey, setRuleOverridesOn, type RulesView } from "./api";
-import { rulesCompareFields } from "./compare";
+import { setRuleOverridesOn, type RulesView } from "./api";
 import { ruleTitle } from "./model";
 
 /** "Last contact" of an instance of the selector (the controller itself: "This controller"). */
@@ -57,13 +55,11 @@ function ClearOverrides({ v, disabled }: { v: Tagged<RulesView>; disabled: boole
 }
 
 /**
- * Rules → Instances (under All on a controller): which rules each instance uses, the rules it turned off, and every
- * setting side by side (the same value once, "all instances"), with the form of one instance (children, "Edit the
- * settings of") and "Apply to all instances".
+ * Rules → Instances (under All on a controller): which rules each instance uses and the rules it turned off. The
+ * settings themselves are edited in the rules form of the other tabs (for every instance at once).
  */
-export function RulesInstances({ views, instances, pending, children }: { views: Tagged<RulesView>[]; instances: ListInstance[] | null; pending: boolean; children: ReactNode }) {
+export function RulesInstances({ views, instances, pending }: { views: Tagged<RulesView>[]; instances: ListInstance[] | null; pending: boolean }) {
   const can = useCan();
-  const controller = views.find((v) => v._instance === null);
   const canWrite = can("settings:write", "*");
   const readOnly = useReadOnlyInstances(instances);
   if (pending) return <SkeletonRows rows={4} />;
@@ -116,23 +112,6 @@ export function RulesInstances({ views, instances, pending, children }: { views:
               })}
             </TBody>
           </Table>
-        </CardContent>
-      </Card>
-      <Card>
-        <CardHeader
-          title="Settings side by side"
-          description="The settings each instance uses; a value every instance shares is shown once. “Edit the settings of” opens the rules of one instance here. “Apply to all instances” copies the rules of one instance to the others; never-block-private stays each instance's own, and instances that take the shared rules follow the controller."
-        />
-        <CardContent>
-          <FleetSettings
-            op="get-scanner-rules"
-            queryKey={rulesKey}
-            what="rules"
-            fields={rulesCompareFields}
-            apply={{ scope: "settings:write", put: (ref, target, source) => applyRules(ref, target, source, controller) }}
-          >
-            {children}
-          </FleetSettings>
         </CardContent>
       </Card>
     </div>

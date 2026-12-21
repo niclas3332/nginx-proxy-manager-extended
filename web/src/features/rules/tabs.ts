@@ -1,7 +1,5 @@
 // Tabs of the Rules page: which tab a URL hash opens and which tab holds a form field.
-import { formatNumber } from "../../lib/format";
-import type { RulesView } from "./api";
-import { ruleTitle, type RuleId } from "./model";
+import type { RuleId } from "./model";
 
 export type RulesTab = "blocking" | "user_agents" | "dos" | "honeypot" | "responses" | "appsec" | "instances" | "sharing";
 
@@ -58,42 +56,4 @@ export function tabOfField(name: string): RulesTab {
 export function firstErrorTab(fields: string[]): RulesTab | null {
   const tabs = new Set(fields.map(tabOfField));
   return FORM_TABS.find((t) => tabs.has(t)) ?? null;
-}
-
-/** Whether a rule is in force on an instance: on in its rules and not turned off there. */
-function inForce(v: RulesView, id: string): boolean | undefined {
-  const r = (v.rules ?? []).find((x) => x.id === id);
-  return r ? r.enabled && !r.off_here : undefined;
-}
-
-/**
- * The fleet scope of one rule under All: on everywhere, off everywhere, or on some instances (with the names of the
- * instances where it differs from the majority).
- */
-export type RuleScope = { state: "on" | "off" | "mixed"; on: string[]; off: string[]; total: number };
-
-export function ruleScope(views: (RulesView & { _instanceName: string })[], id: string): RuleScope {
-  const on: string[] = [];
-  const off: string[] = [];
-  for (const v of views) {
-    const f = inForce(v, id);
-    if (f === undefined) continue;
-    (f ? on : off).push(v._instanceName);
-  }
-  const total = on.length + off.length;
-  return { state: off.length === 0 ? "on" : on.length === 0 ? "off" : "mixed", on, off, total };
-}
-
-/** Text of a rule scope badge: "On · all 4 instances", "Off · all instances", "On on 3 of 4 instances". */
-export function scopeText(s: RuleScope): string {
-  const all = s.total > 2 ? `all ${formatNumber(s.total)} instances` : "both instances";
-  if (s.state === "on") return `On · ${all}`;
-  if (s.state === "off") return `Off · ${all}`;
-  return `On on ${formatNumber(s.on.length)} of ${formatNumber(s.total)} instances`;
-}
-
-/** Tooltip of a mixed scope: where the rule is off. */
-export function scopeHelp(s: RuleScope, id: string): string {
-  if (s.state !== "mixed") return `${ruleTitle(id)} is ${s.state} on every instance.`;
-  return `${ruleTitle(id)} is off on ${s.off.join(", ")}.`;
 }

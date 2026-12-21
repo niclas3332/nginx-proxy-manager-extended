@@ -61,7 +61,7 @@ export function responseText(r: ResponseBody | undefined, siteName?: string): st
   }
 }
 
-/** A copy that names its site only by name ("Apply to all instances": site IDs differ between instances). */
+/** A copy that names its site only by name (site IDs differ between instances). */
 export function byName(r: ResponseBody): ResponseBody {
   if (r.kind !== "site") return { kind: r.kind, status: r.status, body: r.body };
   return { kind: "site", status: r.status, site_name: r.site_name };

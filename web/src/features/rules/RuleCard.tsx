@@ -1,9 +1,7 @@
-import { useId, type ReactNode } from "react";
-import { Controller, type Control, type FieldPath, type FieldValues } from "react-hook-form";
+import type { ReactNode } from "react";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Card, CardContent } from "../../components/ui/card";
-import { Switch } from "../../components/ui/switch";
 import { DataTable, type Column } from "../../components/ui/data-table";
 import { toast } from "../../components/ui/toast";
 import { formatNumber } from "../../lib/format";
@@ -17,7 +15,7 @@ import { ruleTitle } from "./model";
  */
 export function RuleCard({
   title,
-  scope,
+  note,
   sentence,
   toggle,
   counter,
@@ -27,10 +25,10 @@ export function RuleCard({
   children,
 }: {
   title: string;
-  /** Under All: where the rule is on (fleet scope badge). */
-  scope?: ReactNode;
+  /** The note of the rule's switch (mixed values of the instances, or the pending change). */
+  note?: ReactNode;
   sentence: ReactNode;
-  /** The rule's switch (FormSwitch). */
+  /** The rule's switch (FfSwitch). */
   toggle?: ReactNode;
   /** "N hits · M blocks in the last 24 h" (with links to the hits and blocks). */
   counter?: ReactNode;
@@ -48,9 +46,9 @@ export function RuleCard({
           <div className="flex flex-wrap items-center gap-2">
             <h2 className="text-[15px] font-semibold">{title}</h2>
             {offHere && <Badge tone="warn">Off on this instance</Badge>}
-            {scope}
           </div>
           <p className="mt-0.5 max-w-prose text-sm text-muted">{sentence}</p>
+          {note}
           {counter && <p className="mt-1 text-[13px] text-muted tabular-nums">{counter}</p>}
         </div>
         {toggle && (
@@ -70,39 +68,6 @@ export function RuleCard({
         </CardContent>
       )}
     </Card>
-  );
-}
-
-/** A switch bound to one boolean field of a form, named by label for screen readers. */
-export function FormSwitch<V extends FieldValues>({ control, name, label }: { control: Control<V>; name: FieldPath<V>; label: string }) {
-  return (
-    <Controller
-      control={control}
-      name={name}
-      render={({ field }) => <Switch checked={field.value === true} onCheckedChange={field.onChange} aria-label={label} />}
-    />
-  );
-}
-
-/** A labelled switch row with a help text (settings inside a card). */
-export function SwitchRow<V extends FieldValues>({ control, name, label, help }: { control: Control<V>; name: FieldPath<V>; label: string; help: ReactNode }) {
-  const id = useId();
-  return (
-    <div className="flex items-start justify-between gap-4">
-      <div className="min-w-0">
-        <label htmlFor={id} className="text-sm font-medium">
-          {label}
-        </label>
-        <p id={`${id}-help`} className="mt-0.5 text-[13px] text-muted">
-          {help}
-        </p>
-      </div>
-      <Controller
-        control={control}
-        name={name}
-        render={({ field }) => <Switch id={id} checked={field.value === true} onCheckedChange={field.onChange} aria-describedby={`${id}-help`} className="mt-0.5" />}
-      />
-    </div>
   );
 }
 

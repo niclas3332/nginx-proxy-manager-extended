@@ -4,7 +4,6 @@ import { qk } from "../../api/keys";
 import type { components } from "../../api/schema";
 import { ikey, invalidateFor, useInstance, type InstanceRef } from "../fleet/instance";
 import { useLiveFleet } from "../fleet/lists";
-import { rulesOf } from "./compare";
 
 export type RulesView = components["schemas"]["GetScannerRulesOutputBody"];
 export type RuleItem = components["schemas"]["ScannerRuleBody"];
@@ -44,37 +43,6 @@ export function useSetRuleOverrides() {
 export async function setRuleOverridesOn(instance: InstanceRef, off: string[]): Promise<void> {
   try {
     unwrap(await clientFor(instance).PUT("/api/v1/scanner/rules/overrides", { body: { off } }));
-  } finally {
-    await Promise.all([invalidateFor(instance, qk.scanner), invalidateFor(instance, qk.scannerSettings)]);
-  }
-}
-
-/**
- * "Apply to all instances" of the rules on one instance: target (its current view) takes the rules of source. A
- * target that uses the shared rules only drops its own overrides, and only when source has the controller's rules
- * (controller: the rules the controller shares); it cannot take other rules (the error says why). A target with own
- * rules gets source's rules stored, its never_block_private and allow list kept.
- */
-export async function applyRules(instance: InstanceRef, target: RulesView, source: RulesView, controller: RulesView | undefined): Promise<void> {
-  if (target.source === "fleet") {
-    const same = controller !== undefined && JSON.stringify(rulesOf(source.settings)) === JSON.stringify(rulesOf(controller.settings));
-    if (!same) throw new Error(`uses the rules shared by ${target.controller || "the controller"}; apply from the controller or stop sharing the rules first`);
-    if ((target.overrides ?? []).length > 0) await setRuleOverridesOn(instance, []);
-    return;
-  }
-  const client = clientFor(instance);
-  try {
-    const stored = unwrap(await client.GET("/api/v1/settings/scanner"));
-    unwrap(
-      await client.PUT("/api/v1/settings/scanner", {
-        body: {
-          ...rulesOf(source.settings),
-          ipv6_prefix_block: source.settings.ipv6_prefix_block === "64" ? "64" : "off",
-          never_block_private: stored.never_block_private,
-          allow_cidrs: stored.allow_cidrs ?? [],
-        },
-      }),
-    );
   } finally {
     await Promise.all([invalidateFor(instance, qk.scanner), invalidateFor(instance, qk.scannerSettings)]);
   }

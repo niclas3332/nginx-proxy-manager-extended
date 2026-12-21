@@ -219,7 +219,7 @@ export function FfRadioCards<T extends string>({ field, options, columns, ...res
 }
 
 /** The striped look of a switch whose values differ (thumb in the middle). */
-const mixedSwitch =
+export const mixedSwitch =
   "bg-[repeating-linear-gradient(45deg,var(--color-warn-soft)_0_5px,var(--color-line)_5px_10px)] [&>span]:translate-x-[9px] [&>span]:bg-warn";
 
 /** A switch; striped while the values differ (a click turns it on for all). */
