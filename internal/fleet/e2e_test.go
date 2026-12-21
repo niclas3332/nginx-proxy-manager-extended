@@ -4,9 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -16,6 +22,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/analytics"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/api"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/auth"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
@@ -27,6 +34,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/scanner"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/secretbox"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/uablock"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/uptime"
 )
 
@@ -1012,4 +1020,341 @@ func TestFleetStatusFeedEndToEnd(t *testing.T) {
 	if _, p := public(); p.Overall != "down" || len(p.Incidents) != 1 {
 		t.Fatalf("public page after the outage %+v", p)
 	}
+}
+
+// rulesE2E is the controller and the managed instance of the F6 end-to-end tests: both run their scanner like the
+// server wires it (rules share, fleet blocks, union host sweep, automatic fleet addresses).
+type rulesE2E struct {
+	csc, msc *scanner.Service
+	svc      *fleet.Service
+	m        *fleet.Member
+	ctrlAddr string // the controller's address as the instance sees it (X-Real-IP of every fleet request)
+}
+
+// startRulesE2E starts a controller and one paired managed instance "edge". The instance's fleet socket sees the
+// controller as ctrlAddr (a documentation address, so it is not loopback). member gets the instance's scanner before
+// it runs (nil = nothing).
+func startRulesE2E(t *testing.T, ctx context.Context, ctrlSet scanner.Settings, member func(*scanner.Service)) *rulesE2E {
+	t.Helper()
+	e := &rulesE2E{ctrlAddr: "198.51.100.30"}
+
+	// managed instance
+	ms := open(t)
+	mn, _, mrepo := notifyOn(t, ms, nil)
+	e.msc = scannerOn(t, ms)
+	if member != nil {
+		member(e.msc)
+	}
+	auto := fleet.NewAutoSet(mrepo, e.msc.SetFleetAuto)
+	auto.Init(ctx)
+	applier := fleet.NewShareApplier(fleet.ShareApplierOptions{Repo: mrepo, Notify: mn, Log: quiet(),
+		Allow: func(cidrs, names, addrs []string) {
+			e.msc.SetSharedAllow(cidrs)
+			e.msc.SetSharedHosts(names)
+			auto.SetShared(addrs)
+		},
+		Rules: e.msc.SetFleetRulesFrom, CheckRules: e.msc.CheckFleetRules, ClearRuleOverrides: e.msc.ClearRuleOverrides,
+		Blocks: e.msc})
+	mkey := testKey(t)
+	e.m = fleet.NewMember(fleet.MemberOptions{
+		Repo: mrepo, Identity: mkey, Tokens: authz.NewTokens(ms, time.Now), Version: "dev", Shares: applier, Log: quiet(),
+		Name:   func(context.Context) string { return "edge" },
+		Health: func(context.Context) fleet.Health { return fleet.Health{NginxRunning: true, DataFreeBytes: 5 << 30} },
+		Sweep:  e.msc, SweepEvery: 100 * time.Millisecond,
+	})
+	e.msc.SetOnAutoBlock(e.m.ReportBlock)
+	e.msc.SetFleetManaged(e.m.Managed)
+	sock := fleet.NewSocket(fleet.SocketOptions{Repo: mrepo, Identity: mkey, Limiter: auth.NewLoginLimiter(time.Now),
+		Pair: e.m.Pair, Member: e.m, OnControllerAddr: func(string) { auto.Refresh() }}).Handler()
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Header.Set("X-Real-IP", e.ctrlAddr) // like nginx in front of the fleet socket
+		sock.ServeHTTP(w, r)
+	}))
+	mctx, mstop := context.WithCancel(ctx)
+	var mwg sync.WaitGroup
+	mwg.Go(func() { e.m.Run(mctx) })
+	mwg.Go(func() { e.msc.Run(mctx) })
+	t.Cleanup(func() { mstop(); mwg.Wait(); srv.Close() })
+
+	// controller
+	cs := open(t)
+	if err := scanner.SaveSettings(ctx, cs, ctrlSet); err != nil {
+		t.Fatal(err)
+	}
+	cn, _, crepo := notifyOn(t, cs, nil)
+	if err := crepo.SetRole(ctx, fleet.RoleController); err != nil {
+		t.Fatal(err)
+	}
+	e.csc = scannerOn(t, cs)
+	ckey := testKey(t)
+	ctrl := fleet.NewController(fleet.ControllerOptions{
+		Repo: crepo, Identity: ckey, Version: "dev", HTTPClient: srv.Client(), Log: quiet(),
+		Name:       func(context.Context) string { return "home" },
+		BackoffMin: 100 * time.Millisecond, BackoffMax: 300 * time.Millisecond,
+		Shares: fleet.NewShareSource(fleet.ShareSourceOptions{Notify: cn, Repo: crepo, HostKeys: fleet.HostKeysFunc(hostList(nil)),
+			Identity: ckey, Log: quiet(), Rules: func() scanner.Rules { s, _ := e.csc.Settings(); return s.Rules() }}),
+		Sweep: e.csc, SweepSelf: e.csc, SweepEvery: 100 * time.Millisecond,
+	})
+	e.svc = fleet.NewService(fleet.ServiceOptions{Repo: crepo, Identity: ckey, Controller: ctrl, Scanner: e.csc,
+		BlockExpiryEvery: 100 * time.Millisecond, Log: quiet()})
+	e.csc.SetOnAutoBlock(e.svc.ReportBlock)
+	e.csc.SetFleetBlocker(e.svc.SweepBlocker())
+	e.csc.SetOnRecheck(e.svc.RecheckFleetBlocks)
+	e.csc.AddOnSettingsSaved(e.svc.SharesChanged)
+	cctx, cstop := context.WithCancel(ctx)
+	var cwg sync.WaitGroup
+	cwg.Go(func() { e.svc.Run(cctx) })
+	cwg.Go(func() { e.csc.Run(cctx) })
+	t.Cleanup(func() { cstop(); cwg.Wait() })
+
+	secret, _, err := fleet.NewPairing(ctx, mrepo, time.Now(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	inst, err := ctrl.Add(ctx, userActor.Principal, fleet.ConnText{URL: srv.URL + "/api/fleet/connect",
+		HostKeyFP: fleet.Fingerprint(mkey.PublicKey()), Secret: secret}.Encode(), "edge")
+	if err != nil {
+		t.Fatalf("add: %v", err)
+	}
+	waitFor(t, ctx, "edge online", func() bool { _, _, connected, ok := ctrl.Lookup(inst.ID); return ok && connected })
+	return e
+}
+
+// fleetBlockOf waits for the fleet block of target on the controller.
+func (e *rulesE2E) fleetBlockOf(t *testing.T, ctx context.Context, target string) fleetstore.FleetBlock {
+	t.Helper()
+	var fb fleetstore.FleetBlock
+	e2eTimed(t, ctx, "the fleet block of "+target, func() bool {
+		list, _ := e.svc.FleetBlocks(ctx)
+		for _, x := range list {
+			if x.Target == target {
+				fb = x
+				return true
+			}
+		}
+		return false
+	})
+	return fb
+}
+
+// bothHold reports whether the controller and the instance hold the fleet block id.
+func (e *rulesE2E) bothHold(id string) bool {
+	_, c := e.csc.FleetCopies()[id]
+	_, m := e.msc.FleetCopies()[id]
+	return c && m
+}
+
+// TestFleetRulesEndToEnd runs the F6 blocking rules on a controller and one managed instance over a real fleet
+// connection: the controller's rules reach the instance; an override keeps one rule off on the instance only; 8
+// domains split over both make one host_sweep fleet block both hold; ending it on the controller releases it on both;
+// the controller's address (as the instance sees it) is never blocked on the instance; a request to a honeypot host
+// on the instance makes a fleet block on the controller and the instance.
+func TestFleetRulesEndToEnd(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	ctrlSet := scanner.DefaultSettings()
+	ctrlSet.Threshold = 9
+	e := startRulesE2E(t, ctx, ctrlSet, nil)
+
+	// the controller's rules on the instance; the instance's own settings stay
+	e2eTimed(t, ctx, "the controller's rules on the instance", func() bool { return e.msc.EffectiveSettings().Threshold == 9 })
+	if v, err := e.msc.Rules(ctx); err != nil || v.Source != "fleet" || v.Controller != "home" {
+		t.Fatalf("rules view on the instance %+v %v", v, err)
+	}
+	if own, _ := e.msc.Settings(); own.Threshold != scanner.DefaultSettings().Threshold {
+		t.Fatalf("the copy changed the instance's own settings: threshold %d", own.Threshold)
+	}
+
+	// a change on the controller arrives too
+	ctrlSet.Threshold = 11
+	if _, err := e.csc.UpdateSettings(ctx, userActor.Principal, "192.0.2.1", ctrlSet, false); err != nil {
+		t.Fatal(err)
+	}
+	e2eTimed(t, ctx, "threshold 11 on the instance", func() bool { return e.msc.EffectiveSettings().Threshold == 11 })
+
+	// override: default_server off on the instance only; its default-server requests score nothing there
+	if err := e.msc.SetRuleOverrides(ctx, userActor.Principal, "192.0.2.1", []string{scanner.RuleDefaultServer}, false); err != nil {
+		t.Fatal(err)
+	}
+	if e.msc.EffectiveSettings().DefaultServer.Enabled || !e.csc.EffectiveSettings().DefaultServer.Enabled {
+		t.Fatal("the override does not keep default_server off on the instance only")
+	}
+	quietAddr := netip.MustParseAddr("203.0.113.81")
+	for range 15 {
+		e.msc.Observe(&analytics.Request{TS: time.Now().UnixMilli(), Path: "/", Status: 200, UA: "x", IP: quietAddr})
+	}
+
+	// host sweep: 4 domains on the controller, 4 other domains on the instance → one fleet block on both
+	sweeper := netip.MustParseAddr("203.0.113.80")
+	visit(e.csc, sweeper, names("c", 1, 4)...)
+	visit(e.msc, sweeper, names("m", 1, 4)...)
+	fb := e.fleetBlockOf(t, ctx, sweeper.String())
+	if fb.Rule != scanner.RuleHostSweep {
+		t.Fatalf("fleet block %+v", fb)
+	}
+	e2eTimed(t, ctx, "the sweep block on both", func() bool { return e.bothHold(fb.ID) })
+	if rows, err := e.msc.ListBlocks(ctx, scanner.BlockFilter{State: "active", IP: sweeper.String()}); err != nil ||
+		len(rows) != 1 || rows[0].Reason != "fleet:host_sweep" {
+		t.Fatalf("the instance's blocks of the sweeper: %+v %v", rows, err)
+	}
+	// the overridden rule made no block (its requests were queued before the sweeper's)
+	if rows, err := e.msc.ListBlocks(ctx, scanner.BlockFilter{State: "active", IP: quietAddr.String()}); err != nil || len(rows) != 0 {
+		t.Fatalf("default_server blocked on the instance although it is off there: %+v %v", rows, err)
+	}
+
+	// ending it on the controller releases it on both
+	if _, err := e.svc.EndFleetBlock(ctx, userActor.Principal, fb.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	e2eTimed(t, ctx, "the sweep block released on both", func() bool {
+		_, c := e.csc.FleetCopies()[fb.ID]
+		_, m := e.msc.FleetCopies()[fb.ID]
+		return !c && !m
+	})
+	if rows, err := e.msc.ListBlocks(ctx, scanner.BlockFilter{State: "active", IP: sweeper.String()}); err != nil || len(rows) != 0 {
+		t.Fatalf("the instance still blocks the sweeper: %+v %v", rows, err)
+	}
+
+	// the controller's address is an automatic fleet address on the instance: never blocked there
+	ctrlAddr := netip.MustParseAddr(e.ctrlAddr)
+	e2eTimed(t, ctx, "the controller address on the instance", func() bool {
+		return slices.Contains(e.msc.FleetAuto(), e.ctrlAddr) && !e.msc.Blockable(ctrlAddr)
+	})
+	visit(e.msc, ctrlAddr, names("k", 1, 12)...)
+	for range 20 {
+		e.msc.Observe(&analytics.Request{TS: time.Now().UnixMilli(), HostID: "h-k1.example.com", Domain: "k1.example.com",
+			Path: "/.env", Status: 404, UA: "x", IP: ctrlAddr})
+	}
+
+	// a request to a honeypot host on the instance → a fleet block the controller and the instance hold
+	e.msc.SetHosts(hosts.State{Hosts: []hosts.Host{{ID: "pot", Name: "trap", Kind: hosts.KindHoneypot, Enabled: true,
+		Domains: []string{"trap.example.com"}, Network: hosts.NetworkPolicy{Mode: "everyone"},
+		Honeypot: &hosts.HoneypotConfig{Response: hosts.HoneypotClose, Ban: hosts.HoneypotBanRule}}}})
+	visitor := netip.MustParseAddr("203.0.113.82")
+	e.msc.Observe(&analytics.Request{TS: time.Now().UnixMilli(), HostID: "pot", Domain: "trap.example.com", Path: "/", Status: 444,
+		UA: "x", IP: visitor})
+	pot := e.fleetBlockOf(t, ctx, visitor.String())
+	if pot.Rule != "honeypot:trap.example.com" || pot.Source != "edge" || pot.ExpiresAt <= time.Now().UnixMilli() {
+		t.Fatalf("honeypot fleet block %+v", pot)
+	}
+	e2eTimed(t, ctx, "the honeypot block on both", func() bool { return e.bothHold(pot.ID) })
+	if rows, err := e.csc.ListBlocks(ctx, scanner.BlockFilter{State: "active", IP: visitor.String()}); err != nil ||
+		len(rows) != 1 || rows[0].Reason != "fleet:honeypot:trap.example.com" {
+		t.Fatalf("the controller's blocks of the honeypot visitor: %+v %v", rows, err)
+	}
+
+	// the controller's address made no block anywhere (its requests were queued before the honeypot visit)
+	if l, never, err := e.msc.Covering(ctx, ctrlAddr); err != nil || len(l) != 0 || !never {
+		t.Fatalf("the controller address on the instance: blocks %+v never %v err %v", l, never, err)
+	}
+	if list, _ := e.svc.FleetBlocks(ctx); slices.ContainsFunc(list, func(x fleetstore.FleetBlock) bool { return x.Target == e.ctrlAddr }) {
+		t.Fatalf("fleet block of the controller address: %+v", list)
+	}
+}
+
+// TestFleetUABlockEndToEnd: a blocked user agent with "ban at once" saved on the controller reaches the instance's
+// nginx file; a real nginx with that file closes the connection of a request with the user agent and serves others;
+// the instance's ban of the address becomes a fleet block that the controller and the instance hold. Runs only where
+// nginx exists (NPME_TEST_NGINX=1 requires it).
+func TestFleetUABlockEndToEnd(t *testing.T) {
+	bin, err := exec.LookPath("nginx")
+	if err != nil {
+		if os.Getenv("NPME_TEST_NGINX") == "1" {
+			t.Fatalf("NPME_TEST_NGINX=1 but nginx is not on PATH: %v", err)
+		}
+		t.Skip("nginx is not on PATH (set NPME_TEST_NGINX=1 to require it)")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	dir, err := os.MkdirTemp("", "npmeua") // short: nginx temp paths
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	uaPath := filepath.Join(dir, "blocks-ua.conf")
+	uaFile := uablock.New(uaPath, nil, quiet())
+	ctrlSet := scanner.DefaultSettings()
+	ctrlSet.UserAgents.Custom = []scanner.UAEntry{{Pattern: "evilbot", Ban: true}}
+	e := startRulesE2E(t, ctx, ctrlSet, func(sc *scanner.Service) {
+		sc.SetOnUserAgents(uaFile.Set) // like the server
+		if err := uaFile.Load(); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	e2eTimed(t, ctx, "the controller's user agent in the instance's nginx file", func() bool {
+		if err := uaFile.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		b, err := os.ReadFile(uaPath)
+		return err == nil && strings.Contains(string(b), `"~*evilbot" "evilbot";`)
+	})
+
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := l.Addr().(*net.TCPAddr).Port
+	_ = l.Close()
+	conf := fmt.Sprintf(`worker_processes 1;
+pid %[1]s/nginx.pid;
+error_log %[1]s/error.log;
+events { worker_connections 64; }
+http {
+    access_log off;
+    client_body_temp_path %[1]s/cb;
+    proxy_temp_path %[1]s/px;
+    fastcgi_temp_path %[1]s/fc;
+    uwsgi_temp_path %[1]s/uw;
+    scgi_temp_path %[1]s/sc;
+    include %[2]s;
+    server {
+        listen 127.0.0.1:%[3]d;
+        if ($npme_ua_match) { return 444; }
+        location / { return 200 "ok"; }
+    }
+}
+`, dir, uaPath, port)
+	confPath := filepath.Join(dir, "nginx.conf")
+	if err := os.WriteFile(confPath, []byte(conf), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(bin, "-c", confPath, "-g", "daemon off;")
+	cmd.Env = []string{"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+
+	client := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
+	get := func(ua string) (int, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d/", port), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("User-Agent", ua)
+		resp, err := client.Do(req)
+		if err != nil {
+			return 0, err
+		}
+		_ = resp.Body.Close()
+		return resp.StatusCode, nil
+	}
+	waitFor(t, ctx, "nginx up", func() bool { code, err := get("Mozilla/5.0"); return err == nil && code == http.StatusOK })
+	if code, err := get("Mozilla/5.0 (compatible; EvilBot/2.1)"); err == nil {
+		t.Fatalf("request with the blocked user agent: status %d, want a closed connection", code)
+	}
+	if code, err := get("Mozilla/5.0 l9scan"); err == nil { // a built-in entry of the same list
+		t.Fatalf("request with a built-in blocked user agent: status %d, want a closed connection", code)
+	}
+
+	// the access log line of that request on the instance: banned at once, a fleet block on both
+	ip := netip.MustParseAddr("203.0.113.90")
+	e.msc.Observe(&analytics.Request{TS: time.Now().UnixMilli(), HostID: "h1", Domain: "shop.example.com", Path: "/", Status: 444,
+		UA: "Mozilla/5.0 (compatible; EvilBot/2.1)", Blocked: "ua", UAHit: "evilbot", IP: ip})
+	fb := e.fleetBlockOf(t, ctx, ip.String())
+	if fb.Rule != scanner.RuleUserAgents || fb.Source != "edge" {
+		t.Fatalf("fleet block %+v", fb)
+	}
+	e2eTimed(t, ctx, "the user-agent block on both", func() bool { return e.bothHold(fb.ID) })
 }

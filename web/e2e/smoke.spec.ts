@@ -12,6 +12,20 @@ const USER = "admin";
 const PASSWORD = "e2e-Password-123";
 const DOMAIN = "e2e.example.test";
 
+/** Fields of the scanner settings PUT body (the GET answer has more). */
+const scannerBodyKeys = [
+  "enabled", "threshold", "window_minutes", "block_minutes", "escalate", "not_found_threshold", "never_block_private",
+  "allow_cidrs", "allow_hosts", "builtin_patterns", "custom_patterns", "host_sweep", "default_server", "no_user_agent",
+  "user_agents", "honeypot", "request_rate", "rate_limit",
+] as const;
+
+/** The scanner settings PUT body of a GET answer, with changes. */
+function scannerBody(s: Record<string, unknown>, change: Record<string, unknown> = {}): Record<string, unknown> {
+  const body: Record<string, unknown> = {};
+  for (const k of scannerBodyKeys) if (s[k] !== undefined && s[k] !== null) body[k] = s[k];
+  return { ...body, ...change };
+}
+
 /** Cleanup in a finally block: a failed delete is logged, never thrown (it would hide the failure of the test). */
 async function tryDelete(api: APIRequestContext, path: string) {
   try {
@@ -36,9 +50,9 @@ type Answer = { status: number; body: string; headers: IncomingHttpHeaders };
  * One request to nginx's HTTP port, by default for the e2e host (its upstream is closed, so nginx answers 502).
  * A blocked address gets no answer (444): the promise rejects (socket hang up).
  */
-function request(path: string, host = DOMAIN): Promise<Answer> {
+function request(path: string, host = DOMAIN, headers: Record<string, string> = {}): Promise<Answer> {
   return new Promise((resolve, reject) => {
-    const req = http.request({ host: "127.0.0.1", port: 18080, path, headers: { Host: host } }, (res) => {
+    const req = http.request({ host: "127.0.0.1", port: 18080, path, headers: { ...headers, Host: host } }, (res) => {
       const chunks: Buffer[] = [];
       res.on("data", (c: Buffer) => chunks.push(c));
       res.on("end", () => resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString("utf8"), headers: res.headers }));
@@ -141,6 +155,120 @@ test.describe.serial("smoke", () => {
     await page.goto("/analytics/requests");
     await expect(page.getByRole("table").getByRole("button", { name: "/e2e-path" }).first()).toBeVisible();
     await expect(page.getByRole("link", { name: "Download CSV" })).toHaveAttribute("href", /\/api\/v1\/analytics\/requests\.csv/);
+  });
+
+  test("analytics filter builder", async ({ page }) => {
+    await login(page);
+    // The requests of the previous test, with special traffic shown (setting of the previous test).
+    await page.goto("/analytics/requests?range=1h");
+    await page.getByRole("group", { name: "Active filters" }).getByRole("button", { name: "Filter", exact: true }).click();
+    const value = page.getByRole("textbox", { name: "Path value" });
+    await value.fill("e2e-pa");
+    // Suggestions come from the stored requests of the range.
+    await expect(page.getByRole("list", { name: "Suggestions" }).getByRole("button", { name: /\/e2e-path/ })).toBeVisible({ timeout: 15_000 });
+    await value.fill("/e2e-path");
+    await page.getByRole("button", { name: "Add filter" }).click();
+    await expect(page).toHaveURL(/filter=path%3Ais%3A%2Fe2e-path/);
+    await expect(page.getByRole("table").getByRole("button", { name: "/e2e-path" }).first()).toBeVisible();
+    await expect(page.getByRole("link", { name: "Download CSV" })).toHaveAttribute("href", /filter=path%3Ais%3A%2Fe2e-path/);
+
+    // is not: the same requests are gone
+    await page.goto("/analytics/requests?range=1h&filter=path%3Anot%3A%2Fe2e-path");
+    await expect(page.getByRole("button", { name: "Remove filter Path is not /e2e-path" })).toBeVisible();
+    await expect(page.getByRole("table").getByRole("button", { name: "/e2e-path" })).toHaveCount(0);
+  });
+
+  test("rules, blocked user agents, CrowdSec and System pages", async ({ page }) => {
+    test.setTimeout(60_000);
+    await login(page);
+    const api = page.request;
+    const headers = { "X-NPME-Request": "1" };
+    const nav = page.getByRole("navigation", { name: "Main" });
+
+    await nav.getByRole("link", { name: "Rules", exact: true }).click();
+    await expect(page.getByRole("heading", { level: 1, name: "Rules" })).toBeVisible();
+    for (const title of ["Attack paths", "Host sweep", "Default server", "No user agent", "Blocked user agents", "Honeypot hosts", "Request rate per address", "Ban on flooding"]) {
+      await expect(page.getByRole("heading", { level: 2, name: title, exact: true })).toBeVisible();
+    }
+
+    // An own blocked user agent: nginx closes the connection of requests that send it (also from never-blocked
+    // addresses like the runner's), and serves the rest as before.
+    const ua = { "User-Agent": "Mozilla/5.0 (compatible; E2E-Badbot/1.0)" };
+    const answer = () =>
+      request("/", DOMAIN, ua).then(
+        (r) => r.status,
+        () => "closed",
+      );
+    try {
+      const entry = page.getByRole("textbox", { name: "Add an own entry" });
+      await entry.fill("e2e-badbot");
+      await entry.press("Enter");
+      await expect(page.getByRole("button", { name: "Remove e2e-badbot" })).toBeVisible();
+      await page.getByRole("button", { name: "Save rules" }).click();
+      await expect(page.getByText("Rules saved", { exact: true })).toBeVisible();
+      await expect.poll(answer, { timeout: 15_000, intervals: [500] }).toBe("closed");
+      expect((await request("/", DOMAIN, { "User-Agent": "Mozilla/5.0" })).status).toBe(502);
+      const rules = await (await api.get("/api/v1/scanner/rules")).json();
+      expect(rules.rules.find((r: { id: string }) => r.id === "user_agents")?.enabled).toBe(true);
+    } finally {
+      try {
+        const s = await (await api.get("/api/v1/settings/scanner")).json();
+        const userAgents = s.user_agents ?? {};
+        const custom = (userAgents.custom ?? []).filter((e: { pattern: string }) => e.pattern !== "e2e-badbot");
+        const res = await api.put("/api/v1/settings/scanner", { headers, data: scannerBody(s, { user_agents: { ...userAgents, custom } }) });
+        if (!res.ok()) console.warn(`cleanup PUT /api/v1/settings/scanner: HTTP ${res.status()}`);
+      } catch (e) {
+        console.warn(e);
+      }
+    }
+    await expect.poll(answer, { timeout: 15_000, intervals: [500] }).toBe(502);
+
+    // CrowdSec is off: no nav item, and the page says how to set it up.
+    await expect(nav.getByRole("link", { name: "Rules", exact: true })).toBeVisible();
+    await expect(nav.getByRole("link", { name: "CrowdSec", exact: true })).toHaveCount(0);
+    await page.goto("/crowdsec");
+    await expect(page.getByText("CrowdSec is not set up", { exact: true })).toBeVisible();
+    await page.getByRole("link", { name: "Settings → CrowdSec" }).click();
+    await expect(page).toHaveURL(/\/settings#crowdsec$/);
+
+    // System: the current values of this instance.
+    await nav.getByRole("link", { name: "System", exact: true }).click();
+    await expect(page.getByRole("heading", { level: 1, name: "System" })).toBeVisible();
+    await expect(page.getByText("Disk (data volume)", { exact: true })).toBeVisible();
+  });
+
+  // Runs after the blocked user agent test: its refused requests (blk ua) are the threats shown here.
+  test("threats page and address profile", async ({ page }) => {
+    test.setTimeout(150_000);
+    await login(page);
+    const api = page.request;
+
+    // The refused requests reach the rollups within about a minute.
+    await expect
+      .poll(
+        async () => {
+          const t = await (await api.get("/api/v1/threats?range=24h")).json();
+          return (t.rejections ?? []).find((r: { class: string }) => r.class === "ua")?.total ?? 0;
+        },
+        { timeout: 120_000, intervals: [2_000] },
+      )
+      .toBeGreaterThan(0);
+    const { items } = await (await api.get("/api/v1/threats/addresses?range=24h")).json();
+    const refused = (items ?? []).find((a: { rejected: number }) => a.rejected > 0);
+    expect(refused, JSON.stringify(items)).toBeTruthy();
+
+    const nav = page.getByRole("navigation", { name: "Main" });
+    await nav.getByRole("link", { name: "Threats", exact: true }).click();
+    await expect(page.getByRole("heading", { level: 1, name: "Threats" })).toBeVisible();
+    await expect(page.getByLabel("Totals", { exact: true })).toBeVisible();
+    await expect(page.getByText("Refused requests over time", { exact: true })).toBeVisible();
+    await expect(page.getByText("Block conversion", { exact: true })).toBeVisible();
+    await expect(page.getByRole("link", { name: refused.ip, exact: true }).first()).toBeVisible();
+
+    await page.goto(`/threats/address/${encodeURIComponent(refused.ip)}`);
+    await expect(page.getByRole("heading", { level: 1, name: "Address profile" })).toBeVisible();
+    await expect(page.getByText("Timeline", { exact: true })).toBeVisible();
+    await expect(page.getByText("Rule hits", { exact: true }).first()).toBeVisible();
   });
 
   test("notifications", async ({ page, request: api }) => {
