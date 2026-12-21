@@ -524,7 +524,7 @@ export function CrowdSecPage() {
     );
   }
   if (list && !list.some((s) => s.state !== "off")) {
-    const only = list.length === 1 ? list[0]._instance : null;
+    // Every asked instance has CrowdSec off: a link to Settings → CrowdSec of each of them.
     return (
       <>
         <PageHeader title="CrowdSec" />
@@ -532,16 +532,28 @@ export function CrowdSecPage() {
           icon={<ShieldCheck />}
           title="CrowdSec is not set up"
           description={
-            <>
-              Connect npme to a CrowdSec Local API in{" "}
-              <Link
-                to={listPath(only, "/settings#crowdsec")}
-                className="font-medium text-accent hover:underline"
-              >
-                Settings → CrowdSec
-              </Link>{" "}
-              to see its bans here.
-            </>
+            list.length === 1 ? (
+              <>
+                Connect npme to a CrowdSec Local API in{" "}
+                <Link to={listPath(list[0]._instance, "/settings#crowdsec")} className="font-medium text-accent hover:underline">
+                  Settings → CrowdSec
+                </Link>{" "}
+                to see its bans here.
+              </>
+            ) : (
+              <>
+                Connect the instances to a CrowdSec Local API in their Settings → CrowdSec to see their bans here:{" "}
+                {list.map((s, n) => (
+                  <span key={s._instance ?? "local"}>
+                    {n > 0 && ", "}
+                    <Link to={listPath(s._instance, "/settings#crowdsec")} className="font-medium text-accent hover:underline">
+                      {s._instanceName}
+                    </Link>
+                  </span>
+                ))}
+                .
+              </>
+            )
           }
         />
       </>

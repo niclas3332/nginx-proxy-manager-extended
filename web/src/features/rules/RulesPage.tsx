@@ -587,17 +587,25 @@ function Rules({ all }: { all: boolean }) {
         ) : !rules.data || !settings.data ? (
           <Skeleton className="h-96" />
         ) : (
-          <RulesForm
-            key={inst ?? "local"}
-            saved={settings.data}
-            view={rules.data}
-            counts={counts}
-            limits={limits}
-            honeypots={views}
-            showInstance={all}
-            inFleet={inFleet}
-            canWrite={can("settings:write", "*")}
-          />
+          <>
+            {all && (
+              <p role="note" className="rounded-lg border border-line bg-raised/50 px-3.5 py-2.5 text-[13px]">
+                Under All this form edits the rules of {fleet.localName} (this controller). The instances that take the shared rules use them; to change the own
+                rules of another instance, pick it in the instance selector.
+              </p>
+            )}
+            <RulesForm
+              key={inst ?? "local"}
+              saved={settings.data}
+              view={rules.data}
+              counts={counts}
+              limits={limits}
+              honeypots={views}
+              showInstance={all}
+              inFleet={inFleet}
+              canWrite={can("settings:write", "*")}
+            />
+          </>
         )}
         <AppSecHosts showInstance={all} />
         {all && <InstancesCard views={fleetRules.query.data ?? []} instances={fleetRules.instances} />}
