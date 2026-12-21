@@ -366,3 +366,34 @@ func errText(err error) string {
 	}
 	return strings.TrimSpace(fmt.Sprint(s))
 }
+
+// NormalizeName returns the canonical form of a watched host name (scanner hostname allow entries, the analytics own
+// list): lowercase, a trailing dot dropped, at most 253 characters, labels of a-z, 0-9 and - (1..63 characters, not
+// starting or ending with -), at least one dot, not an IP address, no wildcard.
+func NormalizeName(v string) (string, error) {
+	n := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(v)), ".")
+	switch {
+	case n == "":
+		return "", fmt.Errorf("must be a host name")
+	case len(n) > 253:
+		return "", fmt.Errorf("at most 253 characters")
+	case strings.Contains(n, "*"):
+		return "", fmt.Errorf("must not contain a wildcard")
+	case !strings.Contains(n, "."):
+		return "", fmt.Errorf("must hold at least one dot (a full domain name)")
+	}
+	if _, err := netip.ParseAddr(n); err == nil {
+		return "", fmt.Errorf("must be a host name, not an IP address (add addresses as cidr)")
+	}
+	for _, l := range strings.Split(n, ".") {
+		if len(l) < 1 || len(l) > 63 || l[0] == '-' || l[len(l)-1] == '-' {
+			return "", fmt.Errorf("every label must have 1..63 characters and must not start or end with -")
+		}
+		for _, c := range l {
+			if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-') {
+				return "", fmt.Errorf("may only contain a-z, 0-9, - and dots")
+			}
+		}
+	}
+	return n, nil
+}

@@ -40,7 +40,7 @@ type fleetEntryBody struct {
 	Name      string     `json:"name"`
 	State     string     `json:"state" enum:"online,offline,stale,version_mismatch" doc:"stale: connected, but the cached list is older than 150 s or its last fetch failed"`
 	FetchedAt *time.Time `json:"fetched_at,omitempty" doc:"When the answer was fetched (lists only)"`
-	Error     string     `json:"error,omitempty" doc:"Why the body is missing or old: missing_scope (the caller lacks the read scope on all resources), not_fetched, instance_missing_scope (the instance does not give this controller the right), list_too_large, instance_unreachable, instance_offline, instance_timeout, response_too_large, invalid_answer, instance_outdated (another npme version and the query has filter conditions) or the instance's problem code"`
+	Error     string     `json:"error,omitempty" doc:"Why the body is missing or old: missing_scope (the caller lacks the read scope on all resources), not_fetched, instance_missing_scope (the instance does not give this controller the right), list_too_large, instance_unreachable, instance_offline, instance_timeout, response_too_large, invalid_answer, instance_outdated (another npme version and the query has filter conditions or a traffic class) or the instance's problem code"`
 	Body      fleetJSON  `json:"body,omitempty" doc:"The operation's answer on this instance"`
 }
 
@@ -280,7 +280,7 @@ func registerFleetLists(h huma.API, d Deps, root *rootHandler) {
 			"get-uptime-settings, list-backups, list-proxy-profile-suggestions, get-system-status, get-system-history) on this instance and, on a controller, on every selected online instance in parallel " +
 			"(5 s per instance, analytics 15 s; errors instance_offline, instance_timeout, response_too_large). Every query parameter " +
 			"except instance, cursors and dimension is passed to the operation. Remote instances run it with the caller's scopes on all resources. " +
-			"An instance of another npme version is not asked when the query has filter conditions (filter): its entry has error instance_outdated.",
+			"An instance of another npme version is not asked when the query has filter conditions (filter) or a traffic class (traffic): its entry has error instance_outdated.",
 	}, OpMeta{}, func(ctx context.Context, in *fleetLiveInput) (*fleetEntriesOutput, error) {
 		p, err := fleetCaller(ctx)
 		if err != nil {

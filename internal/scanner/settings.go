@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hostwatch"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
 )
 
@@ -137,36 +138,10 @@ func (s *Settings) Normalize() error {
 	return nil
 }
 
-// NormalizeHostname returns the canonical form of a hostname allow entry: lowercase, a trailing dot dropped, at most
-// 253 characters, labels of a-z, 0-9 and - (1..63 characters, not starting or ending with -), at least one dot, not an
-// IP address, no wildcard.
-func NormalizeHostname(v string) (string, error) {
-	n := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(v)), ".")
-	switch {
-	case n == "":
-		return "", fmt.Errorf("must be a host name")
-	case len(n) > 253:
-		return "", fmt.Errorf("at most 253 characters")
-	case strings.Contains(n, "*"):
-		return "", fmt.Errorf("must not contain a wildcard")
-	case !strings.Contains(n, "."):
-		return "", fmt.Errorf("must hold at least one dot (a full domain name)")
-	}
-	if _, err := netip.ParseAddr(n); err == nil {
-		return "", fmt.Errorf("must be a host name, not an IP address (add addresses as cidr)")
-	}
-	for _, l := range strings.Split(n, ".") {
-		if len(l) < 1 || len(l) > 63 || l[0] == '-' || l[len(l)-1] == '-' {
-			return "", fmt.Errorf("every label must have 1..63 characters and must not start or end with -")
-		}
-		for _, c := range l {
-			if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-') {
-				return "", fmt.Errorf("may only contain a-z, 0-9, - and dots")
-			}
-		}
-	}
-	return n, nil
-}
+// NormalizeHostname returns the canonical form of a hostname allow entry (hostwatch.NormalizeName): lowercase, a
+// trailing dot dropped, at most 253 characters, labels of a-z, 0-9 and - (1..63 characters, not starting or ending
+// with -), at least one dot, not an IP address, no wildcard.
+func NormalizeHostname(v string) (string, error) { return hostwatch.NormalizeName(v) }
 
 // NormalizeAllowList canonicalizes an allow list like allow_cidrs (an address becomes /32 or /128, no host bits,
 // IPv4-mapped forms unmapped) and drops duplicates, keeping the first order. More than 100 distinct entries is an error.

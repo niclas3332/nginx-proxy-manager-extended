@@ -402,7 +402,8 @@ func (s *Service) signalRecheck() {
 // with ban queues the block at once); other 444s are only counted. Otherwise a path pattern of a 401/403/404
 // (attack_paths), a request to the default server except 421 and ACME challenges (rule:default_server), a request
 // without User-Agent (rule:no_user_agent) are one hit each, and a 404 counts for many_404s. Every other request of a
-// host counts for host_sweep (sweepName).
+// host counts for host_sweep (sweepName). A request with a hit from an address outside the never-block set gets the
+// rule of its hits in r.Rule (rowRule), which the analytics row stores.
 func (s *Service) Observe(r *analytics.Request) {
 	c := s.cfg.Load()
 	eff := &c.eff
@@ -450,6 +451,7 @@ func (s *Service) Observe(r *analytics.Request) {
 	}
 	if len(hits) > 0 {
 		s.m.ScannerHit()
+		r.Rule = rowRule(hits) // stored with the row: observers run before the analytics writer
 	}
 	at := s.now()
 	if r.TS > 0 {
@@ -508,6 +510,23 @@ func (s *Service) Observe(r *analytics.Request) {
 	if full && s.once(&s.lastQueueWarn, time.Minute) {
 		s.log.Warn("scanner: the block queue is full; blocks are delayed")
 	}
+}
+
+// rowOrder is the order in which a rule marks a request row when it hit several (analytics rule codes).
+var rowOrder = []int{analytics.RuleHoneypot, analytics.RuleUserAgents, analytics.RuleAttackPaths, analytics.RuleDefaultServer,
+	analytics.RuleNoUserAgent}
+
+// rowRule returns the analytics rule code of the hits of one request: the first rule of rowOrder that one hit belongs
+// to. many_404s, host_sweep and rate_limit are rules of an address, never of a request (Ruling R35).
+func rowRule(hits []string) int {
+	for _, code := range rowOrder {
+		for _, h := range hits {
+			if hitRule(h) == analytics.RuleName(code) {
+				return code
+			}
+		}
+	}
+	return analytics.RuleNone
 }
 
 // once reports whether at least every has passed since the last true answer for last.

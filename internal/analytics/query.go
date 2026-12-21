@@ -51,7 +51,13 @@ type Filter struct {
 	// Conds are ANDed with each other and with the filters above. domain conditions and country, status_class
 	// and bot conditions apply to daily data too; every other condition needs raw rows.
 	Conds []Cond
+	// Traffic are the traffic classes (TrafficRemote … TrafficHoneypot) to count; nil = every class. Every table
+	// holds the class (raw rows, rollups, daily visitors and top lists), so it never forces raw rows.
+	Traffic []int
 }
+
+// Hidden reports whether f leaves out some traffic class (the answers' hidden flag).
+func (f Filter) Hidden() bool { return f.Traffic != nil }
 
 // RawFilter holds the filters only raw rows can apply ("" and 0 = any). A
 // query with one of them reads raw rows for the whole range.
@@ -89,6 +95,11 @@ func (f Filter) validate() error {
 	if f.Raw.Status != 0 && (f.Raw.Status < 100 || f.Raw.Status > 599) {
 		return &hosts.ValidationError{Field: "status", Reason: "must be between 100 and 599"}
 	}
+	for _, c := range f.Traffic {
+		if c < TrafficRemote || c > TrafficHoneypot {
+			return &hosts.ValidationError{Field: "traffic", Reason: "unknown traffic class"}
+		}
+	}
 	if len(f.Conds) > MaxConds {
 		return &hosts.ValidationError{Field: "filter", Reason: fmt.Sprintf("at most %d conditions", MaxConds)}
 	}
@@ -113,6 +124,7 @@ func (f Filter) Match(r RequestRow) bool {
 		f.StatusClass != 0 && f.StatusClass != StatusClass(r.Status),
 		f.Bots == "exclude" && r.Bot,
 		f.Bots == "only" && !r.Bot,
+		f.Traffic != nil && !slices.Contains(f.Traffic, trafficClass(r.Traffic)),
 		rf.Path != "" && rf.Path != r.Path,
 		rf.ReferrerDomain != "" && rf.ReferrerDomain != r.ReferrerDomain,
 		rf.Browser != "" && rf.Browser != r.Browser,
@@ -232,6 +244,9 @@ type RequestRow struct {
 	Referrer, ReferrerDomain                 string
 	TLS, Cache, RequestID, CFRay             string
 	LongLived                                bool // WebSocket or server-sent events: RequestMS is how long it stayed open
+	// Traffic is the traffic class name (remote, special, own, check, honeypot); Blocked the block class name and
+	// Rule the scanner rule ID ("" for none).
+	Traffic, Blocked, Rule string
 }
 
 type Page struct {
@@ -377,7 +392,7 @@ func (w *where) add(cond string, args ...any) {
 
 func (w *where) String() string { return strings.Join(w.parts, " AND ") }
 
-// scope adds the range [from, to) on timeCol and the host and domain
+// scope adds the range [from, to) on timeCol and the host, domain and traffic
 // filters. p is the table alias with its dot, or "".
 func scope(w *where, f Filter, p, timeCol string, from, to int64) {
 	w.add(p+timeCol+" >= ? AND "+p+timeCol+" < ?", from, to)
@@ -397,6 +412,17 @@ func scope(w *where, f Filter, p, timeCol string, from, to int64) {
 	}
 	if f.Domain != "" {
 		w.add(p+"domain_id IN (SELECT id FROM an_domains WHERE name = ?)", f.Domain)
+	}
+	if f.Traffic != nil {
+		if len(f.Traffic) == 0 {
+			w.add("1 = 0")
+		} else {
+			args := make([]any, len(f.Traffic))
+			for i, c := range f.Traffic {
+				args[i] = c
+			}
+			w.add(p+"traffic IN ("+placeholders(len(args))+")", args...)
+		}
 	}
 	for _, c := range f.Conds {
 		if c.Field == "domain" {
@@ -1179,7 +1205,7 @@ func (q *Query) Requests(ctx context.Context, f Filter, cursor string, limit int
 	r.status, r.proto, r.bytes_out, r.bytes_in, r.request_ms, r.upstream_ms, r.upstream_addr, r.upstream_status, r.upstream_error,
 	CASE WHEN r.ip_state < 2 THEN r.ip ELSE '' END, r.ip_state, r.ip_anon_at, r.country, r.region, r.city, r.asn, COALESCE(s.org, ''),
 	COALESCE(a.ua, ''), COALESCE(a.browser, ''), COALESCE(a.os, ''), COALESCE(a.device, ''), r.bot,
-	COALESCE(x.url, ''), COALESCE(x.domain, ''), r.tls, r.cache, r.request_id, r.cf_ray, r.long_lived
+	COALESCE(x.url, ''), COALESCE(x.domain, ''), r.tls, r.cache, r.request_id, r.cf_ray, r.long_lived, r.traffic, r.blocked, r.rule
 FROM an_requests r
 LEFT JOIN an_domains d ON d.id = r.domain_id
 LEFT JOIN an_paths p ON p.id = r.path_id
@@ -1188,14 +1214,15 @@ LEFT JOIN an_referrers x ON x.id = r.referrer_id
 LEFT JOIN an_asns s ON s.asn = r.asn
 WHERE `+w.String()+` ORDER BY r.ts DESC, r.id DESC LIMIT `+strconv.Itoa(limit+1), w.args, func(rs *sql.Rows) error {
 			var r RequestRow
-			var upErr, ipState, bot, longLived int
+			var upErr, ipState, bot, longLived, traffic, blocked, rule int
 			if err := rs.Scan(&r.ID, &r.TS, &r.HostID, &r.Domain, &r.Method, &r.Path, &r.Query,
 				&r.Status, &r.Proto, &r.BytesOut, &r.BytesIn, &r.RequestMS, &r.UpstreamMS, &r.UpstreamAddr, &r.UpstreamStatus, &upErr,
 				&r.IP, &ipState, &r.IPAnonAt, &r.Country, &r.Region, &r.City, &r.ASN, &r.ASNOrg,
 				&r.UserAgent, &r.Browser, &r.OS, &r.Device, &bot,
-				&r.Referrer, &r.ReferrerDomain, &r.TLS, &r.Cache, &r.RequestID, &r.CFRay, &longLived); err != nil {
+				&r.Referrer, &r.ReferrerDomain, &r.TLS, &r.Cache, &r.RequestID, &r.CFRay, &longLived, &traffic, &blocked, &rule); err != nil {
 				return err
 			}
+			r.Traffic, r.Blocked, r.Rule = TrafficName(traffic), BlockName(blocked), RuleName(rule)
 			r.HostID = apiHostID(r.HostID)
 			r.UpstreamError, r.Bot, r.LongLived = upErr != 0, bot != 0, longLived != 0
 			if ipState >= 0 && ipState < len(ipStates) {

@@ -491,3 +491,90 @@ func TestConditionFilters(t *testing.T) {
 		}
 	})
 }
+
+// Hiding own traffic works on raw rows and on daily data: the default classes leave class 2 out of the last hour and
+// of a 30-day range read from the day rollups and daily top lists; rows of class 0 (also rows from before migration
+// 6) stay visible.
+func TestTrafficClassQueries(t *testing.T) {
+	storetest.ForEachDSN(t, func(t *testing.T, driver config.DBDriver, dsn string) {
+		d := openTestDB(t, driver, dsn)
+		ctx := context.Background()
+		w := NewWriter(d, metrics.New(), nil)
+		startWriter(t, w)
+		now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+		clock := func() time.Time { return now }
+		row := func(at time.Time, path string, traffic int, visitor int64) Row {
+			return Row{Request: Request{TS: at.UnixMilli(), HostID: "h1", Domain: "example.com", Method: "GET", Path: path, Status: 200,
+				Traffic: traffic}, IPState: 2, Visitor: visitor}
+		}
+		for _, at := range []time.Time{now.Add(-30 * time.Minute), now.Add(-20 * 24 * time.Hour)} {
+			w.Enqueue(row(at, "/public", TrafficRemote, 1))
+			w.Enqueue(row(at, "/mine", TrafficOwn, 2))
+			w.Enqueue(row(at, "/mine", TrafficOwn, 2))
+		}
+		syncWriter(t, w)
+		j := NewJobs(d, w, clock, nil, nil)
+		if err := j.Rollup(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if err := j.CloseDays(ctx); err != nil {
+			t.Fatal(err)
+		}
+		q := NewQuery(d, clock, nil)
+		def, hidden, err := TrafficFilter("", DefaultSettings())
+		if err != nil || !hidden {
+			t.Fatal(err)
+		}
+
+		hour := Filter{From: now.Add(-time.Hour), To: now}
+		hour.Traffic = def
+		if s, err := q.Summary(ctx, hour, false); err != nil || s.Requests != 1 || *s.Visitors != 1 {
+			t.Fatalf("default last hour %+v %v", s.Totals, err)
+		}
+		hour.Traffic = nil // traffic=all
+		if s, err := q.Summary(ctx, hour, false); err != nil || s.Requests != 3 || *s.Visitors != 2 {
+			t.Fatalf("all last hour %+v %v", s.Totals, err)
+		}
+
+		month := Filter{From: now.Add(-30 * 24 * time.Hour), To: now, Traffic: def}
+		if s, err := q.Summary(ctx, month, false); err != nil || s.Requests != 2 || *s.Visitors != 2 {
+			t.Fatalf("default 30 days %+v %v", s.Totals, err)
+		}
+		top, err := q.Top(ctx, month, "paths", 10)
+		if err != nil || top.Source != "mixed" || len(top.Items) != 1 || top.Items[0].Key != "/public" || top.Items[0].Requests != 2 {
+			t.Fatalf("default 30-day paths %+v %v", top, err)
+		}
+		if top, err := q.Top(ctx, month, "domains", 10); err != nil || top.Source != "mixed" || len(top.Items) != 1 || top.Items[0].Requests != 2 {
+			t.Fatalf("default 30-day domains (day rollups) %+v %v", top, err)
+		}
+		month.Traffic = nil
+		if top, err := q.Top(ctx, month, "paths", 10); err != nil || top.Source != "mixed" || len(top.Items) != 2 || top.Items[0].Key != "/mine" ||
+			top.Items[0].Requests != 4 {
+			t.Fatalf("all 30-day paths %+v %v", top, err)
+		}
+		ts, err := q.Timeseries(ctx, Filter{From: now.Add(-30 * 24 * time.Hour), To: now, Traffic: def}, "none")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var n int64
+		for _, p := range ts.Series[0].Points {
+			n += p.Requests
+		}
+		if n != 2 {
+			t.Fatalf("default 30-day timeseries: %d requests (step %s)", n, ts.Step)
+		}
+
+		page, err := q.Requests(ctx, Filter{From: now.Add(-time.Hour), To: now, Traffic: []int{TrafficOwn}}, "", 10)
+		if err != nil || len(page.Items) != 2 || page.Items[0].Traffic != "own" || page.Items[0].Blocked != "" || page.Items[0].Rule != "" {
+			t.Fatalf("own rows %+v %v", page.Items, err)
+		}
+
+		// the live stream applies traffic=local
+		local, _, _ := TrafficFilter("local", DefaultSettings())
+		lf := Filter{Traffic: local}
+		if !lf.Match(RequestRow{Traffic: "own"}) || !lf.Match(RequestRow{Traffic: "check"}) || lf.Match(RequestRow{Traffic: "remote"}) ||
+			lf.Match(RequestRow{}) {
+			t.Fatal("live match with traffic=local")
+		}
+	})
+}

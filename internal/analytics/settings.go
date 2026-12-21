@@ -20,11 +20,32 @@ type Settings struct {
 	AnonymizeDays    int    `json:"anonymize_days"`
 	RawRetentionDays int    `json:"raw_retention_days"`
 	Bots             string `json:"bots"` // store | drop
+	// Hide are the traffic classes the default analytics answers leave out (stored settings without hide get the
+	// defaults: all true).
+	Hide HideSettings `json:"hide"`
+	// OwnExtra are further own addresses (CIDRs, canonical) and host names (resolved through the host watcher, owner
+	// analytics.own) besides the scanner's never-block set: at most 100 entries, at most 20 host names.
+	OwnExtra []string `json:"own_extra"`
 }
+
+// HideSettings are the traffic classes hidden by default: own (TrafficOwn), special (TrafficSpecial: loopback and
+// private ranges) and checks (TrafficCheck: npme's uptime and app health checks).
+type HideSettings struct {
+	Own     bool `json:"own"`
+	Special bool `json:"special"`
+	Checks  bool `json:"checks"`
+}
+
+// Limits of Settings.OwnExtra.
+const (
+	MaxOwnExtra      = 100
+	MaxOwnExtraHosts = 20
+)
 
 // DefaultSettings returns the settings used until an admin saves others.
 func DefaultSettings() Settings {
-	return Settings{Privacy: "anonymize_after", AnonymizeDays: 7, RawRetentionDays: 30, Bots: "store"}
+	return Settings{Privacy: "anonymize_after", AnonymizeDays: 7, RawRetentionDays: 30, Bots: "store",
+		Hide: HideSettings{Own: true, Special: true, Checks: true}, OwnExtra: []string{}}
 }
 
 // Validate checks all fields. Errors are *hosts.ValidationError with the JSON key as field name.
@@ -40,6 +61,9 @@ func (s Settings) Validate() error {
 	}
 	if s.Bots != "store" && s.Bots != "drop" {
 		return &hosts.ValidationError{Field: "bots", Reason: "must be store or drop"}
+	}
+	if _, err := NormalizeOwnExtra(s.OwnExtra); err != nil {
+		return err
 	}
 	return nil
 }
@@ -65,6 +89,7 @@ func LoadSettings(ctx context.Context, st *store.Store) (Settings, error) {
 	if err := s.Validate(); err != nil {
 		return Settings{}, fmt.Errorf("%w: %w", ErrInvalidSettings, err)
 	}
+	s.OwnExtra, _ = NormalizeOwnExtra(s.OwnExtra) // valid: the error was checked by Validate
 	return s, nil
 }
 

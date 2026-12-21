@@ -42,11 +42,16 @@ type Request struct {
 	// ForwardedIP is the client address that proxy named in that header (invalid when it is not an IP address). It is
 	// stored with the row, so a proxy profile created later can correct the row (Jobs.FixForwarded).
 	ForwardedIP netip.Addr
-	// Blocked is the nginx block check that refused the request with 444: BlockedScanner, BlockedCrowdSec or BlockedUA;
-	// empty otherwise (also for an unknown value).
+	// Blocked is the nginx check that refused the request (log field blk): BlockedScanner, BlockedCrowdSec, BlockedUA
+	// (444), BlockedRate, BlockedConn, BlockedAppSec or BlockedCaptcha; empty otherwise (also for an unknown value).
 	Blocked string
 	// UAHit is the blocked user-agent pattern that matched (lowercase, at most 64 bytes) when Blocked is BlockedUA.
 	UAHit string
+	// Traffic is the traffic class (TrafficRemote … TrafficHoneypot) and BlockClass the class of the check that refused
+	// the request (BlockNone … BlockHoneypot), both set by Classify from the full client address before privacy.
+	Traffic, BlockClass int
+	// Rule is the scanner rule the request hit (RuleNone … RuleHoneypot), set by the scanner's request observer.
+	Rule int
 }
 
 // Values of Request.Blocked (log field blk).
@@ -54,6 +59,10 @@ const (
 	BlockedScanner  = "scanner"
 	BlockedCrowdSec = "crowdsec"
 	BlockedUA       = "ua"
+	BlockedRate     = "rate"
+	BlockedConn     = "conn"
+	BlockedAppSec   = "appsec"
+	BlockedCaptcha  = "captcha"
 )
 
 // maxUAHit is the longest user-agent pattern (scanner.ValidateUAPattern).
@@ -142,7 +151,7 @@ func Normalize(l Line, s *Snapshot) (Request, error) {
 		r.ForwardedIP = parseForwardedIP(l.FwdIP)
 	}
 	switch l.Blk {
-	case BlockedScanner, BlockedCrowdSec:
+	case BlockedScanner, BlockedCrowdSec, BlockedRate, BlockedConn, BlockedAppSec, BlockedCaptcha:
 		r.Blocked = l.Blk
 	case BlockedUA:
 		r.Blocked = l.Blk

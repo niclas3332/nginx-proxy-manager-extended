@@ -508,6 +508,9 @@ func (s *Service) importDay(ctx context.Context, r jobReq, dd time.Time) (int64,
 		return 0, err
 	}
 	in := analytics.HistoryInput{Snap: d.Snapshot(), Settings: d.Settings(), Salt: salt, Geo: d.Geo}
+	if d.Own != nil {
+		in.Own = d.Own() // the same traffic classes as live rows (analytics.Classify)
+	}
 	date := dd.Format(time.DateOnly)
 	end := dd.Add(day)
 	seen := map[string]struct{}{}

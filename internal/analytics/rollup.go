@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/netip"
 	"strconv"
 	"strings"
 	"sync"
@@ -19,7 +20,7 @@ const (
 	closeDayDelay    = 10 * time.Minute // a day is closed at D + 24h + 10 min
 	topLimit         = 100
 	topKeyMax        = 512 // characters; an_top_day.key is in the primary key (Postgres btree rows ~2.7 KB)
-	dayRowsPerInsert = 500 // 7 columns: 3500 parameters per statement
+	dayRowsPerInsert = 500 // 8 columns: 4000 parameters per statement
 )
 
 // Jobs are the periodic analytics jobs. Every write goes through the Writer.
@@ -31,6 +32,9 @@ type Jobs struct {
 	log      *slog.Logger
 
 	sem chan struct{} // Lock (capacity 1): Retention, Prune, CloseDays and the day close and wipe of a history import
+
+	// own returns the own prefixes of the pipeline (FixForwarded classifies a corrected address with them); nil = none.
+	own func() []netip.Prefix
 
 	holdMu   sync.Mutex
 	holds    map[int]holdRange // retention holds (memory only, gone at restart)
@@ -153,7 +157,8 @@ func (j *Jobs) Rollup(ctx context.Context) error {
 
 // rollupSQL aggregates the raw rows with id in (?, ?] into table and adds them
 // to existing buckets. Long-lived rows (WebSocket, server-sent events) count in
-// requests and long_lived, never in time_sum_ms.
+// requests and long_lived, never in time_sum_ms. The traffic class, the block
+// class and the rule are part of the bucket key.
 func rollupSQL(table string, size int64) string {
 	return rollupWhereSQL(table, size, "id > ? AND id <= ?", false)
 }
@@ -166,13 +171,14 @@ func rollupWhereSQL(table string, size int64, where string, subtract bool) strin
 	if subtract {
 		neg = "-"
 	}
-	return "INSERT INTO " + table + ` (bucket, host_id, domain_id, country, status_class, bot, requests, bytes_out, bytes_in, time_sum_ms, upstream_errors, long_lived)
-SELECT ` + b + `, host_id, domain_id, country, CASE WHEN status BETWEEN 100 AND 599 THEN status / 100 ELSE 0 END, bot,
+	return "INSERT INTO " + table + ` (bucket, host_id, domain_id, country, status_class, bot, traffic, blocked, rule,
+	requests, bytes_out, bytes_in, time_sum_ms, upstream_errors, long_lived)
+SELECT ` + b + `, host_id, domain_id, country, CASE WHEN status BETWEEN 100 AND 599 THEN status / 100 ELSE 0 END, bot, traffic, blocked, rule,
 	` + neg + `COUNT(*), ` + neg + `SUM(bytes_out), ` + neg + `SUM(bytes_in), ` + neg + `SUM(CASE WHEN long_lived = 0 THEN request_ms ELSE 0 END), ` +
 		neg + `SUM(upstream_error), ` + neg + `SUM(long_lived)
 FROM an_requests WHERE ` + where + `
-GROUP BY 1, 2, 3, 4, 5, 6
-ON CONFLICT (bucket, host_id, domain_id, country, status_class, bot) DO UPDATE SET
+GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, 9
+ON CONFLICT (bucket, host_id, domain_id, country, status_class, bot, traffic, blocked, rule) DO UPDATE SET
 	requests = ` + table + `.requests + excluded.requests,
 	bytes_out = ` + table + `.bytes_out + excluded.bytes_out,
 	bytes_in = ` + table + `.bytes_in + excluded.bytes_in,
@@ -195,12 +201,14 @@ var topKinds = []struct{ kind, join, key string }{
 type visitorsRow struct {
 	hostID   string
 	domainID int64
+	traffic  int
 	visitors int64
 }
 
 type topRow struct {
 	hostID             string
 	domainID           int64
+	traffic            int
 	kind, key          string
 	requests, visitors int64
 }
@@ -298,7 +306,8 @@ func (j *Jobs) WipeDay(ctx context.Context, day time.Time) error {
 	return nil
 }
 
-// closeDay replaces the visitors and top lists of day. The periodic close
+// closeDay replaces the visitors and top lists of day, one row set per traffic class (top lists: the 100 largest
+// keys per host, domain and traffic class). The periodic close
 // never revises a closed day: rows that arrive after the close are in the
 // rollups but not in the visitors and top lists of their day (only a history
 // import closes an old day again, through CloseDay). Visitors count only rows
@@ -311,14 +320,14 @@ func (j *Jobs) closeDay(ctx context.Context, day time.Time, forwardOnly bool) er
 	to := from + dayMS
 
 	var visitors []visitorsRow
-	rs, err := j.db.R.QueryContext(ctx, j.db.Rebind(`SELECT host_id, domain_id, COUNT(DISTINCT visitor)
-FROM an_requests WHERE ts >= ? AND ts < ? AND bot = 0 GROUP BY host_id, domain_id`), from, to)
+	rs, err := j.db.R.QueryContext(ctx, j.db.Rebind(`SELECT host_id, domain_id, traffic, COUNT(DISTINCT visitor)
+FROM an_requests WHERE ts >= ? AND ts < ? AND bot = 0 GROUP BY host_id, domain_id, traffic`), from, to)
 	if err != nil {
 		return fmt.Errorf("visitors: %w", err)
 	}
 	for rs.Next() {
 		var v visitorsRow
-		if err := rs.Scan(&v.hostID, &v.domainID, &v.visitors); err != nil {
+		if err := rs.Scan(&v.hostID, &v.domainID, &v.traffic, &v.visitors); err != nil {
 			_ = rs.Close()
 			return err
 		}
@@ -331,13 +340,13 @@ FROM an_requests WHERE ts >= ? AND ts < ? AND bot = 0 GROUP BY host_id, domain_i
 	var tops []topRow
 	for _, k := range topKinds {
 		key := "SUBSTR(" + k.key + ", 1, " + strconv.Itoa(topKeyMax) + ")"
-		q := `SELECT host_id, domain_id, k, n, v FROM (
-	SELECT r.host_id, r.domain_id, ` + key + ` AS k, COUNT(*) AS n,
+		q := `SELECT host_id, domain_id, traffic, k, n, v FROM (
+	SELECT r.host_id, r.domain_id, r.traffic, ` + key + ` AS k, COUNT(*) AS n,
 		COUNT(DISTINCT CASE WHEN r.bot = 0 THEN r.visitor END) AS v,
-		ROW_NUMBER() OVER (PARTITION BY r.host_id, r.domain_id ORDER BY COUNT(*) DESC, ` + key + `) AS rn
+		ROW_NUMBER() OVER (PARTITION BY r.host_id, r.domain_id, r.traffic ORDER BY COUNT(*) DESC, ` + key + `) AS rn
 	FROM an_requests r ` + k.join + `
 	WHERE r.ts >= ? AND r.ts < ? AND ` + key + ` <> ''
-	GROUP BY r.host_id, r.domain_id, ` + key + `
+	GROUP BY r.host_id, r.domain_id, r.traffic, ` + key + `
 ) t WHERE rn <= ` + strconv.Itoa(topLimit)
 		rs, err := j.db.R.QueryContext(ctx, j.db.Rebind(q), from, to)
 		if err != nil {
@@ -345,7 +354,7 @@ FROM an_requests WHERE ts >= ? AND ts < ? AND bot = 0 GROUP BY host_id, domain_i
 		}
 		for rs.Next() {
 			t := topRow{kind: k.kind}
-			if err := rs.Scan(&t.hostID, &t.domainID, &t.key, &t.requests, &t.visitors); err != nil {
+			if err := rs.Scan(&t.hostID, &t.domainID, &t.traffic, &t.key, &t.requests, &t.visitors); err != nil {
 				_ = rs.Close()
 				return err
 			}
@@ -363,22 +372,22 @@ FROM an_requests WHERE ts >= ? AND ts < ? AND bot = 0 GROUP BY host_id, domain_i
 			}
 		}
 		for chunk := range chunks(visitors, dayRowsPerInsert) {
-			args := make([]any, 0, 4*len(chunk))
+			args := make([]any, 0, 5*len(chunk))
 			for _, v := range chunk {
-				args = append(args, from, v.hostID, v.domainID, v.visitors)
+				args = append(args, from, v.hostID, v.domainID, v.traffic, v.visitors)
 			}
 			if _, err := tx.ExecContext(ctx, j.db.Rebind(insertValues(
-				"INSERT INTO an_visitors_day (day, host_id, domain_id, visitors) VALUES ", 4, len(chunk))), args...); err != nil {
+				"INSERT INTO an_visitors_day (day, host_id, domain_id, traffic, visitors) VALUES ", 5, len(chunk))), args...); err != nil {
 				return fmt.Errorf("insert visitors: %w", err)
 			}
 		}
 		for chunk := range chunks(tops, dayRowsPerInsert) {
-			args := make([]any, 0, 7*len(chunk))
+			args := make([]any, 0, 8*len(chunk))
 			for _, t := range chunk {
-				args = append(args, from, t.hostID, t.domainID, t.kind, t.key, t.requests, t.visitors)
+				args = append(args, from, t.hostID, t.domainID, t.traffic, t.kind, t.key, t.requests, t.visitors)
 			}
 			if _, err := tx.ExecContext(ctx, j.db.Rebind(insertValues(
-				"INSERT INTO an_top_day (day, host_id, domain_id, kind, key, requests, visitors) VALUES ", 7, len(chunk))), args...); err != nil {
+				"INSERT INTO an_top_day (day, host_id, domain_id, traffic, kind, key, requests, visitors) VALUES ", 8, len(chunk))), args...); err != nil {
 				return fmt.Errorf("insert top: %w", err)
 			}
 		}

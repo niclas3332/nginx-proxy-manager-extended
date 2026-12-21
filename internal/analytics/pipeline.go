@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/netip"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -229,7 +230,7 @@ type UpstreamObserver interface {
 }
 
 // RequestObserver gets every parsed request before privacy and storage are applied. Observe runs on the
-// pipeline worker: it must not block and must not keep r.
+// pipeline worker: it must not block and must not keep r. It may set r.Rule (the scanner), which is stored.
 type RequestObserver interface{ Observe(r *Request) }
 
 // Pipeline turns access log datagrams into metrics and stored rows.
@@ -246,7 +247,8 @@ type Pipeline struct {
 	live      atomic.Pointer[Live]
 	upstream  atomic.Pointer[UpstreamObserver]
 	observers atomic.Pointer[[]RequestObserver]
-	lastLog   atomic.Int64 // unix ms of the last logged error
+	own       atomic.Pointer[[]netip.Prefix] // own prefixes (SetOwn): TrafficOwn
+	lastLog   atomic.Int64                   // unix ms of the last logged error
 }
 
 // NewPipeline creates a pipeline. w nil means analytics storage is off: only metrics are counted.
@@ -311,6 +313,7 @@ func (p *Pipeline) Handle(b []byte) {
 		p.m.IngestDropped("parse")
 		return
 	}
+	Classify(&r, hosts, p.Own())
 	label := r.HostID
 	if label == "" {
 		label = metrics.DefaultHost

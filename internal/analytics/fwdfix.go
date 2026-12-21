@@ -138,9 +138,10 @@ type FixResult struct {
 // FixForwarded corrects the stored requests that came through a proxy no proxy profile trusted at the time and that
 // rules trust now: ip becomes the client address the proxy named (fwd_ip, which got the same privacy treatment as
 // ip), country, region, city and ASN come from lookup (the live GeoIP lookup; nil = none), the visitor hash is
-// computed again while that UTC day's salt exists (else it stays), and fwd_ip is cleared, so a second run changes
-// nothing. Only rows of whole UTC days within raw_retention_days are corrected. Rows already rolled up move from
-// their old country to the new one in the minute, hour and day rollups (minute and hour buckets that retention keeps);
+// computed again while that UTC day's salt exists (else it stays), an address traffic class (remote, special, own) is
+// made again from the client's address, and fwd_ip is cleared, so a second run changes nothing. Only rows of whole
+// UTC days within raw_retention_days are corrected. Rows already rolled up move from their old country and traffic
+// class to the new ones in the minute, hour and day rollups (minute and hour buckets that retention keeps);
 // closed days are closed again afterwards (visitors and top lists). Every write runs through the writer in chunks of
 // 1000 rows. It holds Lock, so retention, the day close and a history import's day close wait for it.
 func (j *Jobs) FixForwarded(ctx context.Context, rules TrustRules, lookup func(netip.Addr) Geo) (FixResult, error) {
@@ -181,6 +182,9 @@ func (j *Jobs) FixForwarded(ctx context.Context, rules TrustRules, lookup func(n
 	}
 
 	f := &fixer{j: j, now: now, lookup: lookup, salts: map[int64][]byte{}, days: map[int64]bool{}}
+	if j.own != nil {
+		f.own = j.own()
+	}
 	for _, c := range combos {
 		for {
 			n, err := f.chunk(ctx, c.host, c.ip, c.kind, from)
@@ -231,11 +235,13 @@ type fixer struct {
 	salts   map[int64][]byte // UTC day start → salt; nil = deleted
 	days    map[int64]bool   // UTC day starts of corrected rows
 	pending []int64          // day starts of the chunk in progress, added to days after its commit
+	own     []netip.Prefix   // own prefixes (traffic class of a corrected address)
 }
 
 type fixRow struct {
 	id, ts, asn, visitor           int64
 	state                          int
+	traffic, newTraffic            int // the stored traffic class and the class of the corrected address
 	ip, fwd, country, region, city string
 	ua, domain                     string
 	geo                            Geo
@@ -253,7 +259,7 @@ func (f *fixer) chunk(ctx context.Context, host, ip, kind string, from int64) (i
 			return err
 		}
 		rs, err := tx.QueryContext(ctx, j.db.Rebind(`SELECT r.id, r.ts, r.ip_state, r.ip, r.fwd_ip, r.country, r.region, r.city, r.asn,
-	r.visitor, COALESCE(a.ua, ''), COALESCE(d.name, '')
+	r.visitor, COALESCE(a.ua, ''), COALESCE(d.name, ''), r.traffic
 FROM an_requests r LEFT JOIN an_agents a ON a.id = r.agent_id LEFT JOIN an_domains d ON d.id = r.domain_id
 WHERE r.host_id = ? AND r.ip = ? AND r.fwd_kind = ? AND r.fwd_ip <> '' AND r.ts >= ?
 ORDER BY r.id LIMIT `+strconv.Itoa(fixChunk)), host, ip, kind, from)
@@ -264,7 +270,7 @@ ORDER BY r.id LIMIT `+strconv.Itoa(fixChunk)), host, ip, kind, from)
 		for rs.Next() {
 			var r fixRow
 			if err := rs.Scan(&r.id, &r.ts, &r.state, &r.ip, &r.fwd, &r.country, &r.region, &r.city, &r.asn,
-				&r.visitor, &r.ua, &r.domain); err != nil {
+				&r.visitor, &r.ua, &r.domain, &r.traffic); err != nil {
 				_ = rs.Close()
 				return err
 			}
@@ -291,7 +297,7 @@ ORDER BY r.id LIMIT `+strconv.Itoa(fixChunk)), host, ip, kind, from)
 			if changed && r.geo.ASN != 0 {
 				asns[int64(r.geo.ASN)] = r.geo.ASNOrg
 			}
-			if r.id <= lastID && r.geo.Country != r.country {
+			if r.id <= lastID && (r.geo.Country != r.country || r.newTraffic != r.traffic) {
 				if len(moved) == 0 || r.ts < lo {
 					lo = r.ts
 				}
@@ -303,13 +309,13 @@ ORDER BY r.id LIMIT `+strconv.Itoa(fixChunk)), host, ip, kind, from)
 			return err
 		}
 		st, err := tx.PrepareContext(ctx, j.db.Rebind(`UPDATE an_requests SET ip = ?, country = ?, region = ?, city = ?, asn = ?, visitor = ?,
-	fwd_ip = '', fwd_kind = '' WHERE id = ?`))
+	traffic = ?, fwd_ip = '', fwd_kind = '' WHERE id = ?`))
 		if err != nil {
 			return err
 		}
 		defer st.Close()
 		for _, r := range rows {
-			if _, err := st.ExecContext(ctx, r.ip, r.geo.Country, r.geo.Region, r.geo.City, int64(r.geo.ASN), r.visitor, r.id); err != nil {
+			if _, err := st.ExecContext(ctx, r.ip, r.geo.Country, r.geo.Region, r.geo.City, int64(r.geo.ASN), r.visitor, r.newTraffic, r.id); err != nil {
 				return err
 			}
 		}
@@ -335,6 +341,7 @@ ORDER BY r.id LIMIT `+strconv.Itoa(fixChunk)), host, ip, kind, from)
 // fwd_ip does not parse (or whose ip was cleared meanwhile) keeps its values; only its fwd_ip is cleared.
 func (f *fixer) correct(ctx context.Context, tx *sql.Tx, r *fixRow) (bool, error) {
 	r.geo = Geo{Country: r.country, Region: r.region, City: r.city, ASN: uint32(r.asn)}
+	r.newTraffic = r.traffic
 	var addr netip.Addr
 	switch r.state {
 	case 0:
@@ -356,6 +363,11 @@ func (f *fixer) correct(ctx context.Context, tx *sql.Tx, r *fixRow) (bool, error
 	r.geo = Geo{}
 	if f.lookup != nil {
 		r.geo = cleanGeo(f.lookup(addr))
+	}
+	// the stored class came from the proxy's address: an address class (remote, special, own) is made again from the
+	// client's address; check and honeypot do not depend on the address
+	if r.traffic <= TrafficOwn {
+		r.newTraffic = addrTraffic(addr, f.own)
 	}
 	day := alignDown(r.ts, dayMS)
 	f.pending = append(f.pending, day)

@@ -83,9 +83,12 @@ func OpenAt(ctx context.Context, driver config.DBDriver, dsn string, version int
 		_ = d.W.Close()
 		return nil, err
 	}
-	provider, err := goose.NewProvider(goose.DialectCustom, d.W, sub, goose.WithStore(st),
+	// Out of order is allowed for this set: migration 6 (traffic classes) came after 7 and 8 on the development
+	// branch, so a database that ran 7 and 8 gets 6 on its next start. Every analytics migration changes only its own
+	// columns and tables, so the order between them does not matter.
+	provider, err := goose.NewProvider(goose.DialectCustom, d.W, sub, goose.WithStore(st), goose.WithAllowOutofOrder(true),
 		goose.WithGoMigrations(rowidMigration(driver), errorsMigration(driver), longLivedMigration(), forwardedMigration(),
-			csHistoryMigration(driver), systemSamplesMigration()))
+			trafficMigration(driver), csHistoryMigration(driver), systemSamplesMigration()))
 	if err != nil {
 		_ = d.W.Close()
 		return nil, fmt.Errorf("create analytics migration provider: %w", err)

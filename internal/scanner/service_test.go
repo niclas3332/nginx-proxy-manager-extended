@@ -2,6 +2,7 @@ package scanner
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http/httptest"
 	"net/netip"
@@ -17,6 +18,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/analytics"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/audit"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
+	npmeconfig "github.com/niclas3332/nginx-proxy-manager-extended/internal/config"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/events"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/metrics"
@@ -790,4 +792,58 @@ func TestDefaultServerACMECleaned(t *testing.T) {
 	if n != 2 {
 		t.Fatalf("ACME path with .. skipped the default server hit: %d hits", n)
 	}
+}
+
+// The scanner observer marks a request row with the rule of its hits before the analytics writer stores it: an
+// attack-path request is stored with rule 1 (attack_paths); a request without a hit and a hit from a never-blocked
+// address get none.
+func TestObserveStoresRowRule(t *testing.T) {
+	t0 := time.Now().UTC()
+	storetest.ForEachDialect(t, func(t *testing.T, st *store.Store) {
+		ctx := context.Background()
+		s := newLoaded(t, st, nil, func() time.Time { return t0 })
+		adb, err := analytics.Open(ctx, npmeconfig.DriverSQLite, "file:"+filepath.Join(t.TempDir(), "analytics.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = adb.Close() })
+		w := analytics.NewWriter(adb, metrics.New(), nil)
+		wctx, stop := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() { w.Run(wctx); close(done) }()
+		p := analytics.NewPipeline(w, nil, metrics.New(), nil, nil, nil)
+		p.SetRequestObservers(s)
+		for _, l := range []analytics.Line{
+			{URI: "/.env", Status: "404", RemoteAddr: "203.0.113.91", UA: "x"},
+			{URI: "/", Status: "200", RemoteAddr: "203.0.113.92", UA: "x"},
+			{URI: "/.env", Status: "404", RemoteAddr: "127.0.0.1", UA: "x"},
+		} {
+			l.Msec, l.HostID, l.Host, l.Method = strconv.FormatInt(t0.Unix(), 10), "h1", "a.example.com", "GET"
+			b, err := json.Marshal(l)
+			if err != nil {
+				t.Fatal(err)
+			}
+			p.Handle(append([]byte("<190>Dec 21 12:00:00 npme: "), b...))
+		}
+		stop()
+		<-done // the writer stores every queued row before Run returns
+		rules := map[string]int{}
+		rs, err := adb.R.QueryContext(ctx, "SELECT ip, rule FROM an_requests")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rs.Close()
+		for rs.Next() {
+			var ip string
+			var rule int
+			if err := rs.Scan(&ip, &rule); err != nil {
+				t.Fatal(err)
+			}
+			rules[ip] = rule
+		}
+		if len(rules) != 3 || rules["203.0.113.91"] != analytics.RuleAttackPaths || rules["203.0.113.92"] != analytics.RuleNone ||
+			rules["127.0.0.1"] != analytics.RuleNone {
+			t.Fatalf("stored rules %v", rules)
+		}
+	})
 }

@@ -73,7 +73,7 @@ func registerFleetCSV(h huma.API, d Deps) {
 			"The columns are those of export-analytics-requests plus a last column instance (the instance name). " +
 			"Every instance's first page is read before the answer starts: an instance that fails (offline, timeout, a range that starts before its raw retention, …) " +
 			"is left out and named in the header " + fleetSkippedHeader + " (names URL-escaped, comma-separated); when every instance fails the answer is the first problem. " +
-			"With filter conditions (filter) an instance of another npme version is left out the same way (instance_outdated). " +
+			"With filter conditions (filter) or a traffic class (traffic) an instance of another npme version is left out the same way (instance_outdated). " +
 			"A failure after the answer started aborts the download, so a file is never silently short. " +
 			"Text cells are always in double quotes, and those that start with =, +, -, @, TAB or CR get a leading '. " +
 			"Controller only (409 fleet_wrong_role); needs analytics:read on all resources. A host filter names a host of one instance: it needs instance.",
@@ -129,7 +129,7 @@ func registerFleetCSV(h huma.API, d Deps) {
 			for _, i := range d.Fleet.Instances() {
 				if sel == "all" || sel == i.ID {
 					s := remoteCSVSource(d, i.ID, i.Name, caller, in.AnalyticsFilterParams, f, explicit)
-					if len(in.Filter) > 0 && !i.Compatible {
+					if (len(in.Filter) > 0 || in.Traffic != "") && !i.Compatible {
 						s.err = outdatedProblem(i.Name)
 					}
 					sources = append(sources, s)

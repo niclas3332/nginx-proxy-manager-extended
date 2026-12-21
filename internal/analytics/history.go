@@ -44,6 +44,8 @@ type HistoryInput struct {
 	Settings Settings  // global analytics settings at import time
 	Salt     []byte    // visitor salt of the document's UTC day, kept in memory for the job only
 	Geo      *GeoIP    // nil: no lookup
+	// Own are the own prefixes at import time (the traffic class TrafficOwn, see Classify).
+	Own []netip.Prefix
 }
 
 // HistoryRow maps a collector document to a row (Ruling 24). It returns the
@@ -110,6 +112,7 @@ func HistoryRow(d CollectorDoc, in HistoryInput) (Row, time.Time, bool, error) {
 	r.CFRay = clean(d.Text("cf_ray"), maxField)
 	r.CFCountry = clean(d.Text("cf_ipcountry"), maxField)
 
+	Classify(&r, in.Snap, in.Own) // the collector has no blk: refused by a check only as deny, misdirected or honeypot
 	client := ClassifyUA(r.UA)
 	if client.Bot && in.Settings.Bots == "drop" {
 		return Row{}, t, false, nil
@@ -160,6 +163,7 @@ type HistoryDeps struct {
 	Jobs     *Jobs
 	Snapshot func() *Snapshot // hosts with privacy levels; all off while the stored settings are invalid
 	Settings func() Settings
+	Own      func() []netip.Prefix // own prefixes of the live pipeline (traffic class own)
 	Geo      *GeoIP
 	Reader   *sql.DB
 	KV       func(ctx context.Context, key string) (string, bool, error) // an_kv on the reader

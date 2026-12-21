@@ -257,3 +257,100 @@ func TestAnalyticsFilterConditionsAPI(t *testing.T) {
 		t.Fatalf("values before the raw retention: %d %s", rec.Code, rec.Body)
 	}
 }
+
+// Own traffic is hidden by default (hidden: true); traffic=all shows it; after hide.own=false is saved the default
+// queries include class own. A bad traffic value is 422; own_extra is stored in its canonical form.
+func TestAnalyticsHideOwnTraffic(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	db, err := analytics.Open(ctx, config.DriverSQLite, "file:"+filepath.Join(t.TempDir(), "analytics.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	w := analytics.NewWriter(db, metrics.New(), nil)
+	wctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() { w.Run(wctx); close(done) }()
+	ts := time.Now().Add(-10 * time.Minute).UnixMilli()
+	for _, c := range []int{analytics.TrafficRemote, analytics.TrafficOwn, analytics.TrafficOwn} {
+		w.Enqueue(analytics.Row{Request: analytics.Request{TS: ts, HostID: "h1", Domain: "a.example.com", Method: "GET", Path: "/", Status: 200,
+			Traffic: c}, IPState: 2})
+	}
+	if err := w.Exec(ctx, func(context.Context, *sql.Tx) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if err := analytics.NewJobs(db, w, nil, nil, nil).Rollup(ctx); err != nil { // summary reads the rollups
+		t.Fatal(err)
+	}
+	cancel()
+	<-done
+	svc, err := analytics.NewService(ctx, analytics.Options{DB: db, Config: f.deps.Store, Audit: f.deps.Audit, Metrics: metrics.New()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.deps.Analytics = svc
+	f.handler, _ = New(f.deps)
+	cookie, csrf := f.sessionCookie(t), map[string]string{"X-NPME-Request": "1"}
+
+	summary := func(query string) (float64, any) {
+		t.Helper()
+		rec := f.do("GET", "/api/v1/analytics/summary"+query, "", nil, cookie)
+		if rec.Code != 200 {
+			t.Fatalf("summary%s: %d %s", query, rec.Code, rec.Body)
+		}
+		got := decode(t, rec)
+		return got["requests"].(float64), got["hidden"]
+	}
+	if n, hidden := summary(""); n != 1 || hidden != true {
+		t.Fatalf("default: %v requests, hidden %v", n, hidden)
+	}
+	if n, hidden := summary("?traffic=all"); n != 3 || hidden != nil {
+		t.Fatalf("traffic=all: %v requests, hidden %v", n, hidden)
+	}
+	if n, _ := summary("?traffic=local"); n != 2 {
+		t.Fatalf("traffic=local: %v requests", n)
+	}
+	if rec := f.do("GET", "/api/v1/analytics/summary?traffic=mine", "", nil, cookie); rec.Code != 422 || decode(t, rec)["code"] != "invalid_input" {
+		t.Fatalf("traffic=mine: %d %s", rec.Code, rec.Body)
+	}
+	rec := f.do("GET", "/api/v1/analytics/requests?traffic=all", "", nil, cookie)
+	if rec.Code != 200 {
+		t.Fatalf("requests: %d %s", rec.Code, rec.Body)
+	}
+	kinds := []string{}
+	for _, it := range decode(t, rec)["items"].([]any) {
+		kinds = append(kinds, it.(map[string]any)["traffic"].(string))
+	}
+	slices.Sort(kinds)
+	if !slices.Equal(kinds, []string{"own", "own", "remote"}) {
+		t.Fatalf("request rows traffic %v", kinds)
+	}
+
+	const path = "/api/v1/settings/analytics"
+	body := `{"privacy":"anonymize_after","anonymize_days":7,"raw_retention_days":30,"bots":"store",
+		"hide":{"own":false,"special":true,"checks":true},"own_extra":["203.0.113.7","Home.Example.com"]}`
+	if rec := f.do("PUT", path, body, csrf, cookie); rec.Code != 200 {
+		t.Fatalf("put: %d %s", rec.Code, rec.Body)
+	}
+	got := decode(t, f.do("GET", path, "", nil, cookie))
+	if hide := got["hide"].(map[string]any); hide["own"] != false || hide["special"] != true {
+		t.Fatalf("hide %v", got["hide"])
+	}
+	if extra := got["own_extra"].([]any); len(extra) != 2 || extra[0] != "203.0.113.7/32" || extra[1] != "home.example.com" {
+		t.Fatalf("own_extra %v", got["own_extra"])
+	}
+	if n, hidden := summary(""); n != 3 || hidden != true { // special and checks are still hidden
+		t.Fatalf("default after hide.own=false: %v requests, hidden %v", n, hidden)
+	}
+	// a body without hide and own_extra keeps them
+	if rec := f.do("PUT", path, `{"privacy":"anonymize_after","anonymize_days":7,"raw_retention_days":30,"bots":"store"}`, csrf, cookie); rec.Code != 200 {
+		t.Fatalf("put without hide: %d %s", rec.Code, rec.Body)
+	}
+	if s := svc.Settings(); s.Hide.Own || len(s.OwnExtra) != 2 {
+		t.Fatalf("kept %+v", s)
+	}
+	if rec := f.do("PUT", path, `{"privacy":"full","anonymize_days":7,"raw_retention_days":30,"bots":"store","own_extra":["10.0.0.1/8"]}`, csrf, cookie); rec.Code != 422 {
+		t.Fatalf("own_extra with host bits: %d %s", rec.Code, rec.Body)
+	}
+}

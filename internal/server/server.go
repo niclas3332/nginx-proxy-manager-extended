@@ -501,6 +501,12 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		}
 	}
 	scan.SetOnSettingsSaved(csSvc.Nudge) // an allow-list change lifts CrowdSec blocks at once (non-blocking send)
+	// Own traffic (F6): the scanner's own never-block addresses plus the analytics own list (its host names through the
+	// host watcher, owner analytics.own) classify requests as own before the first access log line; both hooks
+	// rebuild the set after a change (non-blocking).
+	an.SetOwnSources(scan.OwnPrefixes, hostWatch)
+	scan.AddOnSettingsSaved(an.RefreshOwn)
+	hostWatch.OnChange(an.RefreshOwn)
 	// P16b Ruling 32: the identity services come after the scanner and the token store.
 	tokens := authz.NewTokens(st, now)
 	ssoSvc := sso.New(sso.Options{Store: st, Box: box, Now: now, Log: log})

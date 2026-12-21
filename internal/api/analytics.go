@@ -22,10 +22,41 @@ import (
 
 // AnalyticsSettingsBody is the request body of PUT /settings/analytics.
 type AnalyticsSettingsBody struct {
-	Privacy          string `json:"privacy" example:"anonymize_after" doc:"Global privacy level: full, anonymize_after, anonymous (IPv4 /24, IPv6 /48), no_ip or off (no rows; metrics still count). Hosts can set their own level. A stricter level also applies to stored rows; a looser level never restores data."`
-	AnonymizeDays    int    `json:"anonymize_days" example:"7" doc:"For anonymize_after: days until a full IP is truncated (1..3650)"`
-	RawRetentionDays int    `json:"raw_retention_days" example:"30" doc:"Days raw request rows are kept (1..3650). Minute rollups are kept 7 days, hour rollups 365 days, day rollups forever."`
-	Bots             string `json:"bots" example:"store" doc:"store or drop (bot requests get no row; metrics still count)"`
+	Privacy          string             `json:"privacy" example:"anonymize_after" doc:"Global privacy level: full, anonymize_after, anonymous (IPv4 /24, IPv6 /48), no_ip or off (no rows; metrics still count). Hosts can set their own level. A stricter level also applies to stored rows; a looser level never restores data."`
+	AnonymizeDays    int                `json:"anonymize_days" example:"7" doc:"For anonymize_after: days until a full IP is truncated (1..3650)"`
+	RawRetentionDays int                `json:"raw_retention_days" example:"30" doc:"Days raw request rows are kept (1..3650). Minute rollups are kept 7 days, hour rollups 365 days, day rollups forever."`
+	Bots             string             `json:"bots" example:"store" doc:"store or drop (bot requests get no row; metrics still count)"`
+	Hide             *AnalyticsHideBody `json:"hide,omitempty" doc:"Traffic classes the analytics answers leave out unless the query asks for them (traffic=all, remote or local). Omitted: the stored value stays."`
+	OwnExtra         []string           `json:"own_extra,omitempty" maxItems:"100" doc:"Further own addresses besides the scanner's never-block entries (its CIDRs, hostname entries and the fleet's addresses): IP addresses, CIDRs and host names (at most 20, resolved every 5 minutes; the last good answer is kept). Requests from them are traffic class own. Omitted: the stored list stays; [] clears it."`
+}
+
+// AnalyticsHideBody are the hidden traffic classes of the analytics settings.
+type AnalyticsHideBody struct {
+	Own     bool `json:"own" doc:"Hide own traffic: requests from the own addresses (default true)"`
+	Special bool `json:"special" doc:"Hide special addresses: loopback, private ranges (RFC 1918, fc00::/7), link-local and 100.64.0.0/10 (default true)"`
+	Checks  bool `json:"checks" doc:"Hide npme's own checks: uptime probes (User-Agent npme-uptime/…) and app health checks (npme-health) (default true)"`
+}
+
+// settingsBody returns the API form of s.
+func settingsBody(s analytics.Settings) AnalyticsSettingsBody {
+	return AnalyticsSettingsBody{Privacy: s.Privacy, AnonymizeDays: s.AnonymizeDays, RawRetentionDays: s.RawRetentionDays, Bots: s.Bots,
+		Hide: &AnalyticsHideBody{Own: s.Hide.Own, Special: s.Hide.Special, Checks: s.Hide.Checks}, OwnExtra: slices.Clone(s.OwnExtra)}
+}
+
+// settingsFromBody returns the settings of b; hide and own_extra left out keep their values in cur.
+func settingsFromBody(b AnalyticsSettingsBody, cur analytics.Settings) analytics.Settings {
+	s := analytics.Settings{Privacy: b.Privacy, AnonymizeDays: b.AnonymizeDays, RawRetentionDays: b.RawRetentionDays, Bots: b.Bots,
+		Hide: cur.Hide, OwnExtra: slices.Clone(cur.OwnExtra)}
+	if b.Hide != nil {
+		s.Hide = analytics.HideSettings{Own: b.Hide.Own, Special: b.Hide.Special, Checks: b.Hide.Checks}
+	}
+	if b.OwnExtra != nil {
+		s.OwnExtra = b.OwnExtra
+	}
+	if s.OwnExtra == nil {
+		s.OwnExtra = []string{}
+	}
+	return s
 }
 
 type analyticsSettingsOutputBody struct {
@@ -54,7 +85,7 @@ type updateAnalyticsSettingsOutput struct {
 }
 
 func analyticsSettingsResponse(s analytics.Settings, invalid bool) *analyticsSettingsOutput {
-	return &analyticsSettingsOutput{Body: analyticsSettingsOutputBody{AnalyticsSettingsBody: AnalyticsSettingsBody(s), StoredInvalid: invalid}}
+	return &analyticsSettingsOutput{Body: analyticsSettingsOutputBody{AnalyticsSettingsBody: settingsBody(s), StoredInvalid: invalid}}
 }
 
 func analyticsUnavailable() error {
@@ -82,7 +113,7 @@ func registerAnalytics(h huma.API, d Deps) {
 			return nil, analyticsUnavailable()
 		}
 		p, _ := authz.FromContext(ctx)
-		saved, err := d.Analytics.UpdateSettings(ctx, p, in.ip, analytics.Settings(in.Body), in.DryRun)
+		saved, err := d.Analytics.UpdateSettings(ctx, p, in.ip, settingsFromBody(in.Body, d.Analytics.Settings()), in.DryRun)
 		if errors.Is(err, hosts.ErrInvalid) {
 			return nil, Err(http.StatusUnprocessableEntity, "invalid_input", err.Error(),
 				"Fix the field named in the detail and send the request again.")
@@ -91,7 +122,7 @@ func registerAnalytics(h huma.API, d Deps) {
 			d.Log.Error("update analytics settings", "error", err)
 			return nil, internalError()
 		}
-		return &updateAnalyticsSettingsOutput{Body: updateAnalyticsSettingsOutputBody{AnalyticsSettingsBody: AnalyticsSettingsBody(saved), DryRun: in.DryRun}}, nil
+		return &updateAnalyticsSettingsOutput{Body: updateAnalyticsSettingsOutputBody{AnalyticsSettingsBody: settingsBody(saved), DryRun: in.DryRun}}, nil
 	})
 
 	registerAnalyticsQueries(h, d)
@@ -118,6 +149,8 @@ type AnalyticsFilterParams struct {
 	IP             string `query:"ip" maxLength:"512" example:"203.0.113.5" doc:"Only this client IP, or the CIDR of a truncated IP as shown in the request list; never matches rows without a stored IP. Raw-only filter: needs a range inside the raw retention."`
 	Status         string `query:"status" example:"404" doc:"Only this status code (100..599). Raw-only filter: needs a range inside the raw retention."`
 
+	Traffic string `query:"traffic" example:"all" doc:"Traffic classes: empty (default) = every class the analytics settings do not hide (hide: own, special, checks), all, remote (requests from other addresses, also to honeypot hosts) or local (special addresses, own addresses and npme's checks). Every table holds the class, so it never needs raw rows. Answers say hidden: true when some class was left out."`
+
 	Filter []string `query:"filter,explode" maxItems:"20" example:"path:prefix:/api" doc:"Filter conditions field:op:values, repeat the parameter for more (at most 20, each at most 4096 characters). All conditions and the single filters above must match (AND); the values of one condition are alternatives (OR), separated by commas (\\, is a comma and \\\\ a backslash inside a value; at most 20 values). Fields and operators: domain, path, referrer_domain, browser, os, method, user_agent: is, not, contains, prefix (contains and prefix ignore case); status, asn: is, not, between (two values low,high); country, device, bot (true or false), status_class (1..5), ip (an address or a CIDR; a CIDR also matches truncated IPs inside it; not keeps rows without IP): is, not. not means none of the values. domain conditions and country, status_class and bot conditions also work on daily data; every other condition is raw-only and needs a range inside the raw retention."`
 }
 
@@ -131,8 +164,9 @@ type AnalyticsTotalsBody struct {
 }
 
 type analyticsSummaryBody struct {
-	From int64 `json:"from" doc:"Start of the range (unix ms)"`
-	To   int64 `json:"to" doc:"End of the range (unix ms, exclusive)"`
+	From   int64 `json:"from" doc:"Start of the range (unix ms)"`
+	To     int64 `json:"to" doc:"End of the range (unix ms, exclusive)"`
+	Hidden bool  `json:"hidden,omitempty" doc:"true when some traffic class was left out (see the traffic parameter); absent otherwise"`
 	AnalyticsTotalsBody
 	Previous *AnalyticsTotalsBody `json:"previous,omitempty" doc:"With compare=previous: the totals of the range of the same length that ends where the first bucket of this range starts (same step)"`
 }
@@ -164,6 +198,7 @@ type analyticsTimeseriesBody struct {
 	Step    string                `json:"step" doc:"minute (range up to 48 h starting in the last 7 days), hour (up to 90 days starting in the last 365 days) or day"`
 	GroupBy string                `json:"group_by"`
 	Series  []analyticsSeriesBody `json:"series" doc:"The 10 series with the most requests, then other"`
+	Hidden  bool                  `json:"hidden,omitempty" doc:"true when some traffic class was left out (see the traffic parameter); absent otherwise"`
 }
 
 type analyticsTimeseriesInput struct {
@@ -187,6 +222,7 @@ type analyticsTopBody struct {
 	From      int64                  `json:"from"`
 	To        int64                  `json:"to"`
 	Items     []analyticsTopItemBody `json:"items"`
+	Hidden    bool                   `json:"hidden,omitempty" doc:"true when some traffic class was left out (see the traffic parameter); absent otherwise"`
 }
 
 type analyticsTopInput struct {
@@ -207,6 +243,7 @@ type analyticsValuesBody struct {
 	Dimension string                   `json:"dimension"`
 	Source    string                   `json:"source" doc:"raw, daily or mixed as for get-analytics-top; none when the answer needs raw rows and the range starts before the raw retention (items is then empty)"`
 	Items     []analyticsValueItemBody `json:"items" doc:"Ordered by requests"`
+	Hidden    bool                     `json:"hidden,omitempty" doc:"true when some traffic class was left out (see the traffic parameter); absent otherwise"`
 }
 
 type analyticsValuesInput struct {
@@ -255,11 +292,15 @@ type analyticsRequestBody struct {
 	RequestID      string `json:"request_id"`
 	CFRay          string `json:"cf_ray"`
 	LongLived      bool   `json:"long_lived" doc:"A WebSocket upgrade (status 101) or server-sent events answer: request_ms is how long the connection stayed open, not a response time"`
+	Traffic        string `json:"traffic" doc:"Traffic class: remote, special (loopback, private ranges), own (an own address), check (npme's uptime or health check) or honeypot (a request to a honeypot host). Rows stored before traffic classes existed are remote."`
+	Blocked        string `json:"blocked" doc:"The check that refused the request: scanner, crowdsec, ua, rate, conn, appsec, captcha, deny (403 of a host's network or access list), misdirected (421 or the default server), honeypot; empty for none"`
+	Rule           string `json:"rule" doc:"The blocking rule the request hit: attack_paths, default_server, no_user_agent, user_agents or honeypot; empty for none"`
 }
 
 type analyticsRequestsBody struct {
 	Items      []analyticsRequestBody `json:"items" doc:"Newest first"`
 	NextCursor string                 `json:"next_cursor" doc:"Pass as cursor to get the next page; empty on the last page"`
+	Hidden     bool                   `json:"hidden,omitempty" doc:"true when some traffic class was left out (see the traffic parameter); absent otherwise"`
 }
 
 type analyticsRequestsInput struct {
@@ -397,6 +438,17 @@ func analyticsFilter(ctx context.Context, d Deps, in AnalyticsFilterParams) (ana
 		return analytics.Filter{}, err
 	}
 	f.Conds = conds
+	var set analytics.Settings
+	if d.Analytics != nil {
+		set = d.Analytics.Settings()
+	}
+	if f.Traffic, _, err = analytics.TrafficFilter(in.Traffic, set); err != nil {
+		var verr *hosts.ValidationError
+		if errors.As(err, &verr) {
+			return analytics.Filter{}, invalidAnalyticsInput(verr.Field, verr.Reason)
+		}
+		return analytics.Filter{}, err
+	}
 	p, _ := authz.FromContext(ctx)
 	if p.Can(authz.ScopeAnalyticsRead, authz.KindHost, "*") {
 		return f, nil
@@ -486,7 +538,8 @@ func registerAnalyticsQueries(h huma.API, d Deps) {
 		if err != nil {
 			return nil, analyticsQueryError(ctx, d, f, err)
 		}
-		out := &analyticsSummaryOutput{Body: analyticsSummaryBody{From: f.From.UnixMilli(), To: f.To.UnixMilli(), AnalyticsTotalsBody: totalsBody(s.Totals)}}
+		out := &analyticsSummaryOutput{Body: analyticsSummaryBody{From: f.From.UnixMilli(), To: f.To.UnixMilli(), Hidden: f.Hidden(),
+			AnalyticsTotalsBody: totalsBody(s.Totals)}}
 		if s.Previous != nil {
 			prev := totalsBody(*s.Previous)
 			out.Body.Previous = &prev
@@ -511,6 +564,7 @@ func registerAnalyticsQueries(h huma.API, d Deps) {
 		}
 		out := &analyticsTimeseriesOutput{Body: analyticsTimeseriesBody{
 			From: f.From.UnixMilli(), To: f.To.UnixMilli(), Step: ts.Step, GroupBy: groupBy, Series: make([]analyticsSeriesBody, 0, len(ts.Series)),
+			Hidden: f.Hidden(),
 		}}
 		for _, s := range ts.Series {
 			sb := analyticsSeriesBody{Key: s.Key, Points: make([]analyticsPointBody, len(s.Points))}
@@ -545,7 +599,7 @@ func registerAnalyticsQueries(h huma.API, d Deps) {
 		}
 		out := &analyticsTopOutput{Body: analyticsTopBody{
 			Dimension: top.Dimension, Source: top.Source, From: f.From.UnixMilli(), To: f.To.UnixMilli(),
-			Items: make([]analyticsTopItemBody, len(top.Items)),
+			Items: make([]analyticsTopItemBody, len(top.Items)), Hidden: f.Hidden(),
 		}}
 		for i, it := range top.Items {
 			out.Body.Items[i] = analyticsTopItemBody(it)
@@ -576,7 +630,7 @@ func registerAnalyticsQueries(h huma.API, d Deps) {
 			return nil, analyticsQueryError(ctx, d, f, err)
 		}
 		out := &analyticsValuesOutput{Body: analyticsValuesBody{Dimension: top.Dimension, Source: top.Source,
-			Items: make([]analyticsValueItemBody, len(top.Items))}}
+			Items: make([]analyticsValueItemBody, len(top.Items)), Hidden: f.Hidden()}}
 		for i, it := range top.Items {
 			out.Body.Items[i] = analyticsValueItemBody{Key: it.Key, Label: it.Label, Requests: it.Requests}
 		}
@@ -600,7 +654,8 @@ func registerAnalyticsQueries(h huma.API, d Deps) {
 		if err != nil {
 			return nil, analyticsQueryError(ctx, d, f, err)
 		}
-		out := &analyticsRequestsOutput{Body: analyticsRequestsBody{Items: make([]analyticsRequestBody, len(page.Items)), NextCursor: page.NextCursor}}
+		out := &analyticsRequestsOutput{Body: analyticsRequestsBody{Items: make([]analyticsRequestBody, len(page.Items)), NextCursor: page.NextCursor,
+			Hidden: f.Hidden()}}
 		for i, r := range page.Items {
 			out.Body.Items[i] = analyticsRequestBody(r)
 		}

@@ -73,6 +73,8 @@ type Service struct {
 	fixRules TrustRules    // what the proxy profiles trust now
 	fixPrint string        // fingerprint of fixRules
 	fixKick  chan struct{} // capacity 1: a change while a correction runs starts one more run afterwards
+
+	own ownSources // what the own set of the pipeline is built of (SetOwnSources, RefreshOwn)
 }
 
 // pipelineHosts returns the snapshot the pipeline gets: snap, or while the
@@ -135,6 +137,10 @@ func NewService(ctx context.Context, o Options) (*Service, error) {
 	}
 	s.p = NewPipeline(s.w, o.GeoIP, s.m, s.salts, s.now, s.log)
 	s.p.SetSettings(settings)
+	s.RefreshOwn() // the CIDRs of the own list until SetOwnSources adds the rest
+	if s.jobs != nil {
+		s.jobs.own = s.p.Own
+	}
 	if s.w != nil {
 		s.live = NewLive(liveStreams, liveStreamsPerKey, liveBuffer)
 		s.p.SetLive(s.live)
@@ -157,6 +163,7 @@ func (s *Service) UpdateSettings(ctx context.Context, actor authz.Principal, ip 
 	if err := in.Validate(); err != nil {
 		return Settings{}, err
 	}
+	in.OwnExtra, _ = NormalizeOwnExtra(in.OwnExtra) // valid: checked by Validate
 	if dryRun {
 		return in, nil
 	}
@@ -171,6 +178,7 @@ func (s *Service) UpdateSettings(ctx context.Context, actor authz.Principal, ip 
 	}
 	s.settings.Store(&in)
 	s.p.SetSettings(in)
+	s.RefreshOwn()
 	if s.invalid.Load() {
 		s.hostsMu.Lock()
 		s.invalid.Store(false)
@@ -251,6 +259,7 @@ func (s *Service) History() *HistoryDeps {
 			return snap
 		},
 		Settings: s.Settings,
+		Own:      s.p.Own,
 		Geo:      s.o.GeoIP,
 		Reader:   db.R,
 		KV: func(ctx context.Context, key string) (string, bool, error) {

@@ -13,7 +13,14 @@ type HostInfo struct {
 	Name    string
 	Domains []string // lowercased, in host order
 	Privacy string   // "" = global setting
+	// Restricted: the host allows only some networks or has an access list (a 403 without upstream is BlockDeny).
+	Restricted bool
+	// Honeypot: a honeypot host (kind honeypot): TrafficHoneypot and BlockHoneypot.
+	Honeypot bool
 }
+
+// kindHoneypot is the host kind of a honeypot (fleet F6 Task 7).
+const kindHoneypot hosts.Kind = "honeypot"
 
 // Snapshot maps host IDs to their info. It is never changed after it is handed to the pipeline.
 type Snapshot struct {
@@ -73,7 +80,8 @@ func SnapshotFromState(st hosts.State) *Snapshot {
 		for i, d := range h.Domains {
 			domains[i] = strings.ToLower(d)
 		}
-		s.Hosts[h.ID] = HostInfo{Name: h.Name, Domains: domains, Privacy: h.Privacy}
+		s.Hosts[h.ID] = HostInfo{Name: h.Name, Domains: domains, Privacy: h.Privacy,
+			Restricted: h.AccessListID != "" || (h.Network.Mode != "" && h.Network.Mode != "everyone"), Honeypot: h.Kind == kindHoneypot}
 	}
 	return s
 }

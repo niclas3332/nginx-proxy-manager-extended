@@ -59,7 +59,7 @@ export interface paths {
         };
         /**
          * Stream requests live
-         * @description Server-sent events with every request that is stored from now on and matches the filters (from and to are ignored). The server applies every filter, also the filter conditions (contains and prefix ignore case as in the queries), before a row enters the stream's buffer. The privacy level applies as for stored rows; hosts at level off, and dropped bot requests, send nothing. Tokens see only the hosts they have analytics:read for. The stream starts with "retry: 5000". Each request is an event "request" whose data is a request object as in the request list (id is 0). Every 15 seconds the server sends the comment ": ping" and, when rows were dropped because the client read too slowly (256 rows buffered), an event "dropped" with data {"count":n}. The stream ends after 10 minutes; EventSource reconnects. At most 8 streams run at the same time, at most 3 per user or root token: tokens created by a token share the 3 slots of the token at the top of the chain (429 too_many_live_streams). Every 15 seconds the server checks the credentials again and ends the stream when the session or token is no longer valid.
+         * @description Server-sent events with every request that is stored from now on and matches the filters (from and to are ignored). The server applies every filter, also the filter conditions (contains and prefix ignore case as in the queries) and the traffic classes (traffic; by default the classes the analytics settings hide are left out), before a row enters the stream's buffer. The privacy level applies as for stored rows; hosts at level off, and dropped bot requests, send nothing. Tokens see only the hosts they have analytics:read for. The stream starts with "retry: 5000". Each request is an event "request" whose data is a request object as in the request list (id is 0). Every 15 seconds the server sends the comment ": ping" and, when rows were dropped because the client read too slowly (256 rows buffered), an event "dropped" with data {"count":n}. The stream ends after 10 minutes; EventSource reconnects. At most 8 streams run at the same time, at most 3 per user or root token: tokens created by a token share the 3 slots of the token at the top of the chain (429 too_many_live_streams). Every 15 seconds the server checks the credentials again and ends the stream when the session or token is no longer valid.
          */
         get: operations["stream-analytics-live"];
         put?: never;
@@ -1751,7 +1751,7 @@ export interface paths {
         };
         /**
          * Export raw requests of every instance as CSV
-         * @description The raw request rows of the range and filters of this instance and the selected instances of the fleet as one CSV file, merged newest first (same time: this instance first, then by priority), at most 100 000 rows over all instances together. The columns are those of export-analytics-requests plus a last column instance (the instance name). Every instance's first page is read before the answer starts: an instance that fails (offline, timeout, a range that starts before its raw retention, …) is left out and named in the header X-NPME-Fleet-Skipped (names URL-escaped, comma-separated); when every instance fails the answer is the first problem. With filter conditions (filter) an instance of another npme version is left out the same way (instance_outdated). A failure after the answer started aborts the download, so a file is never silently short. Text cells are always in double quotes, and those that start with =, +, -, @, TAB or CR get a leading '. Controller only (409 fleet_wrong_role); needs analytics:read on all resources. A host filter names a host of one instance: it needs instance.
+         * @description The raw request rows of the range and filters of this instance and the selected instances of the fleet as one CSV file, merged newest first (same time: this instance first, then by priority), at most 100 000 rows over all instances together. The columns are those of export-analytics-requests plus a last column instance (the instance name). Every instance's first page is read before the answer starts: an instance that fails (offline, timeout, a range that starts before its raw retention, …) is left out and named in the header X-NPME-Fleet-Skipped (names URL-escaped, comma-separated); when every instance fails the answer is the first problem. With filter conditions (filter) or a traffic class (traffic) an instance of another npme version is left out the same way (instance_outdated). A failure after the answer started aborts the download, so a file is never silently short. Text cells are always in double quotes, and those that start with =, +, -, @, TAB or CR get a leading '. Controller only (409 fleet_wrong_role); needs analytics:read on all resources. A host filter names a host of one instance: it needs instance.
          */
         get: operations["export-fleet-analytics-requests"];
         put?: never;
@@ -1897,7 +1897,7 @@ export interface paths {
         };
         /**
          * Ask every instance now
-         * @description Runs a live read operation (get-analytics-summary, get-analytics-timeseries, get-analytics-top, get-analytics-values, list-analytics-requests, list-audit, list-errors, list-error-groups, get-error-timeseries, list-notification-events, list-security-findings, list-uptime-incidents, get-uptime-overview, get-scanner-status, list-scanner-blocks, check-ip-block, list-crowdsec-decisions, get-crowdsec-status, get-crowdsec-analytics, list-crowdsec-history, list-scanner-allow-list, list-tokens, list-builds, list-error-incidents, get-apps-system, list-runtimes, get-sites-settings, get-uptime-settings, list-backups, list-proxy-profile-suggestions, get-system-status, get-system-history) on this instance and, on a controller, on every selected online instance in parallel (5 s per instance, analytics 15 s; errors instance_offline, instance_timeout, response_too_large). Every query parameter except instance, cursors and dimension is passed to the operation. Remote instances run it with the caller's scopes on all resources. An instance of another npme version is not asked when the query has filter conditions (filter): its entry has error instance_outdated.
+         * @description Runs a live read operation (get-analytics-summary, get-analytics-timeseries, get-analytics-top, get-analytics-values, list-analytics-requests, list-audit, list-errors, list-error-groups, get-error-timeseries, list-notification-events, list-security-findings, list-uptime-incidents, get-uptime-overview, get-scanner-status, list-scanner-blocks, check-ip-block, list-crowdsec-decisions, get-crowdsec-status, get-crowdsec-analytics, list-crowdsec-history, list-scanner-allow-list, list-tokens, list-builds, list-error-incidents, get-apps-system, list-runtimes, get-sites-settings, get-uptime-settings, list-backups, list-proxy-profile-suggestions, get-system-status, get-system-history) on this instance and, on a controller, on every selected online instance in parallel (5 s per instance, analytics 15 s; errors instance_offline, instance_timeout, response_too_large). Every query parameter except instance, cursors and dimension is passed to the operation. Remote instances run it with the caller's scopes on all resources. An instance of another npme version is not asked when the query has filter conditions (filter) or a traffic class (traffic): its entry has error instance_outdated.
          */
         get: operations["get-fleet-live"];
         put?: never;
@@ -4709,6 +4709,14 @@ export interface components {
             /** @description Address ranges of NPME_ADMIN_ALLOW that the admin port accepts in mode network (loopback is always included) */
             allowlist: string[] | null;
         };
+        AnalyticsHideBody: {
+            /** @description Hide npme's own checks: uptime probes (User-Agent npme-uptime/…) and app health checks (npme-health) (default true) */
+            checks: boolean;
+            /** @description Hide own traffic: requests from the own addresses (default true) */
+            own: boolean;
+            /** @description Hide special addresses: loopback, private ranges (RFC 1918, fc00::/7), link-local and 100.64.0.0/10 (default true) */
+            special: boolean;
+        };
         AnalyticsPointBody: {
             /**
              * Format: double
@@ -4742,6 +4750,8 @@ export interface components {
              */
             asn: number;
             asn_org: string;
+            /** @description The check that refused the request: scanner, crowdsec, ua, rate, conn, appsec, captcha, deny (403 of a host's network or access list), misdirected (421 or the default server), honeypot; empty for none */
+            blocked: string;
             bot: boolean;
             browser: string;
             /** Format: int64 */
@@ -4782,9 +4792,13 @@ export interface components {
             request_id: string;
             /** Format: int64 */
             request_ms: number;
+            /** @description The blocking rule the request hit: attack_paths, default_server, no_user_agent, user_agents or honeypot; empty for none */
+            rule: string;
             /** Format: int64 */
             status: number;
             tls: string;
+            /** @description Traffic class: remote, special (loopback, private ranges), own (an own address), check (npme's uptime or health check) or honeypot (a request to a honeypot host). Rows stored before traffic classes existed are remote. */
+            traffic: string;
             /**
              * Format: int64
              * @description Unix ms
@@ -4811,6 +4825,8 @@ export interface components {
              * @example https://example.com/api/v1/schemas/AnalyticsRequestsBody.json
              */
             readonly $schema?: string;
+            /** @description true when some traffic class was left out (see the traffic parameter); absent otherwise */
+            hidden?: boolean;
             /** @description Newest first */
             items: components["schemas"]["AnalyticsRequestBody"][] | null;
             /** @description Pass as cursor to get the next page; empty on the last page */
@@ -4840,6 +4856,10 @@ export interface components {
              * @example store
              */
             bots: string;
+            /** @description Traffic classes the analytics answers leave out unless the query asks for them (traffic=all, remote or local). Omitted: the stored value stays. */
+            hide?: components["schemas"]["AnalyticsHideBody"];
+            /** @description Further own addresses besides the scanner's never-block entries (its CIDRs, hostname entries and the fleet's addresses): IP addresses, CIDRs and host names (at most 20, resolved every 5 minutes; the last good answer is kept). Requests from them are traffic class own. Omitted: the stored list stays; [] clears it. */
+            own_extra?: string[] | null;
             /**
              * @description Global privacy level: full, anonymize_after, anonymous (IPv4 /24, IPv6 /48), no_ip or off (no rows; metrics still count). Hosts can set their own level. A stricter level also applies to stored rows; a looser level never restores data.
              * @example anonymize_after
@@ -4870,6 +4890,10 @@ export interface components {
              * @example store
              */
             bots: string;
+            /** @description Traffic classes the analytics answers leave out unless the query asks for them (traffic=all, remote or local). Omitted: the stored value stays. */
+            hide?: components["schemas"]["AnalyticsHideBody"];
+            /** @description Further own addresses besides the scanner's never-block entries (its CIDRs, hostname entries and the fleet's addresses): IP addresses, CIDRs and host names (at most 20, resolved every 5 minutes; the last good answer is kept). Requests from them are traffic class own. Omitted: the stored list stays; [] clears it. */
+            own_extra?: string[] | null;
             /**
              * @description Global privacy level: full, anonymize_after, anonymous (IPv4 /24, IPv6 /48), no_ip or off (no rows; metrics still count). Hosts can set their own level. A stricter level also applies to stored rows; a looser level never restores data.
              * @example anonymize_after
@@ -4916,6 +4940,8 @@ export interface components {
              * @description Start of the range (unix ms)
              */
             from: number;
+            /** @description true when some traffic class was left out (see the traffic parameter); absent otherwise */
+            hidden?: boolean;
             /** @description With compare=previous: the totals of the range of the same length that ends where the first bucket of this range starts (same step) */
             previous?: components["schemas"]["AnalyticsTotalsBody"];
             /** Format: int64 */
@@ -4941,6 +4967,8 @@ export interface components {
             /** Format: int64 */
             from: number;
             group_by: string;
+            /** @description true when some traffic class was left out (see the traffic parameter); absent otherwise */
+            hidden?: boolean;
             /** @description The 10 series with the most requests, then other */
             series: components["schemas"]["AnalyticsSeriesBody"][] | null;
             /** @description minute (range up to 48 h starting in the last 7 days), hour (up to 90 days starting in the last 365 days) or day */
@@ -4958,6 +4986,8 @@ export interface components {
             dimension: string;
             /** Format: int64 */
             from: number;
+            /** @description true when some traffic class was left out (see the traffic parameter); absent otherwise */
+            hidden?: boolean;
             items: components["schemas"]["AnalyticsTopItemBody"][] | null;
             /** @description raw (raw rows only), daily (whole closed UTC days from the day rollups and daily top lists only) or mixed (whole closed UTC days from daily data, the rest of the range from raw rows) */
             source: string;
@@ -5027,6 +5057,8 @@ export interface components {
              */
             readonly $schema?: string;
             dimension: string;
+            /** @description true when some traffic class was left out (see the traffic parameter); absent otherwise */
+            hidden?: boolean;
             /** @description Ordered by requests */
             items: components["schemas"]["AnalyticsValueItemBody"][] | null;
             /** @description raw, daily or mixed as for get-analytics-top; none when the answer needs raw rows and the range starts before the raw retention (items is then empty) */
@@ -7572,7 +7604,7 @@ export interface components {
         FleetEntryBody: {
             /** @description The operation's answer on this instance */
             body?: unknown;
-            /** @description Why the body is missing or old: missing_scope (the caller lacks the read scope on all resources), not_fetched, instance_missing_scope (the instance does not give this controller the right), list_too_large, instance_unreachable, instance_offline, instance_timeout, response_too_large, invalid_answer, instance_outdated (another npme version and the query has filter conditions) or the instance's problem code */
+            /** @description Why the body is missing or old: missing_scope (the caller lacks the read scope on all resources), not_fetched, instance_missing_scope (the instance does not give this controller the right), list_too_large, instance_unreachable, instance_offline, instance_timeout, response_too_large, invalid_answer, instance_outdated (another npme version and the query has filter conditions or a traffic class) or the instance's problem code */
             error?: string;
             /**
              * Format: date-time
@@ -11696,6 +11728,10 @@ export interface components {
             bots: string;
             /** @description true when the settings were only validated and not saved */
             dry_run: boolean;
+            /** @description Traffic classes the analytics answers leave out unless the query asks for them (traffic=all, remote or local). Omitted: the stored value stays. */
+            hide?: components["schemas"]["AnalyticsHideBody"];
+            /** @description Further own addresses besides the scanner's never-block entries (its CIDRs, hostname entries and the fleet's addresses): IP addresses, CIDRs and host names (at most 20, resolved every 5 minutes; the last good answer is kept). Requests from them are traffic class own. Omitted: the stored list stays; [] clears it. */
+            own_extra?: string[] | null;
             /**
              * @description Global privacy level: full, anonymize_after, anonymous (IPv4 /24, IPv6 /48), no_ip or off (no rows; metrics still count). Hosts can set their own level. A stricter level also applies to stored rows; a looser level never restores data.
              * @example anonymize_after
@@ -13368,6 +13404,8 @@ export interface operations {
                 ip?: string;
                 /** @description Only this status code (100..599). Raw-only filter: needs a range inside the raw retention. */
                 status?: string;
+                /** @description Traffic classes: empty (default) = every class the analytics settings do not hide (hide: own, special, checks), all, remote (requests from other addresses, also to honeypot hosts) or local (special addresses, own addresses and npme's checks). Every table holds the class, so it never needs raw rows. Answers say hidden: true when some class was left out. */
+                traffic?: string;
                 /** @description Filter conditions field:op:values, repeat the parameter for more (at most 20, each at most 4096 characters). All conditions and the single filters above must match (AND); the values of one condition are alternatives (OR), separated by commas (\, is a comma and \\ a backslash inside a value; at most 20 values). Fields and operators: domain, path, referrer_domain, browser, os, method, user_agent: is, not, contains, prefix (contains and prefix ignore case); status, asn: is, not, between (two values low,high); country, device, bot (true or false), status_class (1..5), ip (an address or a CIDR; a CIDR also matches truncated IPs inside it; not keeps rows without IP): is, not. not means none of the values. domain conditions and country, status_class and bot conditions also work on daily data; every other condition is raw-only and needs a range inside the raw retention. */
                 filter?: string[] | null;
             };
@@ -13430,6 +13468,8 @@ export interface operations {
                 ip?: string;
                 /** @description Only this status code (100..599). Raw-only filter: needs a range inside the raw retention. */
                 status?: string;
+                /** @description Traffic classes: empty (default) = every class the analytics settings do not hide (hide: own, special, checks), all, remote (requests from other addresses, also to honeypot hosts) or local (special addresses, own addresses and npme's checks). Every table holds the class, so it never needs raw rows. Answers say hidden: true when some class was left out. */
+                traffic?: string;
                 /** @description Filter conditions field:op:values, repeat the parameter for more (at most 20, each at most 4096 characters). All conditions and the single filters above must match (AND); the values of one condition are alternatives (OR), separated by commas (\, is a comma and \\ a backslash inside a value; at most 20 values). Fields and operators: domain, path, referrer_domain, browser, os, method, user_agent: is, not, contains, prefix (contains and prefix ignore case); status, asn: is, not, between (two values low,high); country, device, bot (true or false), status_class (1..5), ip (an address or a CIDR; a CIDR also matches truncated IPs inside it; not keeps rows without IP): is, not. not means none of the values. domain conditions and country, status_class and bot conditions also work on daily data; every other condition is raw-only and needs a range inside the raw retention. */
                 filter?: string[] | null;
                 /** @description next_cursor of the previous page */
@@ -13496,6 +13536,8 @@ export interface operations {
                 ip?: string;
                 /** @description Only this status code (100..599). Raw-only filter: needs a range inside the raw retention. */
                 status?: string;
+                /** @description Traffic classes: empty (default) = every class the analytics settings do not hide (hide: own, special, checks), all, remote (requests from other addresses, also to honeypot hosts) or local (special addresses, own addresses and npme's checks). Every table holds the class, so it never needs raw rows. Answers say hidden: true when some class was left out. */
+                traffic?: string;
                 /** @description Filter conditions field:op:values, repeat the parameter for more (at most 20, each at most 4096 characters). All conditions and the single filters above must match (AND); the values of one condition are alternatives (OR), separated by commas (\, is a comma and \\ a backslash inside a value; at most 20 values). Fields and operators: domain, path, referrer_domain, browser, os, method, user_agent: is, not, contains, prefix (contains and prefix ignore case); status, asn: is, not, between (two values low,high); country, device, bot (true or false), status_class (1..5), ip (an address or a CIDR; a CIDR also matches truncated IPs inside it; not keeps rows without IP): is, not. not means none of the values. domain conditions and country, status_class and bot conditions also work on daily data; every other condition is raw-only and needs a range inside the raw retention. */
                 filter?: string[] | null;
             };
@@ -13558,6 +13600,8 @@ export interface operations {
                 ip?: string;
                 /** @description Only this status code (100..599). Raw-only filter: needs a range inside the raw retention. */
                 status?: string;
+                /** @description Traffic classes: empty (default) = every class the analytics settings do not hide (hide: own, special, checks), all, remote (requests from other addresses, also to honeypot hosts) or local (special addresses, own addresses and npme's checks). Every table holds the class, so it never needs raw rows. Answers say hidden: true when some class was left out. */
+                traffic?: string;
                 /** @description Filter conditions field:op:values, repeat the parameter for more (at most 20, each at most 4096 characters). All conditions and the single filters above must match (AND); the values of one condition are alternatives (OR), separated by commas (\, is a comma and \\ a backslash inside a value; at most 20 values). Fields and operators: domain, path, referrer_domain, browser, os, method, user_agent: is, not, contains, prefix (contains and prefix ignore case); status, asn: is, not, between (two values low,high); country, device, bot (true or false), status_class (1..5), ip (an address or a CIDR; a CIDR also matches truncated IPs inside it; not keeps rows without IP): is, not. not means none of the values. domain conditions and country, status_class and bot conditions also work on daily data; every other condition is raw-only and needs a range inside the raw retention. */
                 filter?: string[] | null;
                 /** @description previous: also return the totals of the previous range of the same length */
@@ -13622,6 +13666,8 @@ export interface operations {
                 ip?: string;
                 /** @description Only this status code (100..599). Raw-only filter: needs a range inside the raw retention. */
                 status?: string;
+                /** @description Traffic classes: empty (default) = every class the analytics settings do not hide (hide: own, special, checks), all, remote (requests from other addresses, also to honeypot hosts) or local (special addresses, own addresses and npme's checks). Every table holds the class, so it never needs raw rows. Answers say hidden: true when some class was left out. */
+                traffic?: string;
                 /** @description Filter conditions field:op:values, repeat the parameter for more (at most 20, each at most 4096 characters). All conditions and the single filters above must match (AND); the values of one condition are alternatives (OR), separated by commas (\, is a comma and \\ a backslash inside a value; at most 20 values). Fields and operators: domain, path, referrer_domain, browser, os, method, user_agent: is, not, contains, prefix (contains and prefix ignore case); status, asn: is, not, between (two values low,high); country, device, bot (true or false), status_class (1..5), ip (an address or a CIDR; a CIDR also matches truncated IPs inside it; not keeps rows without IP): is, not. not means none of the values. domain conditions and country, status_class and bot conditions also work on daily data; every other condition is raw-only and needs a range inside the raw retention. */
                 filter?: string[] | null;
                 /** @description none (default), host, domain, country or status_class */
@@ -13686,6 +13732,8 @@ export interface operations {
                 ip?: string;
                 /** @description Only this status code (100..599). Raw-only filter: needs a range inside the raw retention. */
                 status?: string;
+                /** @description Traffic classes: empty (default) = every class the analytics settings do not hide (hide: own, special, checks), all, remote (requests from other addresses, also to honeypot hosts) or local (special addresses, own addresses and npme's checks). Every table holds the class, so it never needs raw rows. Answers say hidden: true when some class was left out. */
+                traffic?: string;
                 /** @description Filter conditions field:op:values, repeat the parameter for more (at most 20, each at most 4096 characters). All conditions and the single filters above must match (AND); the values of one condition are alternatives (OR), separated by commas (\, is a comma and \\ a backslash inside a value; at most 20 values). Fields and operators: domain, path, referrer_domain, browser, os, method, user_agent: is, not, contains, prefix (contains and prefix ignore case); status, asn: is, not, between (two values low,high); country, device, bot (true or false), status_class (1..5), ip (an address or a CIDR; a CIDR also matches truncated IPs inside it; not keeps rows without IP): is, not. not means none of the values. domain conditions and country, status_class and bot conditions also work on daily data; every other condition is raw-only and needs a range inside the raw retention. */
                 filter?: string[] | null;
                 /** @description 1..100, default 10 */
@@ -13753,6 +13801,8 @@ export interface operations {
                 ip?: string;
                 /** @description Only this status code (100..599). Raw-only filter: needs a range inside the raw retention. */
                 status?: string;
+                /** @description Traffic classes: empty (default) = every class the analytics settings do not hide (hide: own, special, checks), all, remote (requests from other addresses, also to honeypot hosts) or local (special addresses, own addresses and npme's checks). Every table holds the class, so it never needs raw rows. Answers say hidden: true when some class was left out. */
+                traffic?: string;
                 /** @description Filter conditions field:op:values, repeat the parameter for more (at most 20, each at most 4096 characters). All conditions and the single filters above must match (AND); the values of one condition are alternatives (OR), separated by commas (\, is a comma and \\ a backslash inside a value; at most 20 values). Fields and operators: domain, path, referrer_domain, browser, os, method, user_agent: is, not, contains, prefix (contains and prefix ignore case); status, asn: is, not, between (two values low,high); country, device, bot (true or false), status_class (1..5), ip (an address or a CIDR; a CIDR also matches truncated IPs inside it; not keeps rows without IP): is, not. not means none of the values. domain conditions and country, status_class and bot conditions also work on daily data; every other condition is raw-only and needs a range inside the raw retention. */
                 filter?: string[] | null;
                 /** @description Only keys that contain this text (case-insensitive); empty: every key */
@@ -17005,6 +17055,8 @@ export interface operations {
                 ip?: string;
                 /** @description Only this status code (100..599). Raw-only filter: needs a range inside the raw retention. */
                 status?: string;
+                /** @description Traffic classes: empty (default) = every class the analytics settings do not hide (hide: own, special, checks), all, remote (requests from other addresses, also to honeypot hosts) or local (special addresses, own addresses and npme's checks). Every table holds the class, so it never needs raw rows. Answers say hidden: true when some class was left out. */
+                traffic?: string;
                 /** @description Filter conditions field:op:values, repeat the parameter for more (at most 20, each at most 4096 characters). All conditions and the single filters above must match (AND); the values of one condition are alternatives (OR), separated by commas (\, is a comma and \\ a backslash inside a value; at most 20 values). Fields and operators: domain, path, referrer_domain, browser, os, method, user_agent: is, not, contains, prefix (contains and prefix ignore case); status, asn: is, not, between (two values low,high); country, device, bot (true or false), status_class (1..5), ip (an address or a CIDR; a CIDR also matches truncated IPs inside it; not keeps rows without IP): is, not. not means none of the values. domain conditions and country, status_class and bot conditions also work on daily data; every other condition is raw-only and needs a range inside the raw retention. */
                 filter?: string[] | null;
                 /** @description all (default), local, or the ID or name of an instance */
