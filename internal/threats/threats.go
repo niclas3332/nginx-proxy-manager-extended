@@ -115,23 +115,20 @@ type Summary struct {
 // addressRules are the rules of an address (never of one request): they come from the blocks with their reason.
 var addressRules = []string{scanner.RuleMany404s, scanner.RuleHostSweep, scanner.RuleRateLimit}
 
-// blockRule returns the rule of an automatic block reason (rule:<id> or fleet:<id>, not fleet:manual or
-// fleet:honeypot:<domain>); "" otherwise.
+// blockRule returns the rule of an automatic block reason (rule:<id>); "" otherwise. Copies of fleet blocks (fleet:*)
+// count only on the instance that made the block (its own rule:<id> block), so a fleet view that adds up the
+// instances counts each address once and not once per instance that holds a copy (owner UX round 2026-12-21).
 func blockRule(reason string) string {
 	if r, ok := strings.CutPrefix(reason, scanner.ReasonRulePrefix); ok {
-		return r
-	}
-	if r, ok := strings.CutPrefix(reason, "fleet:"); ok && r != "manual" && !strings.Contains(r, ":") {
 		return r
 	}
 	return ""
 }
 
-// npmeBlock reports whether a block reason is one of npme's own blocks for the funnel: rule:*, auto, honeypot:* and
-// fleet:*.
+// npmeBlock reports whether a block reason is one of npme's own blocks for the funnel: rule:*, auto and honeypot:*.
+// Fleet copies (fleet:*) are left out like blockRule does: the instance that made the block counts it.
 func npmeBlock(reason string) bool {
-	return reason == "auto" || strings.HasPrefix(reason, scanner.ReasonRulePrefix) || strings.HasPrefix(reason, "honeypot:") ||
-		strings.HasPrefix(reason, "fleet:")
+	return reason == "auto" || strings.HasPrefix(reason, scanner.ReasonRulePrefix) || strings.HasPrefix(reason, "honeypot:")
 }
 
 // Summary answers the Threats page for f (its From and To are replaced by the range rng: 24h, 7d or 30d ending now).

@@ -476,6 +476,11 @@ type crowdsecScenarioBody struct {
 	Count    int64  `json:"count" doc:"Decision episodes active in the range"`
 }
 
+type crowdsecOriginBody struct {
+	OriginClass string `json:"origin_class" example:"capi" doc:"capi, crowdsec, cscli, console, npme, lists:<name> or other"`
+	Count       int64  `json:"count" doc:"Decision episodes active in the range"`
+}
+
 type crowdsecASNBody struct {
 	ASN   int64  `json:"asn" example:"64500"`
 	Org   string `json:"org" doc:"Name of the autonomous system; empty when unknown"`
@@ -498,6 +503,7 @@ type crowdsecAnalyticsOutput struct {
 		BansOverTime []crowdsecSeriesBody   `json:"bans_over_time" doc:"New ban episodes per bucket by origin class"`
 		Countries    []crowdsecCountryBody  `json:"countries" doc:"Top 10 countries"`
 		Scenarios    []crowdsecScenarioBody `json:"scenarios" doc:"Top 10 scenarios"`
+		Origins      []crowdsecOriginBody   `json:"origins" doc:"Top 10 origin classes (who made the decisions)"`
 		ASNs         []crowdsecASNBody      `json:"asns" doc:"Top 10 autonomous systems"`
 		Hosts        []crowdsecHostBody     `json:"hosts" doc:"Top 10 hosts by requests refused by CrowdSec blocks"`
 	}
@@ -616,6 +622,10 @@ func registerCrowdSecHistory(h huma.API, d Deps) {
 		b.Scenarios = make([]crowdsecScenarioBody, len(sum.Scenarios))
 		for i, c := range sum.Scenarios {
 			b.Scenarios[i] = crowdsecScenarioBody{Scenario: c.Key, Count: c.Count}
+		}
+		b.Origins = make([]crowdsecOriginBody, len(sum.Origins))
+		for i, c := range sum.Origins {
+			b.Origins[i] = crowdsecOriginBody{OriginClass: c.Key, Count: c.Count}
 		}
 		b.ASNs = make([]crowdsecASNBody, len(sum.ASNs))
 		for i, a := range sum.ASNs {

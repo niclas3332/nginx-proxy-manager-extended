@@ -1,7 +1,7 @@
 import { ShieldCheck } from "lucide-react";
 import { scenarioLabel } from "../rules/model";
 import { useMemo, useState, type ReactNode } from "react";
-import { Link } from "react-router";
+import { Link, useSearchParams } from "react-router";
 import { EmptyState } from "../../components/EmptyState";
 import { PageHeader } from "../../components/PageHeader";
 import { ProblemAlert } from "../../components/ProblemAlert";
@@ -83,16 +83,23 @@ function Kpis({ data }: { data: MergedAnalytics | null }) {
 
 function TopList({
   title,
+  description,
   rows,
   empty = "Nothing in this range.",
+  onPick,
+  picked,
 }: {
   title: string;
+  description?: string;
   rows: { key: string; label: ReactNode; count: number; sub?: string }[];
   empty?: string;
+  /** A row click filters the decisions below by its key (the same click again clears it). */
+  onPick?: (key: string) => void;
+  picked?: string;
 }) {
   return (
     <Card>
-      <CardHeader title={title} />
+      <CardHeader title={title} description={description} />
       <CardContent>
         {rows.length === 0 ? (
           <p className="py-4 text-center text-[13px] text-muted">{empty}</p>
@@ -102,7 +109,19 @@ function TopList({
               {rows.map((r) => (
                 <TR key={r.key}>
                   <TD className="max-w-64 text-[13px]">
-                    <span className="block truncate">{r.label}</span>
+                    {onPick ? (
+                      <button
+                        type="button"
+                        className={`block max-w-full truncate text-left hover:text-accent hover:underline ${picked === r.key ? "font-medium text-accent" : ""}`}
+                        aria-pressed={picked === r.key}
+                        title="Show these decisions below"
+                        onClick={() => onPick(picked === r.key ? "" : r.key)}
+                      >
+                        {r.label}
+                      </button>
+                    ) : (
+                      <span className="block truncate">{r.label}</span>
+                    )}
                     {r.sub && (
                       <span className="block truncate text-xs text-muted">
                         {r.sub}
@@ -174,8 +193,22 @@ function CrowdSecContent() {
   const fleet = useFleetInstances();
   const can = useCan();
   const [range, setRange] = useState<CSRange>("24h");
-  const [filter, setFilter] = useState<HistoryFilter>(emptyFilter);
-  const [qInput, setQInput] = useState("");
+  // The decision filters live in the URL (?q=, ?country=, ?scenario=, ?origin=, ?type=, ?active=1), so other pages
+  // link to the decisions of one address (threats/ipLinks.ts).
+  const [sp, setSp] = useSearchParams();
+  const filter: HistoryFilter = useMemo(
+    () => ({
+      ...emptyFilter,
+      q: (sp.get("q") ?? "").slice(0, 64),
+      country: sp.get("country") ?? "",
+      scenario: sp.get("scenario") ?? "",
+      origin_class: sp.get("origin") ?? "",
+      type: sp.get("type") ?? "",
+      active: sp.get("active") === "1",
+    }),
+    [sp],
+  );
+  const [qInput, setQInput] = useState(filter.q);
   const allowed = can("logs:read", "*");
   const an = useCrowdSecAnalytics(range, allowed);
   const hist = useCrowdSecHistory(filter, allowed);
@@ -274,7 +307,21 @@ function CrowdSecContent() {
     avg_response_ms: null,
   }));
   const setF = (p: Partial<HistoryFilter>) =>
-    setFilter((f) => ({ ...f, ...p }));
+    setSp(
+      (cur) => {
+        const n = new URLSearchParams(cur);
+        const f = { ...filter, ...p };
+        const put = (k: string, v: string) => (v ? n.set(k, v) : n.delete(k));
+        put("q", f.q);
+        put("country", f.country);
+        put("scenario", f.scenario);
+        put("origin", f.origin_class);
+        put("type", f.type);
+        put("active", f.active ? "1" : "");
+        return n;
+      },
+      { replace: true },
+    );
   const anProblem =
     an.query.error && problemCode(an.query.error) !== "analytics_unavailable"
       ? toProblem(an.query.error)
@@ -318,6 +365,15 @@ function CrowdSecContent() {
           </p>
         )}
         {anProblem && <ProblemAlert problem={anProblem} />}
+        {merged && merged.sharedLAPIs.length > 0 && (
+          <p role="note" className="rounded-lg border border-line bg-raised/50 px-3.5 py-2.5 text-[13px]">
+            {merged.sharedLAPIs
+              .map((g) => `${g.instances.join(", ")} pull from one Local API`)
+              .join("; ")}
+            : their decisions are the same, so bans, countries, scenarios, origins and networks count each decision once,
+            not once per instance. Refused requests, AppSec blocks and captchas are each instance's own and are added up.
+          </p>
+        )}
         <Kpis data={merged} />
         {an.query.isPending && offInstances.size === 0 ? (
           <Skeleton className="h-56 w-full" />
@@ -369,12 +425,26 @@ function CrowdSecContent() {
             </Card>
             <div className="space-y-4">
               <TopList
+                title="Top origins"
+                description="Who made the decisions: the community blocklist (CAPI), this Local API's own detections (crowdsec), cscli, lists, npme"
+                rows={merged.origins.map((o) => ({
+                  key: o.origin_class,
+                  label: originLabel(o.origin_class),
+                  sub: o.origin_class,
+                  count: o.count,
+                }))}
+                onPick={(v) => setF({ origin_class: v })}
+                picked={filter.origin_class}
+              />
+              <TopList
                 title="Top scenarios"
                 rows={merged.scenarios.map((s) => ({
                   key: s.scenario,
                   label: scenarioLabel(s.scenario),
                   count: s.count,
                 }))}
+                onPick={(v) => setF({ scenario: v })}
+                picked={filter.scenario}
               />
               <TopList
                 title="Top networks"
@@ -479,6 +549,7 @@ function CrowdSecContent() {
                 rows={rows}
                 showInstance={fleet.isController}
                 readOnly={readOnly}
+                total={(hist.instances ?? []).filter((i) => !i.error).length}
               />
             )}
             {hist.hasMore && (

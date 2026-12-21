@@ -7209,6 +7209,8 @@ export interface components {
             lapi: string;
             /** @description History key of that Local API and origin filter */
             lapi_key: string;
+            /** @description Top 10 origin classes (who made the decisions) */
+            origins: components["schemas"]["CrowdsecOriginBody"][] | null;
             /** @description Top 10 scenarios */
             scenarios: components["schemas"]["CrowdsecScenarioBody"][] | null;
             /**
@@ -7363,6 +7365,18 @@ export interface components {
              * @description Requests refused by CrowdSec blocks (444)
              */
             refused: number;
+        };
+        CrowdsecOriginBody: {
+            /**
+             * Format: int64
+             * @description Decision episodes active in the range
+             */
+            count: number;
+            /**
+             * @description capi, crowdsec, cscli, console, npme, lists:<name> or other
+             * @example capi
+             */
+            origin_class: string;
         };
         CrowdsecPointBody: {
             /** Format: int64 */
@@ -12476,7 +12490,7 @@ export interface components {
             banned: number;
             /**
              * Format: int64
-             * @description Addresses npme blocked in the range (reasons rule:*, auto, honeypot:*, fleet:*; single addresses)
+             * @description Addresses npme blocked in the range (reasons rule:*, auto, honeypot:*; single addresses; copies of fleet blocks count only on the instance that made the block)
              */
             blocked: number;
             /**

@@ -292,6 +292,9 @@ func TestCrowdSecHistoryEndpoints(t *testing.T) {
 			t.Fatalf("%s is not a list: %v", k, m)
 		}
 	}
+	if o := m["origins"].([]any); len(o) != 1 || o[0].(map[string]any)["origin_class"] != "cscli" || o[0].(map[string]any)["count"] != float64(1) {
+		t.Fatalf("origins %v", m["origins"])
+	}
 	if m := do("GET", "/api/v1/crowdsec/analytics?range=30d", "", 200); m["step"] != "day" {
 		t.Fatalf("30d step %v", m["step"])
 	}

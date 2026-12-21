@@ -17,7 +17,8 @@ import (
 type Funnel struct {
 	// Detected are the addresses with a rule hit or an address-rule block; Watched those on the watch list now.
 	Detected, Watched int64
-	// Blocked are the addresses npme blocked in the range (reasons rule:*, auto, honeypot:*, fleet:*; single addresses).
+	// Blocked are the addresses npme blocked in the range (reasons rule:*, auto, honeypot:*; single addresses; fleet
+	// copies count on the instance that made the block).
 	Blocked int64
 	// Pushed: blocked addresses with a CrowdSec history row of origin class npme that lasted until the block or later.
 	Pushed int64

@@ -4368,6 +4368,13 @@ components:
         lapi_key:
           description: History key of that Local API and origin filter
           type: string
+        origins:
+          description: Top 10 origin classes (who made the decisions)
+          items:
+            $ref: "#/components/schemas/CrowdsecOriginBody"
+          type:
+            - array
+            - "null"
         scenarios:
           description: Top 10 scenarios
           items:
@@ -4395,6 +4402,7 @@ components:
         - bans_over_time
         - countries
         - scenarios
+        - origins
         - asns
         - hosts
       type: object
@@ -4606,6 +4614,22 @@ components:
         - appsec_blocks
         - captcha_solved
         - captcha_failed
+      type: object
+    CrowdsecOriginBody:
+      additionalProperties: false
+      properties:
+        count:
+          description: Decision episodes active in the range
+          format: int64
+          type: integer
+        origin_class:
+          description: capi, crowdsec, cscli, console, npme, lists:<name> or other
+          examples:
+            - capi
+          type: string
+      required:
+        - origin_class
+        - count
       type: object
     CrowdsecPointBody:
       additionalProperties: false
@@ -14047,7 +14071,7 @@ components:
           format: int64
           type: integer
         blocked:
-          description: Addresses npme blocked in the range (reasons rule:*, auto, honeypot:*, fleet:*; single addresses)
+          description: Addresses npme blocked in the range (reasons rule:*, auto, honeypot:*; single addresses; copies of fleet blocks count only on the instance that made the block)
           format: int64
           type: integer
         came_back:

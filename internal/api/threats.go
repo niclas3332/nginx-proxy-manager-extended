@@ -60,7 +60,7 @@ type threatsRuleBody struct {
 type threatsFunnelBody struct {
 	Detected                     int64  `json:"detected" doc:"Addresses with a rule hit or an address-rule block"`
 	Watched                      int64  `json:"watched" doc:"Detected addresses on the watch list now"`
-	Blocked                      int64  `json:"blocked" doc:"Addresses npme blocked in the range (reasons rule:*, auto, honeypot:*, fleet:*; single addresses)"`
+	Blocked                      int64  `json:"blocked" doc:"Addresses npme blocked in the range (reasons rule:*, auto, honeypot:*; single addresses; copies of fleet blocks count only on the instance that made the block)"`
 	Pushed                       int64  `json:"pushed" doc:"Blocked addresses with a CrowdSec decision of origin class npme that lasted until the block or later"`
 	Banned                       int64  `json:"banned" doc:"Blocked addresses with any CrowdSec decision that lasted until the block or later"`
 	CameBack                     int64  `json:"came_back" doc:"Blocked addresses with a request after one of their blocks ended"`

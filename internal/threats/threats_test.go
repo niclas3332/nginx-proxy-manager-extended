@@ -215,6 +215,8 @@ func TestDetectionFunnelProfile(t *testing.T) {
 		f.block(d, "rule:host_sweep", now.Add(-day), time.Time{}, time.Time{})
 		f.block("203.0.113.5", "manual", now.Add(-day), time.Time{}, time.Time{})
 		f.block("198.51.100.0/24", "rule:attack_paths", now.Add(-day), time.Time{}, time.Time{})
+		// F: only a copy of a fleet block another instance made: counted there, not here (a fleet view adds the instances up)
+		f.block("203.0.113.6", "fleet:attack_paths", now.Add(-day), time.Time{}, time.Time{})
 		// a normal visitor and a truncated address
 		f.row(now.Add(-time.Hour), "203.0.113.9", 200, 0, 0, "/", "Mozilla/5.0")
 		f.row(now.Add(-time.Hour), "192.0.2.0/24", 404, 0, analytics.RuleAttackPaths, "/.git", "")

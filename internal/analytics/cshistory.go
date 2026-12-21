@@ -667,6 +667,7 @@ type CSSummary struct {
 	BansOverTime []CSSeries
 	Countries    []CSCount // decisions active in the range by country
 	Scenarios    []CSCount
+	Origins      []CSCount // decisions active in the range by origin class (capi, crowdsec, cscli, lists:<name>, npme, …)
 	ASNs         []CSASNCount
 	Hosts        []CSCount // hosts by requests refused by CrowdSec markers ("_" = default server)
 }
@@ -741,7 +742,7 @@ func (h *CSHistory) Summary(ctx context.Context, from, to time.Time, step string
 		return CSSummary{}, &hosts.ValidationError{Field: "from", Reason: "must be before to"}
 	}
 	out := CSSummary{From: f, To: t, Step: step, BansOverTime: []CSSeries{}, Countries: []CSCount{}, Scenarios: []CSCount{},
-		ASNs: []CSASNCount{}, Hosts: []CSCount{}}
+		Origins: []CSCount{}, ASNs: []CSASNCount{}, Hosts: []CSCount{}}
 	err := csRun(ctx, func(ctx context.Context) error {
 		k := &out.KPIs
 		if err := h.db.R.QueryRowContext(ctx, h.db.Rebind(`SELECT COUNT(*) FROM an_cs_decisions WHERE ended_at = 0 AND until_ms > ?
@@ -815,6 +816,9 @@ GROUP BY `+col+` ORDER BY 2 DESC, 1 LIMIT `+strconv.Itoa(csTop), []any{t, f, f},
 			return err
 		}
 		if err := top("scenario", &out.Scenarios); err != nil {
+			return err
+		}
+		if err := top("origin_class", &out.Origins); err != nil {
 			return err
 		}
 		if err := h.each(ctx, `SELECT d.asn, COALESCE(MAX(a.org), ''), COUNT(*) FROM an_cs_decisions d LEFT JOIN an_asns a ON a.asn = d.asn

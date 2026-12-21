@@ -51,6 +51,10 @@ export type MergedAnalytics = {
   }[];
   countries: { country: string; count: number }[];
   scenarios: { scenario: string; count: number }[];
+  /** Decisions by origin class (who made them), once per Local API. */
+  origins: { origin_class: string; count: number }[];
+  /** Local APIs that more than one instance pulls from: their decisions are counted once, not per instance. */
+  sharedLAPIs: { instances: string[] }[];
   asns: { asn: number; org: string; count: number }[];
   hosts: HostCount[];
 };
@@ -85,6 +89,7 @@ export function mergeAnalytics(
   const classes = new Map<string, Map<number, number>>();
   const countries = new Map<string, number>();
   const scenarios = new Map<string, number>();
+  const origins = new Map<string, number>();
   const asns = new Map<number, { org: string; count: number }>();
   for (const a of once) {
     for (const s of a.bans_over_time ?? []) {
@@ -96,6 +101,8 @@ export function mergeAnalytics(
       countries.set(c.country, (countries.get(c.country) ?? 0) + c.count);
     for (const s of a.scenarios ?? [])
       scenarios.set(s.scenario, (scenarios.get(s.scenario) ?? 0) + s.count);
+    for (const o of a.origins ?? [])
+      origins.set(o.origin_class, (origins.get(o.origin_class) ?? 0) + o.count);
     for (const x of a.asns ?? []) {
       const cur = asns.get(x.asn);
       asns.set(x.asn, {
@@ -118,6 +125,12 @@ export function mergeAnalytics(
         count: h.count,
       });
   }
+  const byKey = new Map<string, string[]>();
+  for (const a of list) {
+    if (!a.lapi_key) continue;
+    byKey.set(a.lapi_key, [...(byKey.get(a.lapi_key) ?? []), a._instanceName]);
+  }
+  const sharedLAPIs = [...byKey.values()].filter((n) => n.length > 1).map((instances) => ({ instances }));
   const first = list[0];
   return {
     from: first.from,
@@ -141,6 +154,13 @@ export function mergeAnalytics(
         count,
       })),
     ),
+    origins: top(
+      [...origins.entries()].map(([origin_class, count]) => ({
+        origin_class,
+        count,
+      })),
+    ),
+    sharedLAPIs,
     asns: top(
       [...asns.entries()].map(([asn, v]) => ({
         asn,

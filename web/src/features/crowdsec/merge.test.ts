@@ -28,6 +28,7 @@ function analytics(
     bans_over_time: [{ origin_class: "capi", points: [{ t: 0, count: 4 }] }],
     countries: [{ country: "DE", count: 6 }],
     scenarios: [{ scenario: "crowdsecurity/ssh-bf", count: 6 }],
+    origins: [{ origin_class: "capi", count: 6 }],
     asns: [{ asn: 64500, org: "Example", count: 6 }],
     hosts: [{ host_id: "h1", count: 100 }],
   };
@@ -52,6 +53,8 @@ describe("mergeAnalytics", () => {
     expect(m.bansOverTime[0].points).toEqual([{ t: 0, count: 4 }]);
     expect(m.countries).toEqual([{ country: "DE", count: 6 }]);
     expect(m.hosts.map((h) => h.instanceName)).toEqual(["A", "B"]);
+    expect(m.origins).toEqual([{ origin_class: "capi", count: 6 }]);
+    expect(m.sharedLAPIs).toEqual([{ instances: ["A", "B"] }]);
   });
   it("adds the decisions of instances with different lapi_keys", () => {
     const m = mergeAnalytics([
@@ -62,6 +65,8 @@ describe("mergeAnalytics", () => {
     expect(m.kpis.refused).toBe(200);
     expect(m.bansOverTime[0].points).toEqual([{ t: 0, count: 8 }]);
     expect(m.countries).toEqual([{ country: "DE", count: 12 }]);
+    expect(m.origins).toEqual([{ origin_class: "capi", count: 12 }]);
+    expect(m.sharedLAPIs).toEqual([]);
   });
   it("returns null without answers", () => {
     expect(mergeAnalytics([])).toBeNull();
