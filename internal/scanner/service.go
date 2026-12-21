@@ -992,6 +992,10 @@ func (s *Service) UpdateSettings(ctx context.Context, actor authz.Principal, ip 
 		s.cfgMu.Unlock()
 		return Settings{}, ErrFleetManaged
 	}
+	if err := s.checkRatesLocked("request_rate.rate", effective(in, s.fleet, s.off).RequestRate); err != nil {
+		s.cfgMu.Unlock()
+		return Settings{}, err
+	}
 	if dryRun {
 		s.cfgMu.Unlock()
 		return in, nil

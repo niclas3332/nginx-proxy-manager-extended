@@ -2,10 +2,12 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
 )
 
 func TestScannerEndpoints(t *testing.T) {
@@ -138,5 +140,33 @@ func TestScannerRulesOps(t *testing.T) {
 	reader := tokenWith(t, f, authz.Grant{Scope: authz.ScopeHostsRead, Kind: authz.KindAll, ID: "*"})
 	if rec := f.do("PUT", "/api/v1/hosts/"+id+"/crowdsec-appsec", `{"enabled":true}`, reader, ""); rec.Code != 403 {
 		t.Fatalf("AppSec without hosts:write: %d %s", rec.Code, rec.Body)
+	}
+}
+
+// TestScannerSettingsTooManyRates: a settings change that would need a 17th distinct request rate with the current
+// hosts answers 422 invalid_input with a hint, also as a dry run.
+func TestScannerSettingsTooManyRates(t *testing.T) {
+	f := newFixture(t)
+	cookie, csrf := f.sessionCookie(t), map[string]string{"X-NPME-Request": "1"}
+	var st hosts.State
+	for i := 1; i <= 16; i++ {
+		st.Hosts = append(st.Hosts, hosts.Host{ID: fmt.Sprintf("h%d", i), Kind: hosts.KindProxy, Enabled: true,
+			Limits: hosts.HostLimits{Rate: hosts.LimitSetting{Mode: hosts.LimitOwn, Value: i}}})
+	}
+	f.deps.Scanner.SetHosts(st)
+	body := `{"enabled":true,"threshold":5,"window_minutes":10,"block_minutes":1440,"escalate":true,"not_found_threshold":0,` +
+		`"never_block_private":true,"allow_cidrs":[],"builtin_patterns":true,"custom_patterns":[],` +
+		`"request_rate":{"enabled":true,"rate":50,"burst":1000,"upstream_concurrency":0,"conn_per_address":0,` +
+		`"total":{"enabled":false,"rate":200,"burst":2000}}}`
+	for _, path := range []string{"/api/v1/settings/scanner?dry_run=true", "/api/v1/settings/scanner"} {
+		rec := f.do("PUT", path, body, csrf, cookie)
+		m := decode(t, rec)
+		if rec.Code != 422 || m["code"] != "invalid_input" || !strings.Contains(m["detail"].(string), "Too many different request rates") ||
+			!strings.Contains(m["hint"].(string), "already in use") {
+			t.Fatalf("PUT %s: %d %v", path, rec.Code, m)
+		}
+	}
+	if rec := f.do("PUT", "/api/v1/settings/scanner?dry_run=true", strings.Replace(body, `"rate":50`, `"rate":16`, 1), csrf, cookie); rec.Code != 200 {
+		t.Fatalf("a rate in use: %d %s", rec.Code, rec.Body)
 	}
 }

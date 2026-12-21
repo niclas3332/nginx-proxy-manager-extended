@@ -2,11 +2,13 @@ package scanner
 
 import (
 	"cmp"
+	"errors"
 	"net/netip"
 	"slices"
 	"time"
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/analytics"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/nginx"
 )
 
 // DoS protection (F6 Task 18): nginx limits the request rate per address and host (429, log field blk "rate") and the
@@ -24,6 +26,27 @@ const (
 	// limitedKeyDefault is the counter key of the default server (no host ID).
 	limitedKeyDefault = ""
 )
+
+// ErrTooManyRates is joined to the *hosts.ValidationError of a request rate change that would need more than
+// nginx.MaxRateZones distinct rates with the current hosts (every later nginx render would fail).
+var ErrTooManyRates = errors.New("scanner: too many different request rates")
+
+// checkRatesLocked reports ErrTooManyRates (joined with a *hosts.ValidationError for field) when the request rate rule
+// r with the current hosts needs more than nginx.MaxRateZones rate zones. The caller holds cfgMu (s.state).
+func (s *Service) checkRatesLocked(field string, r RateRule) error {
+	if nginx.RateZones(s.state.Hosts, r.Limits()) > nginx.MaxRateZones {
+		return errors.Join(ErrTooManyRates, nginx.TooManyRates(field))
+	}
+	return nil
+}
+
+// CheckFleetRules reports ErrTooManyRates when r as the fleet's rules (with this instance's overrides) would need more
+// distinct request rates than nginx allows with the current hosts; the fleet then refuses the copy like an invalid one.
+func (s *Service) CheckFleetRules(r Rules) error {
+	s.cfgMu.Lock()
+	defer s.cfgMu.Unlock()
+	return s.checkRatesLocked("request_rate.rate", effective(s.cfg.Load().set, &r, s.off).RequestRate)
+}
 
 // rateCount is the number of 429s of one address in one minute (unix minute).
 type rateCount struct {

@@ -2,10 +2,12 @@ package fleet
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 
 	fleetstore "github.com/niclas3332/nginx-proxy-manager-extended/internal/fleet/store"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/scanner"
 )
 
@@ -96,6 +98,16 @@ func (a *ShareApplier) applyRules(ctx context.Context, sr SharedRules) (skip str
 	r := *cloneRules(sr.Rules)
 	if verr := r.Normalize(); verr != nil {
 		return fmt.Sprintf("%s %q: the rules are invalid: %s", skipLabel(KindRules), RulesName, cut(verr.Error(), 200)), nil
+	}
+	if a.o.CheckRules != nil {
+		if cerr := a.o.CheckRules(r); cerr != nil {
+			var verr *hosts.ValidationError
+			msg := cerr.Error()
+			if errors.As(cerr, &verr) {
+				msg = verr.Error()
+			}
+			return fmt.Sprintf("%s %q: the rules are invalid here: %s", skipLabel(KindRules), RulesName, cut(msg, 200)), nil
+		}
 	}
 	allowed, known := a.allowRight(ctx)
 	switch {

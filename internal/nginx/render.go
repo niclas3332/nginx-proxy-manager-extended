@@ -1055,6 +1055,31 @@ func validGlobalLimits(l Limits) error {
 	return nil
 }
 
+// TooManyRates is the error of more than MaxRateZones distinct request rates, for field.
+func TooManyRates(field string) *hosts.ValidationError {
+	return &hosts.ValidationError{Field: field, Reason: fmt.Sprintf(
+		"Too many different request rates: at most %d (the default rate and the own rates of the hosts); use a rate another host uses", MaxRateZones)}
+}
+
+// RateZones returns the number of distinct request rates (one zone each) a render of hs with the global limits l
+// uses: the global rate while it is on (the plain-HTTP default server always uses it) and the own rates of the enabled
+// proxy, site and app hosts. It counts like the renderer, so a change can be checked before it is stored.
+func RateZones(hs []hosts.Host, l Limits) int {
+	rates := map[int]bool{}
+	if l.Enabled {
+		rates[l.Rate] = true
+	}
+	for _, h := range hs {
+		if !h.Enabled || (h.Kind != hosts.KindProxy && h.Kind != hosts.KindSite && h.Kind != hosts.KindApp) {
+			continue
+		}
+		if h.Limits.Rate.Mode == hosts.LimitOwn {
+			rates[h.Limits.Rate.Value] = true
+		}
+	}
+	return len(rates)
+}
+
 // Limits are the global DoS defaults (the scanner rule request_rate) the config is rendered with (hosts.State.Limits).
 type Limits = hosts.GlobalLimits
 
@@ -1098,8 +1123,7 @@ func (r *renderer) hostLimits(h hosts.Host) serverLimits {
 // rates is a *hosts.ValidationError.
 func (r *renderer) limitsView() (*limitsView, error) {
 	if len(r.rates) > MaxRateZones {
-		return nil, &hosts.ValidationError{Field: "limits.rate.value", Reason: fmt.Sprintf(
-			"Too many different request rates: at most %d (the default rate and the own rates of the hosts); use a rate another host uses", MaxRateZones)}
+		return nil, TooManyRates("limits.rate.value")
 	}
 	total := 0
 	if r.st.Limits.Total {

@@ -230,6 +230,9 @@ type updateScannerSettingsOutput struct {
 func scannerError(ctx context.Context, d Deps, err error) error {
 	var verr *hosts.ValidationError
 	switch {
+	case errors.Is(err, scanner.ErrTooManyRates) && errors.As(err, &verr):
+		return Err(http.StatusUnprocessableEntity, "invalid_input", verr.Field+": "+verr.Reason,
+			"Use a request rate that is already in use (the global rate or an own rate of a host), or give some hosts the same own rate first.")
 	case errors.Is(err, scanner.ErrNotBlockable):
 		return Err(http.StatusUnprocessableEntity, "ip_not_blockable",
 			"This address is never blocked: loopback, trusted proxy, allow list or private network.",
@@ -590,6 +593,7 @@ func registerScanner(h huma.API, d Deps) {
 		Description: "Replaces all settings and returns the saved settings (patterns lowercased, allow_cidrs canonical); with dry_run=true it only " +
 			"validates them and saves nothing. A rule object (host_sweep, default_server, no_user_agent, user_agents, request_rate, rate_limit) that is left out keeps its stored value. " +
 			"A change of request_rate re-renders the nginx config in the background (nginx -t and a reload; a config nginx rejects keeps the old one and raises nginx.reload_failed). " +
+			"A change that would need more than 16 different request rates (the global rate and the own rates of the hosts) answers 422 invalid_input, also as a dry run. " +
 			"While this instance uses the rules shared by the fleet controller, a change of a rule field is 409 fleet_managed " +
 			"(never_block_private and allow_cidrs stay editable). Takes effect at once. Recorded in the audit log as settings.scanner_updated.",
 	}, OpMeta{Scope: authz.ScopeSettingsWrite}, func(ctx context.Context, in *updateScannerSettingsInput) (*updateScannerSettingsOutput, error) {
@@ -601,6 +605,9 @@ func registerScanner(h huma.API, d Deps) {
 		saved, err := d.Scanner.UpdateSettings(ctx, p, in.ip, scannerSettingsOf(in.Body, cur), in.DryRun)
 		if errors.Is(err, scanner.ErrFleetManaged) {
 			return nil, fleetRulesManaged()
+		}
+		if errors.Is(err, scanner.ErrTooManyRates) {
+			return nil, scannerError(ctx, d, err)
 		}
 		if err != nil {
 			return nil, errorSettingsError(ctx, d, "update scanner settings", err)
@@ -697,7 +704,7 @@ func registerScannerRules(h huma.API, d Deps) {
 		Description: "Replaces the list of rules turned off on this instance while it uses the rules shared by the fleet controller " +
 			"(attack_paths turns off every path pattern, many_404s the 404 threshold, request_rate the global DoS defaults and the total (own host values stay), " +
 			"rate_limit the flood ban, the others their rule). Without shared rules: 409 fleet_not_managed. " +
-			"An unknown rule ID is 422 invalid_input. Recorded in the audit log as scanner.rule_overrides_updated. Needs settings:write on all resources.",
+			"An unknown rule ID is 422 invalid_input, and so is a change that would need more than 16 different request rates (also as a dry run). Recorded in the audit log as scanner.rule_overrides_updated. Needs settings:write on all resources.",
 	}, OpMeta{Scope: settings}, func(ctx context.Context, in *updateScannerRuleOverridesInput) (*updateScannerRuleOverridesOutput, error) {
 		if err := requireGlobal(ctx, settings); err != nil {
 			return nil, err

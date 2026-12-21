@@ -536,6 +536,10 @@ func (s *Service) SetRuleOverrides(ctx context.Context, actor authz.Principal, i
 		s.cfgMu.Unlock()
 		return ErrNoFleetRules
 	}
+	if err := s.checkRatesLocked("off", effective(s.cfg.Load().set, s.fleet, list).RequestRate); err != nil {
+		s.cfgMu.Unlock()
+		return err
+	}
 	if dryRun {
 		s.cfgMu.Unlock()
 		return nil

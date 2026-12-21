@@ -25225,7 +25225,7 @@ paths:
         - scanner
   /api/v1/scanner/rules/overrides:
     put:
-      description: "Replaces the list of rules turned off on this instance while it uses the rules shared by the fleet controller (attack_paths turns off every path pattern, many_404s the 404 threshold, request_rate the global DoS defaults and the total (own host values stay), rate_limit the flood ban, the others their rule). Without shared rules: 409 fleet_not_managed. An unknown rule ID is 422 invalid_input. Recorded in the audit log as scanner.rule_overrides_updated. Needs settings:write on all resources."
+      description: "Replaces the list of rules turned off on this instance while it uses the rules shared by the fleet controller (attack_paths turns off every path pattern, many_404s the 404 threshold, request_rate the global DoS defaults and the total (own host values stay), rate_limit the flood ban, the others their rule). Without shared rules: 409 fleet_not_managed. An unknown rule ID is 422 invalid_input, and so is a change that would need more than 16 different request rates (also as a dry run). Recorded in the audit log as scanner.rule_overrides_updated. Needs settings:write on all resources."
       operationId: update-scanner-rule-overrides
       parameters:
         - description: Validate the overrides without saving them
@@ -26274,7 +26274,7 @@ paths:
       tags:
         - scanner
     put:
-      description: Replaces all settings and returns the saved settings (patterns lowercased, allow_cidrs canonical); with dry_run=true it only validates them and saves nothing. A rule object (host_sweep, default_server, no_user_agent, user_agents, request_rate, rate_limit) that is left out keeps its stored value. A change of request_rate re-renders the nginx config in the background (nginx -t and a reload; a config nginx rejects keeps the old one and raises nginx.reload_failed). While this instance uses the rules shared by the fleet controller, a change of a rule field is 409 fleet_managed (never_block_private and allow_cidrs stay editable). Takes effect at once. Recorded in the audit log as settings.scanner_updated.
+      description: Replaces all settings and returns the saved settings (patterns lowercased, allow_cidrs canonical); with dry_run=true it only validates them and saves nothing. A rule object (host_sweep, default_server, no_user_agent, user_agents, request_rate, rate_limit) that is left out keeps its stored value. A change of request_rate re-renders the nginx config in the background (nginx -t and a reload; a config nginx rejects keeps the old one and raises nginx.reload_failed). A change that would need more than 16 different request rates (the global rate and the own rates of the hosts) answers 422 invalid_input, also as a dry run. While this instance uses the rules shared by the fleet controller, a change of a rule field is 409 fleet_managed (never_block_private and allow_cidrs stay editable). Takes effect at once. Recorded in the audit log as settings.scanner_updated.
       operationId: update-scanner-settings
       parameters:
         - description: Validate the settings without saving them

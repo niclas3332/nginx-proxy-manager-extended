@@ -901,6 +901,9 @@ type ShareApplierOptions struct {
 	// Rules gets the blocking rules copy (validated) and the name of the controller that shares it after every change
 	// (nil, "" when the copy is gone); the server sets scanner.SetFleetRulesFrom. nil = none.
 	Rules func(r *scanner.Rules, controller string)
+	// CheckRules refuses a blocking rules copy this instance cannot use (scanner.CheckFleetRules: more distinct request
+	// rates than nginx allows); the held copy stays. nil = no check.
+	CheckRules func(r scanner.Rules) error
 	// ClearRuleOverrides deletes this instance's rule overrides when the fleet ends (scanner.ClearRuleOverrides).
 	// nil = none.
 	ClearRuleOverrides func(ctx context.Context) error

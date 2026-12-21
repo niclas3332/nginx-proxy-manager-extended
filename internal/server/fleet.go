@@ -123,6 +123,7 @@ func newFleet(ctx context.Context, d fleetDeps) *fleet.Service {
 		// The blocking rules copy replaces the rule fields of the local settings (the start applied the stored copy
 		// with fleet.RulesAtStart); the fleet reset drops it and the rule overrides.
 		Rules:              d.scanner.SetFleetRulesFrom,
+		CheckRules:         d.scanner.CheckFleetRules, // a copy with too many distinct request rates is refused
 		ClearRuleOverrides: d.scanner.ClearRuleOverrides,
 		// fleet block copies (F6): scanner blocks with the fleet block's ID, released when the fleet block ends
 		Blocks: d.scanner,

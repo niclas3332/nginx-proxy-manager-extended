@@ -2,6 +2,7 @@ package fleet_test
 
 import (
 	"context"
+	"fmt"
 	"net/http/httptest"
 	"slices"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/fleet"
 	fleetstore "github.com/niclas3332/nginx-proxy-manager-extended/internal/fleet/store"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/scanner"
 )
 
@@ -38,7 +40,7 @@ func TestRulesShare(t *testing.T) {
 	in, _, instRepo := notifyOn(t, is, nil)
 	isc := scannerOn(t, is)
 	applier := fleet.NewShareApplier(fleet.ShareApplierOptions{Repo: instRepo, Notify: in, Log: quiet(),
-		Rules: isc.SetFleetRulesFrom, ClearRuleOverrides: isc.ClearRuleOverrides})
+		Rules: isc.SetFleetRulesFrom, ClearRuleOverrides: isc.ClearRuleOverrides, CheckRules: isc.CheckFleetRules})
 	m := fleet.NewMember(fleet.MemberOptions{
 		Repo: instRepo, Identity: host, Tokens: authz.NewTokens(is, time.Now), Version: "dev", Shares: applier, Log: quiet(),
 		Health: func(context.Context) fleet.Health { return fleet.Health{NginxRunning: true, DataFreeBytes: 5 << 30} },
@@ -172,6 +174,40 @@ func TestRulesShare(t *testing.T) {
 	if threshold() != 12 || !slices.ContainsFunc(state, func(c fleet.CopyState) bool { return c.Kind == fleet.KindRules && c.Hash != "bad" }) {
 		t.Fatalf("the invalid rules replaced the copy: threshold %d state %+v", threshold(), state)
 	}
+
+	// a copy that would need a 17th distinct request rate with this instance's hosts is skipped; the held copy stays
+	var many hosts.State
+	for i := 1; i <= 16; i++ {
+		many.Hosts = append(many.Hosts, hosts.Host{ID: fmt.Sprintf("h%d", i), Kind: hosts.KindProxy, Enabled: true,
+			Limits: hosts.HostLimits{Rate: hosts.LimitSetting{Mode: hosts.LimitOwn, Value: i}}})
+	}
+	isc.SetHosts(many)
+	rateOff := scanner.DefaultSettings().Rules()
+	rateOff.RequestRate.Enabled = false
+	if err := applier.Apply(ctx, fleet.ShareSet{ScannerRules: &fleet.SharedRules{Rules: rateOff, Hash: "rate-off"}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if isc.EffectiveSettings().RequestRate.Enabled {
+		t.Fatal("the copy with request_rate off was not applied")
+	}
+	rateOn := scanner.DefaultSettings().Rules() // the global 50 next to 16 own rates
+	if err := applier.Apply(ctx, fleet.ShareSet{ScannerRules: &fleet.SharedRules{Rules: rateOn, Hash: "rate-on"}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	state, skipped, err = applier.State(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(skipped, func(s string) bool {
+		return strings.HasPrefix(s, `Rules "Blocking rules": the rules are invalid here: `) && strings.Contains(s, "Too many different request rates")
+	}) {
+		t.Fatalf("skipped %q", skipped)
+	}
+	if isc.EffectiveSettings().RequestRate.Enabled ||
+		!slices.ContainsFunc(state, func(c fleet.CopyState) bool { return c.Kind == fleet.KindRules && c.Hash == "rate-off" }) {
+		t.Fatalf("the copy with too many rates replaced the held one: state %+v", state)
+	}
+	isc.SetHosts(hosts.State{})
 
 	// the controller removal: own rules, no overrides, no copy
 	if err := m.RemoveController(ctx, userActor.Principal); err != nil {
