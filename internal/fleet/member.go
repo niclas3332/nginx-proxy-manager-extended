@@ -110,8 +110,8 @@ type MemberOptions struct {
 	BackoffMin     time.Duration // first peer redial delay; default 1 s
 	BackoffMax     time.Duration // default 60 s
 	StableAfter    time.Duration // a peer connection up this long resets the backoff; default 30 s
-	// RefusedBackoff is the wait after a peer refused this instance (key not accepted, not open, rate limited);
-	// default 5 min
+	// RefusedBackoff is the wait after a peer refused this instance (key not accepted, not open, rate limited) once
+	// the quick tries are used up (refusedQuickTries); default 5 min
 	RefusedBackoff time.Duration
 }
 

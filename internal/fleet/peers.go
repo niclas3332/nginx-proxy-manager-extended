@@ -21,6 +21,13 @@ const (
 	maxHeartbeatLine      = 64 << 10
 	heartbeatWriteTimeout = 15 * time.Second
 	peerOpenTimeout       = 15 * time.Second
+	// refusedQuickTries: after the dialer started or after its last connection, this many refusals are retried with
+	// the normal backoff (BackoffMin doubling) before RefusedBackoff applies. The controller pushes a new peer list to
+	// every instance at about the same time, so the first dial to a new peer is often refused only because that peer
+	// does not have the list with this instance yet; without the quick tries the new peer stays unconnected (no
+	// heartbeats, its peer addresses unprotected, see peeraddrs.go) for RefusedBackoff. 4 tries = at most 5 refused
+	// connects per dialer start, half of the peer's limit per address and key (connectMaxPerKey).
+	refusedQuickTries = 4
 )
 
 // peerDialer keeps the outgoing connection to one peer.
@@ -67,10 +74,12 @@ func (m *Member) syncDialers(ctx context.Context, dialers map[string]*peerDialer
 }
 
 // dialPeer connects to one peer with backoff until ctx ends. A peer that cannot be reached counts as
-// unreachable (it may be in another network); only the first failure in a row is logged as a warning.
+// unreachable (it may be in another network); only the first failure in a row is logged as a warning. A peer that
+// refuses this instance is retried refusedQuickTries times with the normal backoff, then after RefusedBackoff.
 func (m *Member) dialPeer(ctx context.Context, p Peer) {
 	var backoff time.Duration
 	warned := false
+	quick := 0 // refusals retried with the normal backoff since the start or the last connection
 	for ctx.Err() == nil {
 		dctx, cancel := context.WithTimeout(ctx, dialTimeout)
 		var reached atomic.Pointer[string] // the address the dial reached (peer addresses, peeraddrs.go)
@@ -100,7 +109,15 @@ func (m *Member) dialPeer(ctx context.Context, p Peer) {
 				m.o.Log.Debug("fleet: cannot reach peer", "peer", p.Name, "error", err)
 			}
 			if errors.Is(err, transport.ErrRefused) {
-				// the peer does not know this instance (yet) or rate limits it: retrying soon only adds failures
+				if quick < refusedQuickTries {
+					// the peer may not have the peer list with this instance yet (refusedQuickTries)
+					quick++
+					if !m.peerBackoff(ctx, &backoff) {
+						return
+					}
+					continue
+				}
+				// the peer does not know this instance or rate limits it: retrying soon only adds failures
 				backoff = 0
 				if !m.wait(ctx, m.o.RefusedBackoff) {
 					return
@@ -112,7 +129,7 @@ func (m *Member) dialPeer(ctx context.Context, p Peer) {
 			}
 			continue
 		}
-		warned = false
+		warned, quick = false, 0
 		up := time.Now()
 		m.servePeerConn(ctx, conn, p.ID, p.HostKey, true)
 		if time.Since(up) >= m.o.StableAfter {
