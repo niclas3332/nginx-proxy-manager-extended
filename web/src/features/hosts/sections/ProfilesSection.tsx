@@ -1,6 +1,11 @@
+import { Plus } from "lucide-react";
+import { useState } from "react";
 import { Controller } from "react-hook-form";
 import { Link } from "react-router";
 import { useListPath } from "../../fleet/instance";
+import { Button } from "../../../components/ui/button";
+import { useCan } from "../../auth/useMe";
+import { ProxyProfileDialog } from "../../proxy-profiles/ProxyProfileDialog";
 import { RadioCards } from "../../../components/ui/radio-cards";
 import type { ProxyProfile } from "../api";
 import {
@@ -39,6 +44,8 @@ export function ProfilesSection({
   profiles: ProxyProfile[];
 }) {
   const listPath = useListPath();
+  const can = useCan();
+  const [adding, setAdding] = useState(false);
   const mode = form.watch("profiles");
   return (
     <Section
@@ -98,6 +105,17 @@ export function ProfilesSection({
                   {errorOf(form, "proxy_profile_ids")}
                 </p>
               )}
+              {can("settings:write", "*") && (
+                <Button variant="ghost" size="sm" className="mt-1.5" onClick={() => setAdding(true)}>
+                  <Plus aria-hidden />
+                  New proxy profile
+                </Button>
+              )}
+              <ProxyProfileDialog
+                open={adding}
+                onOpenChange={setAdding}
+                onCreated={(p) => field.onChange([...field.value.filter((x) => x !== p.id), p.id])}
+              />
             </div>
           )}
         />

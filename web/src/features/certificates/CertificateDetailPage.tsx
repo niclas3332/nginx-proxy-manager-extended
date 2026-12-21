@@ -1,5 +1,5 @@
 import { CircleAlert, LoaderCircle, RefreshCw, SearchX, TestTube, Trash2 } from "lucide-react";
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { ApiError } from "../../api/client";
 import { CodeBlock } from "../../components/CodeBlock";
@@ -18,7 +18,8 @@ import { useCan } from "../auth/useMe";
 import { useInstancePath, useListPath } from "../fleet/instance";
 import { SharedBadge, SharedNote, ShareCard } from "../fleet/ShareCard";
 import { useDNSCredentials } from "../dns-credentials/api";
-import { CheckBadge } from "../dns-credentials/CredentialCheck";
+import { CheckBadge, TestCredentialDialog } from "../dns-credentials/CredentialCheck";
+import { DNSCredentialDialog } from "../dns-credentials/DNSCredentialDialog";
 import { useHosts, type Host } from "../hosts/api";
 import { useCertificate, useDeleteCertificate, useRenewCertificate } from "./api";
 import { CertificateForm, type Source } from "./CertificateForm";
@@ -151,6 +152,8 @@ function Details({ cert, now }: { cert: Certificate; now: number }) {
   const adminLocked = Boolean(usedByAdmin) && !can("settings:write");
   const usersText = users && users.length > 0 ? users.map((h) => h.name).join(", ") : null;
   const cred = creds.data?.find((c) => c.id === cert.dns_credential_id);
+  const [fixCred, setFixCred] = useState(false);
+  const [testCred, setTestCred] = useState(false);
   const acme = cert.source === "acme";
   const copy = Boolean(cert.fleet_managed);
 
@@ -237,13 +240,21 @@ function Details({ cert, now }: { cert: Certificate; now: number }) {
             </p>
             <p className="mt-0.5 text-[13px] text-muted">
               {cred.check.checked_at ? `Tested ${formatDateTime(cred.check.checked_at)}. ` : ""}
-              Choose a working DNS credential under Edit below, or fix the values on the{" "}
-              <Link to={listPath("/dns-credentials")} className="text-accent underline-offset-2 hover:underline">
-                DNS credentials
-              </Link>{" "}
-              page and test it again.
+              Choose a working DNS credential under Edit below, or fix its values here and test it again.
             </p>
             {cred.check.error && <p className="mt-1.5 font-mono text-[12.5px] break-words">{cred.check.error}</p>}
+            {can("certs:write") && !cred.fleet_managed && (
+              <div className="mt-2 flex flex-wrap gap-2">
+                <Button size="sm" variant="secondary" onClick={() => setFixCred(true)}>
+                  Fix the values
+                </Button>
+                <Button size="sm" variant="secondary" onClick={() => setTestCred(true)}>
+                  Test again
+                </Button>
+              </div>
+            )}
+            <DNSCredentialDialog open={fixCred} onOpenChange={setFixCred} credential={cred} />
+            <TestCredentialDialog credential={testCred ? cred : null} onOpenChange={setTestCred} />
           </div>
         </div>
       )}

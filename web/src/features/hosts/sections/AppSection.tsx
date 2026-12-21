@@ -1,5 +1,10 @@
+import { Plus } from "lucide-react";
+import { useState } from "react";
 import { Controller } from "react-hook-form";
 import { Link } from "react-router";
+import { Button } from "../../../components/ui/button";
+import { useCan } from "../../auth/useMe";
+import { NewAppDialog } from "../../apps/NewAppDialog";
 import { useListPath } from "../../fleet/instance";
 import { FormField } from "../../../components/FormField";
 import { Select, type SelectOption } from "../../../components/ui/select";
@@ -38,6 +43,9 @@ export function AppSection({
   appsError: boolean;
 }) {
   const listPath = useListPath();
+  const can = useCan();
+  const [adding, setAdding] = useState(false);
+  const canCreate = can("apps:write", "app", "*");
   const appId = form.watch("app.app_id");
   const error = errorOf(form, "app.app_id");
   const options = appOptions(apps ?? []);
@@ -66,15 +74,14 @@ export function AppSection({
               {...invalidBlock(error)}
               className="rounded-lg border border-line bg-raised/50 px-3.5 py-2.5 text-[13px]"
             >
-              <p className="text-muted">
-                There are no apps yet.{" "}
-                <Link
-                  to={listPath("/apps")}
-                  className="font-medium text-accent hover:underline"
-                >
-                  Create an app first
-                </Link>
-                , then come back to add the host.
+              <p className="flex flex-wrap items-center gap-2 text-muted">
+                There are no apps yet.
+                {canCreate && (
+                  <Button size="sm" onClick={() => setAdding(true)}>
+                    <Plus aria-hidden />
+                    New app
+                  </Button>
+                )}
               </p>
               {error && <p className="mt-1 text-danger">{error}</p>}
             </div>
@@ -115,6 +122,19 @@ export function AppSection({
             </FormField>
           )
         }
+      />
+      {canCreate && !empty && !appsError && (
+        <div className="-mt-2">
+          <Button variant="ghost" size="sm" onClick={() => setAdding(true)}>
+            <Plus aria-hidden />
+            New app
+          </Button>
+        </div>
+      )}
+      <NewAppDialog
+        open={adding}
+        onOpenChange={setAdding}
+        onCreated={(x) => form.setValue("app.app_id", x.id, { shouldDirty: true, shouldValidate: true })}
       />
       <div className="space-y-4 border-t border-line pt-4">
         <SwitchField

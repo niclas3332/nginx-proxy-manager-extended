@@ -28,6 +28,18 @@ export type { SettingField } from "./settingsOverview";
 /** Inside the edit panel of one instance: the card's form must not show the All view again. */
 const OneInstance = createContext(false);
 
+/**
+ * A settings card's form of exactly one instance outside the Settings page (e.g. a dialog opened from a page that
+ * needs the setting): never the All overview, requests go to instance.
+ */
+export function OneInstanceSettings({ instance, children }: { instance: InstanceRef; children: ReactNode }) {
+  return (
+    <OneInstance.Provider value={true}>
+      <InstanceProvider value={instance}>{children}</InstanceProvider>
+    </OneInstance.Provider>
+  );
+}
+
 /** All selected on a controller and no single instance around (provider or edit panel): show every instance. */
 export function useFleetAll(): boolean {
   const inst = useInstance();

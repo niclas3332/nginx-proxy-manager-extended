@@ -644,7 +644,7 @@ const fleetApply: ApplySpec<CrowdSecSettings> = {
     ),
 };
 
-function CrowdSecBody() {
+export function CrowdSecBody() {
   const can = useCan();
   const settings = useCrowdSecSettings();
   return (

@@ -202,7 +202,7 @@ const fleetApply: ApplySpec<SecuritySettings> = {
     saveSecuritySettings({ enabled: s.enabled, event_min_severity: s.event_min_severity, event_dev: s.event_dev, exclude_packages: s.exclude_packages ?? [] }, inst),
 };
 
-function SecuritySettingsBody() {
+export function SecuritySettingsBody() {
   const can = useCan();
   const settings = useSecuritySettings();
   return (

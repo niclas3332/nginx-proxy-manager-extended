@@ -1,6 +1,5 @@
 import { RotateCw, ShieldCheck } from "lucide-react";
 import { useState, type ReactNode } from "react";
-import { Link } from "react-router";
 import { ApiError, unwrap } from "../../api/client";
 import { qk } from "../../api/keys";
 import type { components } from "../../api/schema";
@@ -17,7 +16,7 @@ import { formatDateTime, formatRelative } from "../../lib/format";
 import { toProblem } from "../../lib/problem";
 import { useCan } from "../auth/useMe";
 import { InstanceBanners } from "../fleet/InstanceBanners";
-import { InstanceProvider, listPath as listPathOf, useInstance, useListPath, type InstanceRef } from "../fleet/instance";
+import { InstanceProvider, useInstance, type InstanceRef } from "../fleet/instance";
 import { useFleetInstances, useLivePages, type ListInstance, type Tagged } from "../fleet/lists";
 import { instanceNames, instancesLabel } from "../fleet/fleetGroup";
 import { InstancesCell, PerInstanceToggle, useFleetGrouping, type FleetEntry } from "../fleet/FleetGrouping";
@@ -27,7 +26,8 @@ import { useReadOnlyInstances } from "../fleet/listUtil";
 import { skipText, useCrowdSecDecisions, type DecisionScope, type DecisionType } from "../settings/crowdsec";
 import { AllowButton } from "./AllowDialog";
 import { invalidateBlockState } from "./invalidateBlockState";
-import { machineHint, RemoveDecisionButton, useMachineLogin } from "./RemoveDecision";
+import { SettingsButton } from "../settings/SettingsDialog";
+import { RemoveDecisionButton, useMachineLogin } from "./RemoveDecision";
 
 type Decision = components["schemas"]["CrowdsecDecisionBody"];
 
@@ -260,40 +260,41 @@ function Failed({ error, retry, pending }: { error: Error; retry: () => void; pe
 
 type Filter = { ip: string; scope: DecisionScope; type: DecisionType };
 
-/** Links to Settings → CrowdSec of each instance. */
+/** "Set up <instance>" of each instance where CrowdSec is off: its CrowdSec settings open in place. */
 function OffLinks({ off }: { off: { ref: InstanceRef; name: string }[] }) {
+  const can = useCan();
+  if (!can("settings:write", "*")) return <>{off.map((i) => i.name).join(", ")}</>;
   return (
-    <>
-      {off.map((i, n) => (
-        <span key={i.ref ?? "local"}>
-          {n > 0 && ", "}
-          <Link to={listPathOf(i.ref, "/settings#crowdsec")} className="font-medium text-accent hover:underline">
-            {i.name}
-          </Link>
-        </span>
+    <span className="inline-flex flex-wrap gap-2 align-middle">
+      {off.map((i) => (
+        <SettingsButton key={i.ref ?? "local"} kind="crowdsec" instance={i.ref}>
+          Set up {i.name}
+        </SettingsButton>
       ))}
-    </>
+    </span>
   );
 }
 
 /** Decisions of the current instance, 200 per page with Previous / Next. */
 function InstanceDecisions({ f, footer }: { f: Filter; footer: ReactNode }) {
   const inst = useInstance();
-  const listPath = useListPath();
   // cursors of the pages before the current one; the last entry is the current page's cursor
   const [cursors, setCursors] = useState<string[]>([""]);
   const cursor = cursors[cursors.length - 1];
   const q = useCrowdSecDecisions(f.ip, f.scope, f.type, cursor);
-  const canWrite = useCan()("scanner:write", "*");
+  const can = useCan();
+  const canWrite = can("scanner:write", "*");
   const machine = useMachineLogin();
   return (
     <>
       {canWrite && machine === false && (
-        <p role="note" className="text-[13px] text-muted">
-          Removing a CrowdSec block needs the machine login.{" "}
-          <Link to={listPath("/settings#crowdsec")} className="font-medium text-accent hover:underline">
-            {machineHint}
-          </Link>
+        <p role="note" className="flex flex-wrap items-center gap-2 text-[13px] text-muted">
+          Removing a CrowdSec block needs the machine login (Machine ID and Machine password).
+          {can("settings:write", "*") && (
+            <SettingsButton kind="crowdsec" instance={inst}>
+              Enter the machine login
+            </SettingsButton>
+          )}
         </p>
       )}
       {q.isPending ? (
@@ -370,7 +371,8 @@ export function CrowdSecTab({
   /** All: every instance that answered has CrowdSec off. */
   allOff?: boolean;
 }) {
-  const listPath = useListPath();
+  const inst = useInstance();
+  const canSettings = useCan()("settings:write", "*");
   const fleet = useFleetInstances();
   const [ipInput, setIpInput] = useState("");
   const [f, setF] = useState<Filter>({ ip: "", scope: "", type: "" });
@@ -383,8 +385,7 @@ export function CrowdSecTab({
         title="CrowdSec is off on every instance"
         description={
           <>
-            Connect an instance to a CrowdSec Local API in its Settings → CrowdSec to block the addresses it bans:{" "}
-            <OffLinks off={off ?? []} />.
+            Connect an instance to a CrowdSec Local API to block the addresses it bans: <OffLinks off={off ?? []} />
           </>
         }
       />
@@ -395,14 +396,13 @@ export function CrowdSecTab({
       <EmptyState
         icon={<ShieldCheck />}
         title="CrowdSec is off"
-        description={
-          <>
-            Connect npme to a CrowdSec Local API in{" "}
-            <Link to={listPath("/settings#crowdsec")} className="font-medium text-accent hover:underline">
-              Settings → CrowdSec
-            </Link>{" "}
-            to block the addresses it bans.
-          </>
+        description="Connect npme to a CrowdSec Local API to block the addresses it bans."
+        action={
+          canSettings && (
+            <SettingsButton kind="crowdsec" instance={inst} size="md">
+              Set up CrowdSec
+            </SettingsButton>
+          )
         }
       />
     );
@@ -444,8 +444,7 @@ export function CrowdSecTab({
       </form>
       {merged && off && off.length > 0 && (
         <p role="note" className="text-[13px] text-muted">
-          CrowdSec is off on {off.map((i) => i.name).join(", ")}, so {off.length === 1 ? "it has" : "they have"} no decisions. Turn it on in Settings → CrowdSec:{" "}
-          <OffLinks off={off} />.
+          CrowdSec is off on {off.map((i) => i.name).join(", ")}, so {off.length === 1 ? "it has" : "they have"} no decisions. <OffLinks off={off} />
         </p>
       )}
       {merged ? (

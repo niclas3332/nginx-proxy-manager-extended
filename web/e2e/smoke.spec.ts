@@ -237,8 +237,11 @@ test.describe.serial("smoke", () => {
     await expect(nav.getByRole("link", { name: "CrowdSec", exact: true })).toHaveCount(0);
     await page.goto("/crowdsec");
     await expect(page.getByText("CrowdSec is not set up", { exact: true })).toBeVisible();
-    await page.getByRole("link", { name: "Settings → CrowdSec" }).click();
-    await expect(page).toHaveURL(/\/settings#crowdsec$/);
+    // The CrowdSec settings open in place (no detour to the Settings page).
+    await page.getByRole("button", { name: "Set up CrowdSec" }).click();
+    await expect(page.getByRole("dialog", { name: /^CrowdSec settings/ }).getByLabel("Local API URL")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page).toHaveURL(/\/crowdsec$/);
 
     // System: the current values of this instance.
     await nav.getByRole("link", { name: "System", exact: true }).click();

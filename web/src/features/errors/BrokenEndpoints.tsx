@@ -12,8 +12,9 @@ import { toProblem } from "../../lib/problem";
 import { brokenRequestsPath, brokenStatuses, brokenText, type BrokenEndpoint } from "../dashboard/attention/broken";
 import { InstanceBanners } from "../fleet/InstanceBanners";
 import { instanceFilterOf, instanceGroupOf } from "../fleet/FleetGrouping";
-import { listPath } from "../fleet/instance";
 import { useFleetInstances, type Tagged } from "../fleet/lists";
+import { useCan } from "../auth/useMe";
+import { SettingsButton } from "../settings/SettingsDialog";
 import { useBrokenEndpoints } from "./api";
 import { hostKey, hostSelection, parseHostFilter } from "./model";
 
@@ -25,6 +26,7 @@ export function BrokenEndpoints({ host, hostNames, showInstance }: { host: strin
   const { id } = parseHostFilter(host || undefined);
   const live = useBrokenEndpoints(id ?? "", hostSelection(host || undefined));
   const fleet = useFleetInstances();
+  const can = useCan();
   const q = live.query;
   const answers = q.data ?? [];
   const rows: Tagged<BrokenEndpoint>[] = answers.flatMap((a) => (a.items ?? []).map((b) => ({ ...b, _instance: a._instance, _instanceName: a._instanceName })));
@@ -76,15 +78,17 @@ export function BrokenEndpoints({ host, hostNames, showInstance }: { host: strin
       <EmptyState
         icon={<Unlink />}
         title="Broken endpoint detection is off"
-        description={`Turn it on under Settings → Error reporting${off.length > 1 ? " of each instance" : ""} to find paths that worked for real visitors and now fail.`}
+        description={`Turn it on in the error reporting settings${off.length > 1 ? " of each instance" : ""} to find paths that worked for real visitors and now fail.`}
         action={
-          <span className="flex flex-wrap justify-center gap-2">
-            {off.map((a) => (
-              <Button key={a._instance ?? "local"} asChild variant="secondary">
-                <Link to={listPath(a._instance, "/settings#errors")}>{off.length > 1 ? `Open settings of ${a._instanceName}` : "Open settings"}</Link>
-              </Button>
-            ))}
-          </span>
+          can("settings:write", "*") && (
+            <span className="flex flex-wrap justify-center gap-2">
+              {off.map((a) => (
+                <SettingsButton key={a._instance ?? "local"} kind="errors" instance={a._instance} size="md">
+                  {off.length > 1 ? `Turn it on for ${a._instanceName}` : "Turn it on"}
+                </SettingsButton>
+              ))}
+            </span>
+          )
         }
       />
     );
@@ -170,17 +174,14 @@ export function BrokenEndpoints({ host, hostNames, showInstance }: { host: strin
         <p className="text-[13px] text-muted">Not checked on {unavailable.map((a) => a._instanceName).join(", ")}: no analytics storage.</p>
       )}
       {off.length > 0 && off.length < answers.length && (
-        <p className="text-[13px] text-muted">
-          Detection is off on{" "}
-          {off.map((a, n) => (
-            <span key={a._instance ?? "local"}>
-              {n > 0 && ", "}
-              <Link to={listPath(a._instance, "/settings#errors")} className="font-medium text-accent hover:underline">
-                {a._instanceName}
-              </Link>
-            </span>
-          ))}
-          .
+        <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px] text-muted">
+          Detection is off on {off.map((a) => a._instanceName).join(", ")}.
+          {can("settings:write", "*") &&
+            off.map((a) => (
+              <SettingsButton key={a._instance ?? "local"} kind="errors" instance={a._instance} variant="ghost">
+                Turn it on for {a._instanceName}
+              </SettingsButton>
+            ))}
         </p>
       )}
       {body}

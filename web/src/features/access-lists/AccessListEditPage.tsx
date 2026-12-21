@@ -11,6 +11,7 @@ import { ProblemAlert } from "../../components/ProblemAlert";
 import { QueryState } from "../../components/QueryState";
 import { Button } from "../../components/ui/button";
 import { Card, CardContent, CardHeader } from "../../components/ui/card";
+import { Dialog, DialogContent } from "../../components/ui/dialog";
 import { Input } from "../../components/ui/input";
 import { RadioCards } from "../../components/ui/radio-cards";
 import { Select } from "../../components/ui/select";
@@ -134,7 +135,11 @@ const actionOptions = [
   { value: "deny", label: "Block" },
 ];
 
-function AccessListForm({ list, readOnly }: { list?: AccessList; readOnly: boolean }) {
+/**
+ * The access list form. onDone (inline create, e.g. from the host form): called with the saved list instead of going
+ * to the access lists page; Cancel calls onCancel.
+ */
+function AccessListForm({ list, readOnly, onDone, onCancel }: { list?: AccessList; readOnly: boolean; onDone?: (a: AccessList) => void; onCancel?: () => void }) {
   const navigate = useNavigate();
   const inst = useInstance();
   const listPath = useListPath();
@@ -174,6 +179,8 @@ function AccessListForm({ list, readOnly }: { list?: AccessList; readOnly: boole
       ref={formRef}
       noValidate
       onSubmit={(e) => {
+        // React passes events up through portals: inside a dialog the submit must not reach a form around it.
+        e.stopPropagation();
         form.clearErrors();
         return form.handleSubmit((v) => save.preview(toBody(v)), () => requestAnimationFrame(focusFirstError))(e);
       }}
@@ -383,9 +390,15 @@ function AccessListForm({ list, readOnly }: { list?: AccessList; readOnly: boole
       {!readOnly && (
         <div className="sticky bottom-0 z-10 -mx-4 flex flex-wrap items-center justify-end gap-2 border-t border-line bg-canvas/95 px-4 py-3 backdrop-blur sm:mx-0 sm:rounded-xl sm:border sm:bg-surface/95">
           <p className="mr-auto hidden text-[13px] text-muted sm:block">You see the nginx changes before anything is saved.</p>
-          <Button asChild variant="secondary">
-            <Link to={listPath("/access-lists")}>Cancel</Link>
-          </Button>
+          {onCancel ? (
+            <Button variant="secondary" onClick={onCancel}>
+              Cancel
+            </Button>
+          ) : (
+            <Button asChild variant="secondary">
+              <Link to={listPath("/access-lists")}>Cancel</Link>
+            </Button>
+          )}
           <Button type="submit" pending={save.pending && save.diff === null}>
             Preview changes
           </Button>
@@ -403,10 +416,13 @@ function AccessListForm({ list, readOnly }: { list?: AccessList; readOnly: boole
           save.confirm().then(
             (r) => {
               toast({ title: id ? "Access list saved" : "Access list created", description: r.access_list.name });
-              navigate(listPath("/access-lists"));
+              if (onDone) onDone(r.access_list);
+              else navigate(listPath("/access-lists"));
             },
             (e) => {
-              if (savedButNotLoaded(e, "access list")) navigate(listPath("/access-lists"));
+              if (!savedButNotLoaded(e, "access list")) return;
+              if (onCancel) onCancel();
+              else navigate(listPath("/access-lists"));
             },
           )
         }
@@ -466,6 +482,29 @@ function EditAccessList({ id }: { id: string }) {
         )}
       </QueryState>
     </>
+  );
+}
+
+/**
+ * "New access list" in place (host form): the whole form in a dialog on the instance of the surrounding provider;
+ * onCreated gets the new list, which the caller selects.
+ */
+export function NewAccessListDialog({ open, onOpenChange, onCreated }: { open: boolean; onOpenChange: (o: boolean) => void; onCreated: (a: AccessList) => void }) {
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent title="New access list" description={description} wide>
+        {open && (
+          <AccessListForm
+            readOnly={false}
+            onCancel={() => onOpenChange(false)}
+            onDone={(a) => {
+              onCreated(a);
+              onOpenChange(false);
+            }}
+          />
+        )}
+      </DialogContent>
+    </Dialog>
   );
 }
 

@@ -1,12 +1,15 @@
+import { useState } from "react";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
 import { Button } from "../../components/ui/button";
 import { toast } from "../../components/ui/toast";
 import { toProblem } from "../../lib/problem";
 import { useCan } from "../auth/useMe";
+import { useInstance } from "../fleet/instance";
 import { useCrowdSecSettings, useDeleteCrowdSecDecision } from "../settings/crowdsec";
+import { SettingsDialog } from "../settings/SettingsDialog";
 
 /** Text of the 409 crowdsec_machine_required hint. */
-export const machineHint = "Enter Machine ID and Machine password in Settings → CrowdSec.";
+export const machineHint = "Enter Machine ID and Machine password in the CrowdSec settings.";
 
 /** Whether the current instance's CrowdSec has the machine login that removing a decision needs (undefined = not loaded). */
 export function useMachineLogin(): boolean | undefined {
@@ -20,14 +23,25 @@ export function RemoveDecisionButton({ id, value }: { id: number; value: string 
   const can = useCan();
   const machine = useMachineLogin();
   const del = useDeleteCrowdSecDecision();
+  const inst = useInstance();
+  const [setup, setSetup] = useState(false);
   if (!can("scanner:write", "*")) return null;
   if (machine === false) {
+    // The machine login is missing: Remove opens the CrowdSec settings of this instance to enter it, then works.
     return (
-      <span title={`Removing a CrowdSec block needs the machine login. ${machineHint}`}>
-        <Button variant="secondary" size="sm" disabled aria-label={`Remove the CrowdSec block of ${value}`}>
+      <>
+        <Button
+          variant="secondary"
+          size="sm"
+          disabled={!can("settings:write", "*")}
+          title={`Removing a CrowdSec block needs the machine login. ${machineHint}`}
+          aria-label={`Remove the CrowdSec block of ${value}: enter the machine login first`}
+          onClick={() => setSetup(true)}
+        >
           Remove
         </Button>
-      </span>
+        <SettingsDialog kind="crowdsec" instance={inst} open={setup} onOpenChange={setSetup} />
+      </>
     );
   }
   return (

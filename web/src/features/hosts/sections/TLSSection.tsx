@@ -117,11 +117,14 @@ function NewCertFields({
   const creds = useDNSCredentials();
   const providers = useDNSProviders();
   const [addCred, setAddCred] = useState(false);
+  const [fixCred, setFixCred] = useState(false);
   const challenge = form.watch("new_cert.challenge");
   const credId = form.watch("new_cert.dns_credential_id");
   const wildcard = hasWildcard(domains);
   const dns = wildcard || challenge === "dns";
   const names = domains.filter((d) => d.trim() !== "");
+  const chosenCred = creds.data?.find((c) => c.id === credId);
+  const broken = chosenCred?.check.state === "invalid" ? chosenCred : undefined;
   return (
     <div className="space-y-4 rounded-lg border border-line bg-raised/40 p-4">
       <p className="text-[13px] text-muted">
@@ -199,12 +202,17 @@ function NewCertFields({
           )}
         />
       )}
-      {dns && creds.data?.find((c) => c.id === credId)?.check.state === "invalid" && (
-        <p role="alert" className="text-[13px] text-danger">
-          This login did not work at its last test: the order will fail. Choose another one or fix it on the DNS
-          credentials page.
+      {dns && broken && (
+        <p role="alert" className="flex flex-wrap items-center gap-2 text-[13px] text-danger">
+          This login did not work at its last test: the order will fail. Choose another one or fix it.
+          {can("certs:write") && (
+            <Button variant="secondary" size="sm" onClick={() => setFixCred(true)}>
+              Fix “{broken.name}”
+            </Button>
+          )}
         </p>
       )}
+      {broken && <DNSCredentialDialog open={fixCred} onOpenChange={setFixCred} credential={broken} />}
       <SwitchField
         form={form}
         name="new_cert.staging"

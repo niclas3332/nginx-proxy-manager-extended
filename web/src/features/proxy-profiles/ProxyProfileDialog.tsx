@@ -97,7 +97,7 @@ function SwitchRow({ label, help, checked, onChange }: { label: string; help: Re
   );
 }
 
-function ProfileForm({ profile, onDone }: { profile?: ProxyProfile; onDone: () => void }) {
+function ProfileForm({ profile, onDone }: { profile?: ProxyProfile; onDone: (saved?: ProxyProfile) => void }) {
   const id = profile?.id;
   const inst = useInstance();
   const all = useProxyProfiles();
@@ -134,7 +134,15 @@ function ProfileForm({ profile, onDone }: { profile?: ProxyProfile; onDone: () =
     });
 
   return (
-    <form noValidate onSubmit={form.handleSubmit(onSubmit)} className="space-y-5">
+    <form
+      noValidate
+      onSubmit={(e) => {
+        // React passes events up through portals: from a dialog inside the host form the submit must stop here.
+        e.stopPropagation();
+        return form.handleSubmit(onSubmit)(e);
+      }}
+      className="space-y-5"
+    >
       {guard.stale && <StaleNote what="profile" onReload={guard.reload} />}
       <FormField label="Name" required help="Shown on hosts when you choose which profiles apply." error={err("name")}>
         <Input autoFocus placeholder="Office router" {...form.register("name", { validate: (v) => v.trim() !== "" || "Enter a name." })} />
@@ -227,7 +235,7 @@ function ProfileForm({ profile, onDone }: { profile?: ProxyProfile; onDone: () =
                 title: id ? "Proxy profile saved" : "Proxy profile created",
                 description: savedProfileNote(r.proxy_profile.name, r.proxy_profile.enabled === true),
               });
-              onDone();
+              onDone(r.proxy_profile);
             },
             (e) => {
               if (savedButNotLoaded(e, "proxy profile")) onDone();
@@ -244,10 +252,13 @@ export function ProxyProfileDialog({
   open,
   onOpenChange,
   profile,
+  onCreated,
 }: {
   open: boolean;
   onOpenChange: (o: boolean) => void;
   profile?: ProxyProfile;
+  /** Inline create (host form): the profile is created on the surrounding instance (no "Runs on") and handed over. */
+  onCreated?: (p: ProxyProfile) => void;
 }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -257,8 +268,15 @@ export function ProxyProfileDialog({
       >
         {/* Remount per opened object; a background refetch of the same object does not reset the form. */}
         {open && (
-          <RunsOnBody create={!profile}>
-            <ProfileForm key={profile?.id ?? "new"} profile={profile} onDone={() => onOpenChange(false)} />
+          <RunsOnBody create={!profile && !onCreated}>
+            <ProfileForm
+              key={profile?.id ?? "new"}
+              profile={profile}
+              onDone={(p) => {
+                if (p && !profile) onCreated?.(p);
+                onOpenChange(false);
+              }}
+            />
           </RunsOnBody>
         )}
       </DialogContent>

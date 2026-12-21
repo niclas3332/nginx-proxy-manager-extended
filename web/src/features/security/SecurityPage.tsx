@@ -14,12 +14,14 @@ import { Skeleton } from "../../components/ui/skeleton";
 import { toast } from "../../components/ui/toast";
 import { formatDateTime, formatRelative } from "../../lib/format";
 import { toProblem } from "../../lib/problem";
+import { clientFor, unwrap, type Problem } from "../../api/client";
+import { SettingsButton } from "../settings/SettingsDialog";
 import { useCan } from "../auth/useMe";
 import { InstanceBanners } from "../fleet/InstanceBanners";
-import { InstanceProvider } from "../fleet/instance";
+import { InstanceProvider, type InstanceRef } from "../fleet/instance";
 import { useFleetInstances, useSelection, type Tagged } from "../fleet/lists";
 import { useReadOnlyInstances } from "../fleet/listUtil";
-import { useScanSecurity, useSecurityFindings, useSecurityOverviews, type FindingFilter, type SecurityOverview } from "./api";
+import { saveSecuritySettings, useScanSecurity, useSecurityFindings, useSecurityOverviews, type FindingFilter, type SecurityOverview } from "./api";
 import { FindingsTable } from "./FindingsTable";
 import { apiTarget, mergeOverviews, parseTarget, severities } from "./model";
 import { SeverityBadge } from "./SeverityBadge";
@@ -54,9 +56,38 @@ function Banner({ children }: { children: ReactNode }) {
   );
 }
 
+/** "Turn on scanning" of one instance: keeps its other settings and switches scanning on (settings:write). */
+function TurnOnScanning({ instance }: { instance: InstanceRef }) {
+  const [pending, setPending] = useState(false);
+  const [problem, setProblem] = useState<Problem | null>(null);
+  const run = async () => {
+    setPending(true);
+    setProblem(null);
+    try {
+      const s = unwrap(await clientFor(instance).GET("/api/v1/settings/security"));
+      await saveSecuritySettings({ enabled: true, event_min_severity: s.event_min_severity, event_dev: s.event_dev, exclude_packages: s.exclude_packages ?? [] }, instance);
+      toast({ title: "Security scanning turned on", description: "npme scans every site and app now." });
+    } catch (e) {
+      setProblem(toProblem(e));
+    } finally {
+      setPending(false);
+    }
+  };
+  return (
+    <>
+      <Button size="sm" onClick={run} pending={pending}>
+        Turn on scanning
+      </Button>
+      {problem && <ProblemAlert problem={problem} className="basis-full" />}
+    </>
+  );
+}
+
 /** The warning of one instance's overview; name (several instances shown) starts its headline. */
-function Banners({ o, name }: { o: SecurityOverview; name?: string }) {
+function Banners({ o, name }: { o: Tagged<SecurityOverview>; name?: string }) {
+  const can = useCan();
   const lead = name ? `${name}: ` : "";
+  const write = can("settings:write", "*");
   const date = o.last_success_at ? formatDateTime(o.last_success_at) : null;
   return (
     <>
@@ -68,12 +99,27 @@ function Banners({ o, name }: { o: SecurityOverview; name?: string }) {
       ) : o.stored_invalid ? (
         <Banner>
           <p className="font-medium">{lead}Stored settings were unreadable. Scanning is off.</p>
-          <p className="mt-0.5 text-[13px] text-muted">Check the security settings on the Settings page and save them.</p>
+          <p className="mt-0.5 text-[13px] text-muted">Check the security settings and save them.</p>
+          {write && (
+            <div className="mt-2">
+              <SettingsButton kind="security" instance={o._instance}>
+                Open security settings
+              </SettingsButton>
+            </div>
+          )}
         </Banner>
       ) : !o.enabled ? (
         <Banner>
           <p className="font-medium">{lead}Scanning is turned off.</p>
-          <p className="mt-0.5 text-[13px] text-muted">Switch it on in the security settings on the Settings page.{date && ` These results are from ${date}.`}</p>
+          <p className="mt-0.5 text-[13px] text-muted">{date ? `These results are from ${date}.` : "Nothing has been scanned yet."}</p>
+          {write && (
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              <TurnOnScanning instance={o._instance} />
+              <SettingsButton kind="security" instance={o._instance} variant="ghost">
+                Settings
+              </SettingsButton>
+            </div>
+          )}
         </Banner>
       ) : o.stale ? (
         <Banner>

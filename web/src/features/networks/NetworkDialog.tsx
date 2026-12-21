@@ -55,7 +55,7 @@ function RangeHints({ cidrs }: { cidrs: string[] }) {
 
 const toValues = (n?: Network): Values => ({ name: n?.name ?? "", cidrs: n?.cidrs ?? [] });
 
-function NetworkForm({ network, readOnly, onDone }: { network?: Network; readOnly: boolean; onDone: () => void }) {
+function NetworkForm({ network, readOnly, onDone }: { network?: Network; readOnly: boolean; onDone: (saved?: Network) => void }) {
   const id = network?.id;
   const inst = useInstance();
   const form = useForm<Values>({ defaultValues: toValues(network) });
@@ -70,7 +70,11 @@ function NetworkForm({ network, readOnly, onDone }: { network?: Network; readOnl
   return (
     <form
       noValidate
-      onSubmit={form.handleSubmit((v) => save.preview({ name: v.name.trim(), cidrs: v.cidrs }))}
+      onSubmit={(e) => {
+        // React passes events up through portals: from a dialog inside the host form the submit must stop here.
+        e.stopPropagation();
+        return form.handleSubmit((v) => save.preview({ name: v.name.trim(), cidrs: v.cidrs }))(e);
+      }}
       className="space-y-5"
     >
       {guard.stale && <StaleNote what="network" onReload={guard.reload} />}
@@ -117,7 +121,7 @@ function NetworkForm({ network, readOnly, onDone }: { network?: Network; readOnl
           save.confirm().then(
             (r) => {
               toast({ title: id ? "Network saved" : "Network created", description: r.network.name });
-              onDone();
+              onDone(r.network);
             },
             (e) => {
               if (savedButNotLoaded(e, "network")) onDone();
@@ -138,11 +142,14 @@ export function NetworkDialog({
   onOpenChange,
   network,
   readOnly = false,
+  onCreated,
 }: {
   open: boolean;
   onOpenChange: (o: boolean) => void;
   network?: Network;
   readOnly?: boolean;
+  /** Inline create (host form): the network is created on the surrounding instance (no "Runs on") and handed over. */
+  onCreated?: (n: Network) => void;
 }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -152,8 +159,16 @@ export function NetworkDialog({
       >
         {/* Remount per opened object; a background refetch of the same object does not reset the form. */}
         {open && (
-          <RunsOnBody create={!network}>
-            <NetworkForm key={network?.id ?? "new"} network={network} readOnly={readOnly} onDone={() => onOpenChange(false)} />
+          <RunsOnBody create={!network && !onCreated}>
+            <NetworkForm
+              key={network?.id ?? "new"}
+              network={network}
+              readOnly={readOnly}
+              onDone={(n) => {
+                if (n && !network) onCreated?.(n);
+                onOpenChange(false);
+              }}
+            />
           </RunsOnBody>
         )}
       </DialogContent>

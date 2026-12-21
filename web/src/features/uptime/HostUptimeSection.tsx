@@ -8,7 +8,8 @@ import { Switch } from "../../components/ui/switch";
 import { toast } from "../../components/ui/toast";
 import { toProblem } from "../../lib/problem";
 import { useCan } from "../auth/useMe";
-import { useInstancePath, useListPath } from "../fleet/instance";
+import { useInstance, useInstancePath } from "../fleet/instance";
+import { SettingsButton } from "../settings/SettingsDialog";
 import { useHostMonitors, useSetMonitorEnabled, useUptimeSettings } from "./api";
 import { formatUptime, type Monitor } from "./model";
 import { StateBadge } from "./StateBadge";
@@ -84,7 +85,7 @@ function MonitorRow({ m, canWrite }: { m: Monitor; canWrite: boolean }) {
  */
 export function HostUptimeSection({ hostId }: { hostId: string }) {
   const can = useCan();
-  const listPath = useListPath();
+  const inst = useInstance();
   const monitors = useHostMonitors(hostId);
   const settings = useUptimeSettings(can("uptime:read", "*"));
   const canWrite = can("uptime:write", "host", hostId);
@@ -104,13 +105,14 @@ export function HostUptimeSection({ hostId }: { hostId: string }) {
               return (
                 <p className="text-sm text-muted">
                   {off ? (
-                    <>
-                      Default checks are off (
-                      <Link to={listPath("/settings#uptime")} className="text-accent hover:underline">
-                        Settings → Uptime
-                      </Link>
-                      ).
-                    </>
+                    <span className="flex flex-wrap items-center gap-2">
+                      Default checks are off on this instance.
+                      {can("uptime:write", "*") && (
+                        <SettingsButton kind="uptime" instance={inst}>
+                          Turn them on
+                        </SettingsButton>
+                      )}
+                    </span>
                   ) : (
                     "This host has no default checks."
                   )}

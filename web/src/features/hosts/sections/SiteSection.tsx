@@ -1,5 +1,10 @@
+import { Plus } from "lucide-react";
+import { useState } from "react";
 import { Controller } from "react-hook-form";
 import { Link } from "react-router";
+import { Button } from "../../../components/ui/button";
+import { useCan } from "../../auth/useMe";
+import { NewSiteDialog } from "../../sites/NewSiteDialog";
 import { useListPath } from "../../fleet/instance";
 import { FormField } from "../../../components/FormField";
 import { Select, type SelectOption } from "../../../components/ui/select";
@@ -39,6 +44,9 @@ export function SiteSection({
   sitesError: boolean;
 }) {
   const listPath = useListPath();
+  const can = useCan();
+  const [adding, setAdding] = useState(false);
+  const canCreate = can("sites:write", "site", "*");
   const siteId = form.watch("site.site_id");
   const error = errorOf(form, "site.site_id");
   const options = siteOptions(sites ?? []);
@@ -66,15 +74,14 @@ export function SiteSection({
               {...invalidBlock(error)}
               className="rounded-lg border border-line bg-raised/50 px-3.5 py-2.5 text-[13px]"
             >
-              <p className="text-muted">
-                There are no sites yet.{" "}
-                <Link
-                  to={listPath("/sites")}
-                  className="font-medium text-accent hover:underline"
-                >
-                  Create a site first
-                </Link>
-                , then come back to add the host.
+              <p className="flex flex-wrap items-center gap-2 text-muted">
+                There are no sites yet.
+                {canCreate && (
+                  <Button size="sm" onClick={() => setAdding(true)}>
+                    <Plus aria-hidden />
+                    New site
+                  </Button>
+                )}
               </p>
               {error && <p className="mt-1 text-danger">{error}</p>}
             </div>
@@ -115,6 +122,19 @@ export function SiteSection({
             </FormField>
           )
         }
+      />
+      {canCreate && !empty && !sitesError && (
+        <div className="-mt-2">
+          <Button variant="ghost" size="sm" onClick={() => setAdding(true)}>
+            <Plus aria-hidden />
+            New site
+          </Button>
+        </div>
+      )}
+      <NewSiteDialog
+        open={adding}
+        onOpenChange={setAdding}
+        onCreated={(x) => form.setValue("site.site_id", x.id, { shouldDirty: true, shouldValidate: true })}
       />
       <div className="space-y-4 border-t border-line pt-4">
         <SwitchField

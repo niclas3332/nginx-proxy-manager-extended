@@ -1,6 +1,12 @@
+import { Plus } from "lucide-react";
+import { useState } from "react";
 import { Controller } from "react-hook-form";
 import { Link } from "react-router";
-import { useListPath } from "../../fleet/instance";
+import { useInstance, useListPath } from "../../fleet/instance";
+import { Button } from "../../../components/ui/button";
+import { NewAccessListDialog } from "../../access-lists/AccessListEditPage";
+import { useCan } from "../../auth/useMe";
+import { SettingsDialog } from "../../settings/SettingsDialog";
 import { FormField } from "../../../components/FormField";
 import { Select, type SelectOption } from "../../../components/ui/select";
 import type { AccessList } from "../api";
@@ -23,6 +29,10 @@ export function AccessSection({
   accessLists: AccessList[];
 }) {
   const listPath = useListPath();
+  const can = useCan();
+  const inst = useInstance();
+  const [adding, setAdding] = useState(false);
+  const [crowdsec, setCrowdsec] = useState(false);
   const current = form.watch("access_list_id");
   const kind = form.watch("kind");
   const options: SelectOption[] = [
@@ -78,6 +88,20 @@ export function AccessSection({
           </FormField>
         )}
       />
+      {can("hosts:write", "*") && (
+        <div className="-mt-2">
+          <Button variant="ghost" size="sm" onClick={() => setAdding(true)}>
+            <Plus aria-hidden />
+            New access list
+          </Button>
+          <NewAccessListDialog
+            open={adding}
+            onOpenChange={setAdding}
+            onCreated={(a) => form.setValue("access_list_id", a.id, { shouldDirty: true })}
+          />
+        </div>
+      )}
+      <SettingsDialog kind="crowdsec" instance={inst} open={crowdsec} onOpenChange={setCrowdsec} />
       {hasSecurityHeaders(kind) && (
         <div className="border-t border-line pt-4">
           <SwitchField
@@ -89,13 +113,14 @@ export function AccessSection({
                 Every request is checked by the CrowdSec AppSec component first
                 (method, address and headers; never the body); requests it
                 rejects get 403. If the check fails or takes longer than 500 ms,
-                the request is allowed. Set the AppSec URL in{" "}
-                <Link
-                  to={listPath("/settings#crowdsec")}
+                the request is allowed. The AppSec URL is part of the{" "}
+                <button
+                  type="button"
+                  onClick={() => setCrowdsec(true)}
                   className="text-accent underline-offset-2 hover:underline"
                 >
-                  Settings → CrowdSec
-                </Link>
+                  CrowdSec settings
+                </button>
                 . Not with an access list that lets a visitor in when any rule
                 passes.
               </>

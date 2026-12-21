@@ -256,7 +256,7 @@ const fleetApply: ApplySpec<ErrorSettings> = {
   put: (inst, _target, s) => saveErrorSettings(toValues(s), inst),
 };
 
-function ErrorSettingsBody() {
+export function ErrorSettingsBody() {
   const can = useCan();
   const settings = useErrorSettings();
   return (

@@ -11,7 +11,7 @@ import { toast } from "../../components/ui/toast";
 import { fieldErrors, toProblem } from "../../lib/problem";
 import { instancePath, useInstance } from "../fleet/instance";
 import { RunsOnBody } from "../fleet/listUtil";
-import { createSite } from "./api";
+import { createSite, type Site } from "./api";
 
 export type SiteValues = { name: string; keepVersions: string };
 
@@ -38,7 +38,7 @@ export function placeSiteErrors(p: Problem): { name?: string; keepVersions?: str
   return { ...out, alert: p };
 }
 
-function NewSiteForm({ onDone }: { onDone: () => void }) {
+function NewSiteForm({ onDone, onCreated }: { onDone: () => void; onCreated?: (s: Site) => void }) {
   const navigate = useNavigate();
   const inst = useInstance();
   const form = useForm<SiteValues>({ defaultValues: { name: "", keepVersions: "10" } });
@@ -50,13 +50,22 @@ function NewSiteForm({ onDone }: { onDone: () => void }) {
       const site = await createSite({ name: v.name.trim(), keep_versions: Number(v.keepVersions) }, inst);
       toast({ title: "Site created", description: site.name });
       onDone();
-      navigate(instancePath(inst, `/sites/${site.id}`));
+      if (onCreated) onCreated(site);
+      else navigate(instancePath(inst, `/sites/${site.id}`));
     } catch (e) {
       setProblem(toProblem(e));
     }
   });
   return (
-    <form noValidate onSubmit={save} className="space-y-5">
+    <form
+      noValidate
+      onSubmit={(e) => {
+        // React passes events up through portals: from a dialog inside another form the submit must stop here.
+        e.stopPropagation();
+        void save(e);
+      }}
+      className="space-y-5"
+    >
       <FormField
         label="Name"
         required
@@ -86,8 +95,11 @@ function NewSiteForm({ onDone }: { onDone: () => void }) {
   );
 }
 
-/** "New site": name and kept versions; opens the new site afterwards. */
-export function NewSiteDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
+/**
+ * "New site": name and kept versions; opens the new site afterwards. onCreated (inline create, e.g. the host form):
+ * the site is created on the surrounding instance (no "Runs on") and handed over instead of opening it.
+ */
+export function NewSiteDialog({ open, onOpenChange, onCreated }: { open: boolean; onOpenChange: (open: boolean) => void; onCreated?: (s: Site) => void }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
@@ -95,8 +107,8 @@ export function NewSiteDialog({ open, onOpenChange }: { open: boolean; onOpenCha
         description="A site holds the versions of one static website. After creating it, upload a build and add a host of kind Static site to serve it."
       >
         {open && (
-          <RunsOnBody create>
-            <NewSiteForm onDone={() => onOpenChange(false)} />
+          <RunsOnBody create={!onCreated}>
+            <NewSiteForm onDone={() => onOpenChange(false)} onCreated={onCreated} />
           </RunsOnBody>
         )}
       </DialogContent>

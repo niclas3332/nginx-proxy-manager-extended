@@ -1,7 +1,7 @@
 import { ShieldCheck } from "lucide-react";
 import { scenarioLabel } from "../rules/model";
 import { useMemo, useState, type ReactNode } from "react";
-import { Link, useSearchParams } from "react-router";
+import { useSearchParams } from "react-router";
 import { EmptyState } from "../../components/EmptyState";
 import { PageHeader } from "../../components/PageHeader";
 import { ProblemAlert } from "../../components/ProblemAlert";
@@ -20,10 +20,10 @@ import { countryName } from "../analytics/isoNumeric";
 import { DEFAULT_STATE, isValue } from "../analytics/state";
 import { useCan } from "../auth/useMe";
 import { InstanceBanners } from "../fleet/InstanceBanners";
-import { listPath } from "../fleet/instance";
 import { useFleetInstances, useMergedList } from "../fleet/lists";
 import { useReadOnlyInstances } from "../fleet/listUtil";
 import { hostsQuery, type Host } from "../hosts/api";
+import { SettingsButton } from "../settings/SettingsDialog";
 import { BansChart } from "./BansChart";
 import { DecisionsTable } from "./DecisionsTable";
 import {
@@ -613,27 +613,19 @@ export function CrowdSecPage() {
           icon={<ShieldCheck />}
           title="CrowdSec is not set up"
           description={
-            list.length === 1 ? (
-              <>
-                Connect npme to a CrowdSec Local API in{" "}
-                <Link to={listPath(list[0]._instance, "/settings#crowdsec")} className="font-medium text-accent hover:underline">
-                  Settings → CrowdSec
-                </Link>{" "}
-                to see its bans here.
-              </>
-            ) : (
-              <>
-                Connect the instances to a CrowdSec Local API in their Settings → CrowdSec to see their bans here:{" "}
-                {list.map((s, n) => (
-                  <span key={s._instance ?? "local"}>
-                    {n > 0 && ", "}
-                    <Link to={listPath(s._instance, "/settings#crowdsec")} className="font-medium text-accent hover:underline">
-                      {s._instanceName}
-                    </Link>
-                  </span>
+            list.length === 1
+              ? "Connect npme to a CrowdSec Local API to see its bans here."
+              : "Connect the instances to a CrowdSec Local API to see their bans here."
+          }
+          action={
+            can("settings:write", "*") && (
+              <span className="flex flex-wrap justify-center gap-2">
+                {list.map((s) => (
+                  <SettingsButton key={s._instance ?? "local"} kind="crowdsec" instance={s._instance} size="md">
+                    {list.length === 1 ? "Set up CrowdSec" : `Set up ${s._instanceName}`}
+                  </SettingsButton>
                 ))}
-                .
-              </>
+              </span>
             )
           }
         />

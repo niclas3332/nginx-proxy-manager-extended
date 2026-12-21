@@ -172,7 +172,7 @@ const fleetApply: ApplySpec<UptimeSettings> = {
 };
 
 /** The settings form of one instance and whether ping works there. */
-function UptimeSettingsBody() {
+export function UptimeSettingsBody() {
   const can = useCan();
   const settings = useUptimeSettings();
   return (

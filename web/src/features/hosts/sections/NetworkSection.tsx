@@ -1,6 +1,11 @@
+import { Plus } from "lucide-react";
+import { useState } from "react";
 import { Controller } from "react-hook-form";
 import { Link } from "react-router";
 import { useListPath } from "../../fleet/instance";
+import { Button } from "../../../components/ui/button";
+import { useCan } from "../../auth/useMe";
+import { NetworkDialog } from "../../networks/NetworkDialog";
 import { FormField } from "../../../components/FormField";
 import { ListInput } from "../../../components/ListInput";
 import { RadioCards } from "../../../components/ui/radio-cards";
@@ -65,6 +70,8 @@ export function NetworkSection({
   networks: Network[];
 }) {
   const listPath = useListPath();
+  const can = useCan();
+  const [adding, setAdding] = useState(false);
   const kind = form.watch("kind");
   const mode = form.watch("network.mode");
   return (
@@ -125,6 +132,17 @@ export function NetworkSection({
                     {errorOf(form, "network.network_ids")}
                   </p>
                 )}
+                {can("hosts:write", "*") && (
+                  <Button variant="ghost" size="sm" className="mt-1.5" onClick={() => setAdding(true)}>
+                    <Plus aria-hidden />
+                    New network
+                  </Button>
+                )}
+                <NetworkDialog
+                  open={adding}
+                  onOpenChange={setAdding}
+                  onCreated={(n) => field.onChange([...field.value.filter((x) => x !== n.id), n.id])}
+                />
                 <p className="mt-1.5 text-[13px] text-muted">
                   Saved address ranges like "Office" that several hosts can
                   share. Manage them on the{" "}
