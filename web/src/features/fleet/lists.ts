@@ -84,6 +84,18 @@ const livePaths = {
   "get-threat-address": "/api/v1/threats/addresses/{ip}",
   "nginx-status": "/api/v1/nginx/status",
   "list-analytics-segments": "/api/v1/analytics/segments",
+  "get-admin-port-settings": "/api/v1/settings/admin-port",
+  "get-analytics-settings": "/api/v1/settings/analytics",
+  "get-apps-settings": "/api/v1/settings/apps",
+  "get-build-settings": "/api/v1/settings/builds",
+  "get-crowdsec-settings": "/api/v1/settings/crowdsec",
+  "get-domain-expiry-settings": "/api/v1/settings/domains",
+  "get-error-settings": "/api/v1/settings/errors",
+  "get-oauth-settings": "/api/v1/settings/oauth",
+  "get-oidc-settings": "/api/v1/settings/oidc",
+  "get-scanner-settings": "/api/v1/settings/scanner",
+  "get-security-settings": "/api/v1/settings/security",
+  "list-oauth-clients": "/api/v1/oauth/clients",
 } as const;
 
 export type LiveOpId = keyof typeof livePaths;

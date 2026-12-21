@@ -73,6 +73,19 @@ var LiveOps = []LiveOp{
 	{ID: "get-threat-address", Path: "/api/v1/threats/addresses/{ip}", Timeout: liveAnalyticsTimeout},
 	{ID: "nginx-status", Path: "/api/v1/nginx/status", Timeout: liveTimeout},
 	{ID: "list-analytics-segments", Path: "/api/v1/analytics/segments", Timeout: liveTimeout},
+	// The settings of every instance (Settings under All); these GETs never return a secret, only whether one is set.
+	{ID: "get-admin-port-settings", Path: "/api/v1/settings/admin-port", Timeout: liveTimeout},
+	{ID: "get-analytics-settings", Path: "/api/v1/settings/analytics", Timeout: liveTimeout},
+	{ID: "get-apps-settings", Path: "/api/v1/settings/apps", Timeout: liveTimeout},
+	{ID: "get-build-settings", Path: "/api/v1/settings/builds", Timeout: liveTimeout},
+	{ID: "get-crowdsec-settings", Path: "/api/v1/settings/crowdsec", Timeout: liveTimeout},
+	{ID: "get-domain-expiry-settings", Path: "/api/v1/settings/domains", Timeout: liveTimeout},
+	{ID: "get-error-settings", Path: "/api/v1/settings/errors", Timeout: liveTimeout},
+	{ID: "get-oauth-settings", Path: "/api/v1/settings/oauth", Timeout: liveTimeout},
+	{ID: "get-oidc-settings", Path: "/api/v1/settings/oidc", Timeout: liveTimeout},
+	{ID: "get-scanner-settings", Path: "/api/v1/settings/scanner", Timeout: liveTimeout},
+	{ID: "get-security-settings", Path: "/api/v1/settings/security", Timeout: liveTimeout},
+	{ID: "list-oauth-clients", Path: "/api/v1/oauth/clients", Timeout: liveTimeout},
 }
 
 // LivePostOps are the read operations with a JSON body that post-fleet-live fans out (Method POST).
