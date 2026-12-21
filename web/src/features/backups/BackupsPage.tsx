@@ -25,7 +25,6 @@ import {
   backupsLiveKey,
   orphanedLiveKey,
   uploadBackup,
-  saveBackupSettings,
   useBackups,
   useBackupSettings,
   useCreateBackup,
@@ -45,8 +44,6 @@ import { InstanceBanners } from "../fleet/InstanceBanners";
 import { InstanceProvider, useInstance, type InstanceRef } from "../fleet/instance";
 import { useReadOnlyInstances } from "../fleet/listUtil";
 import { rowKey, useFleetInstances, useLiveFleet, useSelection, type Tagged } from "../fleet/lists";
-import { FleetSettings, type ApplySpec, type SettingField } from "../fleet/FleetSettings";
-import { onOff } from "../fleet/settingsOverview";
 import { RunsOnField, useSelectedRemote } from "../fleet/RunsOn";
 
 const kindMeta: Record<Backup["kind"], { label: string; tone: BadgeTone }> = {
@@ -440,7 +437,7 @@ function BackupsContent() {
           <CardHeader title="Schedule" description="npme can back itself up. Scheduled backups older than the keep count are deleted after a successful run." />
           <CardContent>
             <QueryState query={settings} loading={<Skeleton className="h-40" />}>
-              {(s) => <BackupSettingsForm saved={s} />}
+              {() => <BackupSettingsForm />}
             </QueryState>
           </CardContent>
         </Card>
@@ -467,131 +464,87 @@ const pickList = (b: unknown) => [b as BackupList];
 
 const pickSettings = (b: unknown) => [b as BackupSettingsOutput];
 const pickOrphaned = (b: unknown) => (b as { folders?: OrphanedFolder[] | null }).folders ?? [];
-const weekdayNames = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 /** Zero time of Go ("0001-01-01…") means "never". */
 const realTime = (iso: string) => (iso && !iso.startsWith("0001") ? formatDateTime(iso) : null);
 
-/** The backup settings of every instance; the remote target stays per instance (it has secrets). */
-const settingFields: SettingField<BackupSettingsOutput>[] = [
-  {
-    label: "Schedule",
-    text: (s) => (s.settings.schedule === "off" ? "off" : s.settings.schedule === "weekly" ? `weekly on ${weekdayNames[s.settings.weekday] ?? s.settings.weekday} at ${s.settings.time}` : `daily at ${s.settings.time}`),
-    shared: true,
-  },
-  { label: "Keep scheduled backups", text: (s) => String(s.settings.keep), shared: true },
-  { label: "Include analytics", text: (s) => onOff(s.settings.include_analytics), shared: true },
-  { label: "Include app files", text: (s) => onOff(s.settings.include_apps), shared: true },
-  {
-    label: "Remote copy",
-    text: (s) => {
-      const r = s.settings.remote;
-      if (r.type === "off") return "off";
-      return r.type === "s3" ? `S3 ${r.bucket}${r.prefix ? `/${r.prefix}` : ""}` : `SFTP ${r.host}${r.path ? `:${r.path}` : ""}`;
-    },
-  },
-];
-
-/** Copies the schedule values of source to an instance; its remote target and secrets stay. */
-const settingsApply: ApplySpec<BackupSettingsOutput> = {
-  scope: "settings:write",
-  put: (inst, _target, source) => {
-    const s = source.settings;
-    return saveBackupSettings(
-      { schedule: s.schedule, time: s.time, weekday: s.weekday, keep: s.keep, include_analytics: s.include_analytics, include_apps: s.include_apps },
-      inst,
-    );
-  },
-};
-
-/** The schedule form and remote copy card of one instance (InstanceProvider; FleetSettings' edit panel). */
-function BackupSettingsBody() {
-  const settings = useBackupSettings();
-  return (
-    <QueryState query={settings} loading={<Skeleton className="h-40" />}>
-      {(s) => (
-        <div className="space-y-6">
-          <BackupSettingsForm saved={s} />
-          <RemoteCard saved={s} />
-        </div>
-      )}
-    </QueryState>
-  );
-}
-
 /**
- * The backup settings of every instance (FleetSettings: shared values once, differing values per instance, edit one
- * instance, Apply to all copies the schedule, never the remote target or its secrets), then the last backup, next run,
- * last remote copy and last restore of every instance (the same live read).
+ * The backup schedule of every instance (one fleet form), the last backup, next run, last remote copy and last restore
+ * of every instance (the same live read), then the remote copy of each instance (own server and secrets).
  */
 function FleetBackupSettings() {
   const live = useLiveFleet<BackupSettingsOutput>("get-backup-settings", {}, pickSettings, { key: qk.backupSettings, refetchInterval: 60_000 });
   const rows = live.query.data ?? [];
   return (
-    <Card>
-      <CardHeader title="Schedule and remote copy" description="The backup settings of every instance. Edit shows the forms of one instance." />
-      <CardContent className="space-y-5">
-        <InstanceBanners instances={live.instances} what="backup settings" />
-        {live.query.isPending ? (
-          <Skeleton className="h-24" />
-        ) : live.query.isError ? (
-          <ProblemAlert problem={toProblem(live.query.error)} />
-        ) : (
-          <>
-            {rows.map((s) =>
-              s.last_restore ? <LastRestoreNotice key={`lr:${s._instance ?? "local"}`} lr={s.last_restore} instanceName={s._instanceName} /> : null,
-            )}
-            <FleetSettings op="get-backup-settings" queryKey={qk.backupSettings} what="backup settings" fields={settingFields} apply={settingsApply}>
-              <BackupSettingsBody />
-            </FleetSettings>
-            <div className="overflow-x-auto">
-              <Table>
-                <THead>
-                  <TR>
-                    <TH>Instance</TH>
-                    <TH>Last backup</TH>
-                    <TH>Next run</TH>
-                    <TH>Last remote copy</TH>
-                  </TR>
-                </THead>
-                <TBody>
-                  {rows.map((s) => {
-                    const st = s.state;
-                    return (
-                      <TR key={s._instance ?? "local"}>
-                        <TD className="max-w-40">
-                          <span className="block truncate text-[13px] font-medium">{s._instanceName}</span>
-                        </TD>
-                        <TD className="text-[13px]">
-                          {st.last_error ? (
-                            <Badge tone="danger" dot>
-                              Failed: {st.last_error}
-                            </Badge>
-                          ) : (
-                            (realTime(st.last_success_at) ?? "Never")
-                          )}
-                        </TD>
-                        <TD className="text-[13px] whitespace-nowrap">{realTime(s.next_run_at) ?? "–"}</TD>
-                        <TD className="text-[13px]">
-                          {s.settings.remote.type === "off" ? (
-                            "–"
-                          ) : st.last_upload_error ? (
-                            <Badge tone="danger" dot>
-                              Upload failed: {st.last_upload_error}
-                            </Badge>
-                          ) : (
-                            (realTime(st.last_upload_at) ?? "Never")
-                          )}
-                        </TD>
-                      </TR>
-                    );
-                  })}
-                </TBody>
-              </Table>
-            </div>
-          </>
-        )}
-      </CardContent>
-    </Card>
+    <>
+      <Card>
+        <CardHeader title="Schedule" description="npme can back itself up. Scheduled backups older than the keep count are deleted after a successful run." />
+        <CardContent className="space-y-5">
+          <InstanceBanners instances={live.instances} what="backup settings" />
+          {live.query.isPending ? (
+            <Skeleton className="h-24" />
+          ) : live.query.isError ? (
+            <ProblemAlert problem={toProblem(live.query.error)} />
+          ) : (
+            <>
+              {rows.map((s) =>
+                s.last_restore ? <LastRestoreNotice key={`lr:${s._instance ?? "local"}`} lr={s.last_restore} instanceName={s._instanceName} /> : null,
+              )}
+              <BackupSettingsForm />
+              <div className="overflow-x-auto">
+                <Table>
+                  <THead>
+                    <TR>
+                      <TH>Instance</TH>
+                      <TH>Last backup</TH>
+                      <TH>Next run</TH>
+                      <TH>Last remote copy</TH>
+                    </TR>
+                  </THead>
+                  <TBody>
+                    {rows.map((s) => {
+                      const st = s.state;
+                      return (
+                        <TR key={s._instance ?? "local"}>
+                          <TD className="max-w-40">
+                            <span className="block truncate text-[13px] font-medium">{s._instanceName}</span>
+                          </TD>
+                          <TD className="text-[13px]">
+                            {st.last_error ? (
+                              <Badge tone="danger" dot>
+                                Failed: {st.last_error}
+                              </Badge>
+                            ) : (
+                              (realTime(st.last_success_at) ?? "Never")
+                            )}
+                          </TD>
+                          <TD className="text-[13px] whitespace-nowrap">{realTime(s.next_run_at) ?? "–"}</TD>
+                          <TD className="text-[13px]">
+                            {s.settings.remote.type === "off" ? (
+                              "–"
+                            ) : st.last_upload_error ? (
+                              <Badge tone="danger" dot>
+                                Upload failed: {st.last_upload_error}
+                              </Badge>
+                            ) : (
+                              (realTime(st.last_upload_at) ?? "Never")
+                            )}
+                          </TD>
+                        </TR>
+                      );
+                    })}
+                  </TBody>
+                </Table>
+              </div>
+            </>
+          )}
+        </CardContent>
+      </Card>
+      {rows.map((s) => (
+        <InstanceProvider key={`remote:${s._instance ?? "local"}`} value={s._instance}>
+          <RemoteCard saved={s} instanceName={s._instanceName} />
+        </InstanceProvider>
+      ))}
+    </>
   );
 }
 

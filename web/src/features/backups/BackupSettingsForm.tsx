@@ -1,28 +1,22 @@
-import { useState } from "react";
-import { Controller, useForm, useWatch } from "react-hook-form";
-import type { Problem } from "../../api/client";
-import { FormField } from "../../components/FormField";
-import { ProblemAlert } from "../../components/ProblemAlert";
-import { Button } from "../../components/ui/button";
-import { Checkbox } from "../../components/ui/checkbox";
-import { Input } from "../../components/ui/input";
-import { Select } from "../../components/ui/select";
-import { toast } from "../../components/ui/toast";
+import { QueryState } from "../../components/QueryState";
+import { Skeleton } from "../../components/ui/skeleton";
+import { qk } from "../../api/keys";
 import { formatBytes, formatDateTime } from "../../lib/format";
-import { fieldErrors, toProblem } from "../../lib/problem";
-import { StaleNote, useStaleGuard } from "../../lib/useStaleGuard";
-import { useInstance } from "../fleet/instance";
+import { useCan } from "../auth/useMe";
+import { FfCheckbox, FfNumber, FfSelect, FfText, FleetSaveBar, FleetScope, FleetStale, useFleetForm } from "../fleet/FleetForm";
 import { saveBackupSettings, type BackupSettingsOutput } from "./api";
 
-type Values = { schedule: string; time: string; weekday: string; keep: string; include_analytics: boolean; include_apps: boolean };
+type Schedule = "off" | "daily" | "weekly";
 
-const toValues = (s: BackupSettingsOutput["settings"]): Values => ({
-  schedule: s.schedule,
-  time: s.time,
-  weekday: String(s.weekday),
-  keep: String(s.keep),
-  include_analytics: s.include_analytics,
-  include_apps: s.include_apps,
+type Values = { schedule: Schedule; time: string; weekday: string; keep: number; include_analytics: boolean; include_apps: boolean };
+
+const toValues = (s: BackupSettingsOutput): Values => ({
+  schedule: s.settings.schedule as Schedule,
+  time: s.settings.time,
+  weekday: String(s.settings.weekday),
+  keep: s.settings.keep,
+  include_analytics: s.settings.include_analytics,
+  include_apps: s.settings.include_apps,
 });
 
 const schedules = [
@@ -35,137 +29,112 @@ const weekdays = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Frida
 /** Zero time of Go ("0001-01-01…") means "never". */
 const real = (iso: string) => (iso && !iso.startsWith("0001") ? formatDateTime(iso) : null);
 
-/** Schedule, retention and what scheduled backups include; plus the state of the last backup and restore. */
-export function BackupSettingsForm({ saved }: { saved: BackupSettingsOutput }) {
-  const inst = useInstance();
-  const form = useForm<Values>({ defaultValues: toValues(saved.settings) });
-  const [problem, setProblem] = useState<Problem | null>(null);
-  const [pending, setPending] = useState(false);
-  const guard = useStaleGuard(form, JSON.stringify(toValues(saved.settings)), () => toValues(saved.settings), pending);
-  const errors = problem ? fieldErrors(problem) : {};
-  const schedule = useWatch({ control: form.control, name: "schedule" });
-
-  const submit = form.handleSubmit(async (v) => {
-    setProblem(null);
-    setPending(true);
-    try {
-      await saveBackupSettings({
-        schedule: v.schedule,
-        time: v.time,
-        weekday: Number(v.weekday),
-        keep: Number(v.keep),
-        include_analytics: v.include_analytics,
-        include_apps: v.include_apps,
-      }, inst);
-      form.reset(v);
-      toast({ title: "Backup settings saved" });
-    } catch (e) {
-      setProblem(toProblem(e));
-    } finally {
-      setPending(false);
-    }
-  });
-
+/** The state of the last backup, upload and restore of one instance. */
+function StateList({ saved }: { saved: BackupSettingsOutput }) {
   const st = saved.state;
   const lr = saved.last_restore;
-  const nextRun = schedule !== "off" || saved.settings.schedule !== "off" ? real(saved.next_run_at) : null;
+  const nextRun = saved.settings.schedule !== "off" ? real(saved.next_run_at) : null;
   return (
-    <form noValidate onSubmit={submit} className="space-y-5">
-      {guard.stale && <StaleNote what="configuration" onReload={guard.reload} />}
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <FormField label="Schedule">
-          <Controller control={form.control} name="schedule" render={({ field }) => <Select value={field.value} onValueChange={field.onChange} options={schedules} />} />
-        </FormField>
-        <FormField label="Time" help="In the server's time zone." error={errors["settings.time"] ?? errors.time}>
-          <Input type="time" disabled={schedule === "off"} {...form.register("time", { required: "Enter a time." })} />
-        </FormField>
-        {schedule === "weekly" && (
-          <FormField label="Weekday">
-            <Controller control={form.control} name="weekday" render={({ field }) => <Select value={field.value} onValueChange={field.onChange} options={weekdays} />} />
-          </FormField>
-        )}
-        <FormField label="Keep" help="Scheduled backups to keep (1–365)." error={errors["settings.keep"] ?? errors.keep ?? form.formState.errors.keep?.message}>
-          <Input
-            type="number"
-            min={1}
-            max={365}
-            {...form.register("keep", { validate: (v) => (Number.isInteger(Number(v)) && Number(v) >= 1 && Number(v) <= 365) || "Enter a number from 1 to 365." })}
+    <dl className="grid gap-x-6 gap-y-1 text-[13px] sm:grid-cols-[auto_1fr]">
+      <dt className="text-muted">Next backup</dt>
+      <dd>{nextRun ?? "none scheduled"}</dd>
+      <dt className="text-muted">Last successful backup</dt>
+      <dd>{real(st.last_success_at) ? `${real(st.last_success_at)} (${formatBytes(st.last_size_bytes)})` : "none yet"}</dd>
+      {st.last_error && (
+        <>
+          <dt className="text-muted">Last error</dt>
+          <dd className="break-words text-danger">{st.last_error}</dd>
+        </>
+      )}
+      {saved.settings.remote.type !== "off" && (
+        <>
+          <dt className="text-muted">Last upload</dt>
+          <dd className="break-words">
+            {real(st.last_upload_at) ?? "none yet"}
+            {st.last_upload_error && <span className="text-danger"> (last attempt failed: {st.last_upload_error})</span>}
+          </dd>
+        </>
+      )}
+      {lr && (
+        <>
+          <dt className="text-muted">Last restore</dt>
+          <dd className="break-words">
+            {formatDateTime(lr.at)}: {lr.status === "ok" ? "restored" : lr.status === "partial" ? "configuration restored, analytics not" : "failed"}
+            {lr.error && <span className="text-danger"> ({lr.error})</span>}
+          </dd>
+        </>
+      )}
+    </dl>
+  );
+}
+
+/**
+ * Schedule, retention and what scheduled backups include (of every instance under All, one form); on one instance
+ * also the state of its last backup and restore. The remote copy is not part of it (RemoteCard, per instance).
+ */
+export function BackupSettingsForm() {
+  const can = useCan();
+  const readOnly = !can("settings:write", "*");
+  const form = useFleetForm<BackupSettingsOutput, Values>({
+    op: "get-backup-settings",
+    queryKey: qk.backupSettings,
+    what: "Backup settings",
+    toValues,
+    validate: {
+      time: (v) => (v === "" ? "Enter a time." : undefined),
+      keep: (v) => (Number.isInteger(v) && v >= 1 && v <= 365 ? undefined : "Enter a number from 1 to 365."),
+    },
+    write: (ref, v) =>
+      saveBackupSettings(
+        { schedule: v.schedule, time: v.time, weekday: Number(v.weekday), keep: v.keep, include_analytics: v.include_analytics, include_apps: v.include_apps },
+        ref,
+      ),
+  });
+  const allOff = !form.some("schedule", (s) => s !== "off");
+  const appsOff = form.rows.filter((r) => !r.body.apps_mode).map((r) => r.name);
+  const one = !form.scope.multi && form.rows.length === 1 ? form.rows[0] : undefined;
+  return (
+    <QueryState query={form.query} loading={<Skeleton className="h-40" />} isEmpty={() => false}>
+      {() => (
+        <form noValidate onSubmit={(e) => e.preventDefault()} className="space-y-5">
+          <FleetScope form={form} />
+          <FleetStale form={form} what="configuration" />
+          <fieldset disabled={readOnly} className="min-w-0 space-y-5">
+            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              <FfSelect field={form.field("schedule")} label="Schedule" options={schedules} format={(v) => schedules.find((s) => s.value === v)?.label ?? v} />
+              {!allOff && <FfText field={form.field("time")} label="Time" type="time" help="In the server's time zone." />}
+              {form.some("schedule", (s) => s === "weekly") && (
+                <FfSelect field={form.field("weekday")} label="Weekday" options={weekdays} format={(v) => weekdays[Number(v)]?.label ?? v} />
+              )}
+              <FfNumber field={form.field("keep")} label="Keep" min={1} max={365} help="Scheduled backups to keep (1–365)." />
+            </div>
+            <FfCheckbox field={form.field("include_analytics")} label="Scheduled backups include the analytics database (can be large)" />
+            <FfCheckbox
+              field={form.field("include_apps")}
+              label={
+                <>
+                  Scheduled backups include the app files (active and previous version, data folder; can be large)
+                  {appsOff.length > 0 && (
+                    <span className="block text-[13px] text-muted">
+                      {form.scope.multi
+                        ? `Apps mode is off on ${appsOff.join(", ")}, so there are no app files to include there.`
+                        : "Apps mode is off, so there are no app files to include."}
+                    </span>
+                  )}
+                </>
+              }
+            />
+          </fieldset>
+          {one && <StateList saved={one.body} />}
+          <FleetSaveBar
+            form={form}
+            label="Save backup settings"
+            readOnly={readOnly}
+            readOnlyText="You can see these settings, but changing them needs the settings:write permission."
+            fields={["time", "keep"]}
           />
-        </FormField>
-      </div>
-      <Controller
-        control={form.control}
-        name="include_analytics"
-        render={({ field }) => (
-          <div className="flex items-center gap-2">
-            <Checkbox id="sched-analytics" checked={field.value} onCheckedChange={(c) => field.onChange(c === true)} />
-            <label htmlFor="sched-analytics" className="text-sm">
-              Scheduled backups include the analytics database (can be large)
-            </label>
-          </div>
-        )}
-      />
-      <Controller
-        control={form.control}
-        name="include_apps"
-        render={({ field }) => (
-          <div className="flex items-start gap-2">
-            <Checkbox id="sched-apps" className="mt-0.5" checked={field.value} onCheckedChange={(c) => field.onChange(c === true)} />
-            <label htmlFor="sched-apps" className="text-sm">
-              Scheduled backups include the app files (active and previous version, data folder; can be large)
-              {!saved.apps_mode && <span className="block text-[13px] text-muted">Apps mode is off, so there are no app files to include.</span>}
-            </label>
-          </div>
-        )}
-      />
-      <dl className="grid gap-x-6 gap-y-1 text-[13px] sm:grid-cols-[auto_1fr]">
-        <dt className="text-muted">Next backup</dt>
-        <dd>{nextRun ?? "none scheduled"}</dd>
-        <dt className="text-muted">Last successful backup</dt>
-        <dd>{real(st.last_success_at) ? `${real(st.last_success_at)} (${formatBytes(st.last_size_bytes)})` : "none yet"}</dd>
-        {st.last_error && (
-          <>
-            <dt className="text-muted">Last error</dt>
-            <dd className="break-words text-danger">{st.last_error}</dd>
-          </>
-        )}
-        {saved.settings.remote.type !== "off" && (
-          <>
-            <dt className="text-muted">Last upload</dt>
-            <dd className="break-words">
-              {real(st.last_upload_at) ?? "none yet"}
-              {st.last_upload_error && <span className="text-danger"> (last attempt failed: {st.last_upload_error})</span>}
-            </dd>
-          </>
-        )}
-        {lr && (
-          <>
-            <dt className="text-muted">Last restore</dt>
-            <dd className="break-words">
-              {formatDateTime(lr.at)}: {lr.status === "ok" ? "restored" : lr.status === "partial" ? "configuration restored, analytics not" : "failed"}
-              {lr.error && <span className="text-danger"> ({lr.error})</span>}
-            </dd>
-          </>
-        )}
-      </dl>
-      <ProblemAlert problem={problem} fields={["settings.time", "time", "settings.keep", "keep"]} />
-      <div className="flex flex-wrap items-center gap-2">
-        <Button type="submit" pending={pending} disabled={!form.formState.isDirty}>
-          Save backup settings
-        </Button>
-        {form.formState.isDirty && (
-          <Button
-            variant="ghost"
-            disabled={pending}
-            onClick={() => {
-              form.reset();
-              setProblem(null);
-            }}
-          >
-            Discard changes
-          </Button>
-        )}
-      </div>
-    </form>
+        </form>
+      )}
+    </QueryState>
   );
 }

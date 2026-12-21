@@ -333,11 +333,12 @@ function RemoteBackups() {
   );
 }
 
-export function RemoteCard({ saved }: { saved: BackupSettingsOutput }) {
+/** The remote copy of one instance (its own server and secrets); instanceName names it under All. */
+export function RemoteCard({ saved, instanceName }: { saved: BackupSettingsOutput; instanceName?: string }) {
   return (
     <Card>
       <CardHeader
-        title="Remote copy"
+        title={instanceName ? `Remote copy of ${instanceName}` : "Remote copy"}
         description="After every successful manual or scheduled backup npme uploads the file to S3 or SFTP. Scheduled backups follow the keep count there too. A failed upload keeps the local backup."
       />
       <CardContent className="space-y-6">

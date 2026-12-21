@@ -7,25 +7,21 @@ import { Card, CardContent, CardHeader } from "../../components/ui/card";
 import { Skeleton } from "../../components/ui/skeleton";
 import { qk } from "../../api/keys";
 import { toProblem } from "../../lib/problem";
-import { FleetSettings, useFleetAll, type SettingField } from "../fleet/FleetSettings";
-import { useInstance } from "../fleet/instance";
-import { useFleetInstances } from "../fleet/lists";
-import { listText } from "../fleet/settingsOverview";
+import { useFleetAll } from "../fleet/FleetForm";
+import { InstanceBanners } from "../fleet/InstanceBanners";
+import { InstanceProvider, useInstance } from "../fleet/instance";
+import { useFleetInstances, useLiveFleet } from "../fleet/lists";
 import type { components } from "../../api/schema";
 import { useAdminPort, useSetAdminPort } from "../wizard/api";
 
 type PortSettings = components["schemas"]["AdminPortSettingsBody"];
 
-/** Under All: who may use port 8081 on each instance. Instance-specific (each machine's own network), so no "apply to all". */
-const fleetFields: SettingField<PortSettings>[] = [
-  { label: "Port 8081 open to", text: (p) => (p.access === "loopback" ? "only its own machine" : "the local network") },
-  { label: "Allowed addresses", text: (p) => (p.access === "loopback" ? "127.0.0.1, ::1" : listText(p.allowlist)) },
-];
+const pickOne = (b: unknown) => [b as PortSettings];
 
 /**
  * Who may use the admin port 8081: the local network (NPME_ADMIN_ALLOW) or only this machine. On another instance
  * (InstanceProvider) it is read and changed through the fleet (a controller session); "this machine" is then that
- * instance's machine. Under All the state of every instance and "Edit" for one of them.
+ * instance's machine. Under All the same per instance (each machine's own network), one below the other.
  */
 export function AdminPortCard() {
   const all = useFleetAll();
@@ -45,12 +41,37 @@ export function AdminPortCard() {
           )
         }
       />
-      <CardContent className="space-y-4">
-        <FleetSettings op="get-admin-port-settings" queryKey={qk.adminPort} what="admin port settings" fields={fleetFields}>
-          <AdminPortBody />
-        </FleetSettings>
-      </CardContent>
+      <CardContent className="space-y-4">{all ? <EveryInstance /> : <AdminPortBody />}</CardContent>
     </Card>
+  );
+}
+
+/** Under All: the port of every instance with its own action (the setting belongs to each machine). */
+function EveryInstance() {
+  const { query, instances } = useLiveFleet<PortSettings>("get-admin-port-settings", {}, pickOne, { key: qk.adminPort, refetchInterval: 60_000 });
+  return (
+    <>
+      <InstanceBanners instances={instances} what="the admin port settings" />
+      <QueryState query={query} loading={<Skeleton className="h-16" />} isEmpty={() => false}>
+        {(rows) => (
+          <ul className="divide-y divide-line">
+            {rows.map((r) => (
+              <li key={r._instance ?? "local"} className="space-y-2 py-4 first:pt-0 last:pb-0">
+                <p className="flex flex-wrap items-center gap-2 text-sm font-medium">
+                  {r._instanceName}
+                  <Badge tone={r.access === "loopback" ? "ok" : "neutral"} dot>
+                    {r.access === "loopback" ? "Only its own machine" : "Local network"}
+                  </Badge>
+                </p>
+                <InstanceProvider value={r._instance}>
+                  <AdminPortBody />
+                </InstanceProvider>
+              </li>
+            ))}
+          </ul>
+        )}
+      </QueryState>
+    </>
   );
 }
 

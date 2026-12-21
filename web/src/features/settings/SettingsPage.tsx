@@ -378,9 +378,8 @@ function SettingsContent() {
       />
       {fleet.isController && sel.value === "all" && (
         <p role="status" className="mb-4 rounded-lg border border-line bg-raised px-3.5 py-2.5 text-[13px]">
-          Every card shows the settings of every instance: a value that is the same everywhere once with “All instances”, a different value with the
-          instances that have it (“Show per instance” puts the instances side by side, each with its own Edit). “Edit the settings of” opens the form of
-          one instance; “Apply to all instances” copies the values that are not instance-specific (never addresses, ports, paths or secrets).
+          Every form saves to all instances: a field that differs between them shows “mixed” with the value of each instance, and only the fields you
+          change are saved. Addresses, ports, paths and secrets have one input per instance. To change only one instance, choose it in the selector.
         </p>
       )}
       {inst && (

@@ -1,37 +1,45 @@
 import { TriangleAlert } from "lucide-react";
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId } from "react";
 import { qk } from "../../api/keys";
-import { Controller, useForm, useWatch, type UseFormReturn } from "react-hook-form";
-import type { Problem } from "../../api/client";
-import { FormField } from "../../components/FormField";
 import { ProblemAlert } from "../../components/ProblemAlert";
 import { QueryState } from "../../components/QueryState";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Card, CardContent, CardHeader } from "../../components/ui/card";
 import { Checkbox } from "../../components/ui/checkbox";
-import { Input } from "../../components/ui/input";
 import { Select } from "../../components/ui/select";
 import { Skeleton } from "../../components/ui/skeleton";
-import { Switch } from "../../components/ui/switch";
 import { toast } from "../../components/ui/toast";
 import { formatDateTime, formatRelative } from "../../lib/format";
-import { fieldErrors, toProblem } from "../../lib/problem";
-import { StaleNote, useStaleGuard } from "../../lib/useStaleGuard";
+import { toProblem } from "../../lib/problem";
 import { useCan } from "../auth/useMe";
-import { FleetSettings, useFleetAll, type ApplySpec, type SettingField } from "../fleet/FleetSettings";
-import { InstanceProvider, useInstance } from "../fleet/instance";
+import {
+  FfField,
+  FfNumber,
+  FfOwn,
+  FfSwitchRow,
+  FleetSaveBar,
+  FleetScope,
+  FleetStale,
+  keepSecret,
+  ownSwitch,
+  ownText,
+  SecretControl,
+  secretRequired,
+  secretText,
+  secretToSend,
+  useFleetAll,
+  useFleetForm,
+  type OwnBinding,
+  type SecretValue,
+} from "../fleet/FleetForm";
+import { InstanceProvider } from "../fleet/instance";
 import { useLiveFleet } from "../fleet/lists";
-import { SwitchInstanceButton } from "../fleet/SelectionHint";
-import { listText, onOff } from "../fleet/settingsOverview";
 import { Table, TBody, TD, TH, THead, TR } from "../../components/ui/table";
-import { insecureTransport, saveCrowdSecSettings, skipText, useCrowdSecSettings, useCrowdSecStatus, useSyncCrowdSec, type CrowdSecSettings, type CrowdSecStatus } from "./crowdsec";
+import { insecureTransport, saveCrowdSecSettings, skipText, useCrowdSecStatus, useSyncCrowdSec, type CrowdSecSettings, type CrowdSecStatus } from "./crowdsec";
 import { CrowdSecDecisionsDialog } from "./CrowdSecDecisionsDialog";
 
 const origins = ["crowdsec", "cscli", "CAPI", "lists", "console"];
-
-/** keep = send nothing, replace = send the value, remove = send "" */
-type SecretAction = "keep" | "replace" | "remove";
 
 type Provider = "none" | "turnstile" | "hcaptcha";
 
@@ -40,55 +48,47 @@ type Values = {
   lapi_url: string;
   poll_seconds: number;
   origins: string[];
-  key_action: SecretAction;
-  key: string;
+  key: SecretValue;
   machine_id: string;
-  machine_password_action: SecretAction;
-  machine_password: string;
+  machine_password: SecretValue;
   appsec_url: string;
   access_log_file: boolean;
   remove_protected: boolean;
   captcha_provider: Provider;
   captcha_site_id: string;
-  captcha_secret_action: SecretAction;
-  captcha_secret: string;
+  captcha_secret: SecretValue;
   captcha_grace_minutes: number;
 };
-
-type SecretName = "key" | "machine_password" | "captcha_secret";
 
 const toValues = (s: CrowdSecSettings): Values => ({
   enabled: s.enabled,
   lapi_url: s.lapi_url,
   poll_seconds: s.poll_seconds,
   origins: s.origins ?? [],
-  key_action: "keep",
-  key: "",
+  key: keepSecret,
   machine_id: s.machine_id,
-  machine_password_action: "keep",
-  machine_password: "",
+  machine_password: keepSecret,
   appsec_url: s.appsec_url,
   access_log_file: s.access_log_file,
   remove_protected: s.remove_protected,
   captcha_provider: (s.captcha_provider || "none") as Provider,
   captcha_site_id: s.captcha_site_id,
-  captcha_secret_action: "keep",
-  captcha_secret: "",
+  captcha_secret: keepSecret,
   captcha_grace_minutes: s.captcha_grace_minutes || 240,
 });
+
+/**
+ * Local API, key, machine login, AppSec, the access log file and the captcha provider (with site key and secret)
+ * belong to each instance: edited per instance under All. Sync interval, origins, the removal of protected decisions
+ * and the captcha grace time are one value for all.
+ */
+const own = ["enabled", "lapi_url", "key", "machine_id", "machine_password", "appsec_url", "access_log_file", "captcha_provider", "captcha_site_id", "captcha_secret"] as const;
 
 const providers = [
   { value: "none", label: "None (captcha decisions are skipped)" },
   { value: "turnstile", label: "Cloudflare Turnstile" },
   { value: "hcaptcha", label: "hCaptcha" },
 ];
-
-/** The value to send for a secret: undefined keeps the stored one. */
-function secretValue(action: SecretAction, value: string): string | undefined {
-  if (action === "replace") return value;
-  if (action === "remove") return "";
-  return undefined;
-}
 
 function StatusLine({ s }: { s: CrowdSecStatus }) {
   const tone = s.state === "ok" ? "ok" : s.state === "failing" ? "danger" : "neutral";
@@ -124,88 +124,6 @@ function StatusLine({ s }: { s: CrowdSecStatus }) {
   );
 }
 
-/** A stored secret: shows set or not set, with Set/Replace and Remove; the value is never shown. */
-function SecretField({
-  form,
-  name,
-  label,
-  isSet,
-  help,
-  required,
-}: {
-  form: UseFormReturn<Values>;
-  name: SecretName;
-  label: string;
-  isSet: boolean;
-  help: React.ReactNode;
-  required: string;
-}) {
-  const actionName = (name === "key" ? "key_action" : `${name}_action`) as "key_action" | "machine_password_action" | "captcha_secret_action";
-  const action = useWatch({ control: form.control, name: actionName });
-  const error = form.formState.errors[name]?.message;
-  return (
-    <div>
-      <p className="mb-1.5 text-sm font-medium">{label}</p>
-      {action === "replace" ? (
-        <div className="flex max-w-md gap-2">
-          <Input
-            type="password"
-            autoComplete="new-password"
-            aria-label={`New ${label.toLowerCase()}`}
-            autoFocus
-            {...form.register(name, { validate: (v) => v !== "" || form.getValues(actionName) !== "replace" || required })}
-          />
-          <Button
-            type="button"
-            variant="ghost"
-            onClick={() => {
-              form.setValue(actionName, "keep", { shouldDirty: true });
-              form.setValue(name, "");
-            }}
-          >
-            Cancel
-          </Button>
-        </div>
-      ) : action === "remove" ? (
-        <div className="flex items-center gap-2 text-sm">
-          <span>It will be removed.</span>
-          <Button type="button" variant="ghost" size="sm" onClick={() => form.setValue(actionName, "keep", { shouldDirty: true })}>
-            Undo
-          </Button>
-        </div>
-      ) : (
-        <div className="flex flex-wrap items-center gap-2 text-sm">
-          <span className="text-muted">{isSet ? "set" : "not set"}</span>
-          <Button type="button" variant="secondary" size="sm" onClick={() => form.setValue(actionName, "replace", { shouldDirty: true })}>
-            {isSet ? "Replace" : "Set"}
-          </Button>
-          {isSet && (
-            <Button type="button" variant="secondary" size="sm" onClick={() => form.setValue(actionName, "remove", { shouldDirty: true })}>
-              Remove
-            </Button>
-          )}
-        </div>
-      )}
-      {error && <p className="mt-1.5 text-[13px] text-danger">{error}</p>}
-      <p className="mt-1.5 text-[13px] text-muted">{help}</p>
-    </div>
-  );
-}
-
-function SwitchRow({ id, label, help, children }: { id: string; label: string; help: React.ReactNode; children: React.ReactNode }) {
-  return (
-    <div className="flex items-start justify-between gap-4">
-      <div className="min-w-0">
-        <label htmlFor={id} className="text-sm font-medium">
-          {label}
-        </label>
-        <p className="mt-0.5 text-[13px] text-muted">{help}</p>
-      </div>
-      {children}
-    </div>
-  );
-}
-
 const pickStatus = (b: unknown) => [b as CrowdSecStatus];
 
 /** Sync now of one instance (inside its InstanceProvider). */
@@ -233,7 +151,7 @@ function SyncButton() {
 
 /**
  * The CrowdSec state of every instance (get-fleet-live get-crowdsec-status), one row each with its own Sync now and
- * decisions; "Switch" selects that instance (its settings).
+ * decisions.
  */
 function FleetCrowdSecStatus() {
   const can = useCan();
@@ -265,10 +183,7 @@ function FleetCrowdSecStatus() {
                   return (
                     <TR key={i.id}>
                       <TD>
-                        <span className="flex flex-wrap items-baseline gap-x-2">
-                          <span className="font-medium">{i.name}</span>
-                          <SwitchInstanceButton instance={i.ref} label="Switch" className="text-xs text-accent hover:underline" />
-                        </span>
+                        <span className="font-medium">{i.name}</span>
                       </TD>
                       <TD>
                         {st ? (
@@ -308,129 +223,122 @@ function FleetCrowdSecStatus() {
   );
 }
 
-function CrowdSecForm({ saved, readOnly }: { saved: CrowdSecSettings; readOnly: boolean }) {
+/** The state, Sync now and the decisions of one instance (its settings say CrowdSec is on). */
+function OneStatus() {
+  const can = useCan();
+  const status = useCrowdSecStatus(true);
+  const sync = useSyncCrowdSec();
+  return (
+    <>
+      <QueryState query={status} loading={<Skeleton className="h-10" />}>
+        {(s) => <StatusLine s={s} />}
+      </QueryState>
+      <div className="flex flex-wrap gap-2">
+        {can("scanner:write", "*") && (
+          <Button variant="secondary" pending={sync.isPending} onClick={() => sync.mutate(undefined, { onSuccess: () => toast({ title: "Sync started" }) })}>
+            Sync now
+          </Button>
+        )}
+        <CrowdSecDecisionsDialog />
+      </div>
+      <ProblemAlert problem={sync.error ? toProblem(sync.error) : null} />
+    </>
+  );
+}
+
+/** Only the instances whose captcha provider is not none (their site key and secret). */
+function withCaptcha<T>(o: OwnBinding<T>, provider: (id: string) => Provider | undefined): OwnBinding<T> {
+  return { ...o, items: o.items.filter((i) => (provider(i.id) ?? "none") !== "none") };
+}
+
+/** The settings (of every instance under All) and, on one instance, its state. */
+export function CrowdSecBody() {
   const id = useId();
   const can = useCan();
-  const inst = useInstance();
-  const form = useForm<Values>({ defaultValues: toValues(saved) });
-  const [problem, setProblem] = useState<Problem | null>(null);
-  const [pending, setPending] = useState(false);
-  const guard = useStaleGuard(form, JSON.stringify(toValues(saved)), () => toValues(saved), pending);
-  const server = problem ? fieldErrors(problem) : {};
-  const errors = form.formState.errors;
-  const enabled = useWatch({ control: form.control, name: "enabled" });
-  const provider = useWatch({ control: form.control, name: "captcha_provider" });
-  const status = useCrowdSecStatus(saved.enabled);
-  const sync = useSyncCrowdSec();
-  const lapiUrl = useWatch({ control: form.control, name: "lapi_url" });
-  const warn = insecureTransport(lapiUrl);
-  const submit = form.handleSubmit(async (v) => {
-    setProblem(null);
-    setPending(true);
-    try {
-      const res = await saveCrowdSecSettings({
-        enabled: v.enabled,
-        lapi_url: v.lapi_url.trim(),
-        poll_seconds: v.poll_seconds,
-        origins: v.origins,
-        key: secretValue(v.key_action, v.key),
-        machine_id: v.machine_id.trim(),
-        machine_password: secretValue(v.machine_password_action, v.machine_password),
-        appsec_url: v.appsec_url.trim(),
-        access_log_file: v.access_log_file,
-        remove_protected: v.remove_protected,
-        captcha_provider: v.captcha_provider,
-        captcha_site_id: v.captcha_provider === "none" ? "" : v.captcha_site_id.trim(),
-        captcha_secret: secretValue(v.captcha_secret_action, v.captcha_secret),
-        captcha_grace_minutes: v.captcha_grace_minutes,
-      }, inst);
-      // Drop the secrets from the form state right after the request.
-      form.reset(toValues(res));
-      toast({ title: "CrowdSec settings saved" });
-    } catch (e) {
-      setProblem(toProblem(e));
-      form.setValue("key", "");
-      form.setValue("machine_password", "");
-      form.setValue("captcha_secret", "");
-    } finally {
-      setPending(false);
-    }
+  const readOnly = !can("settings:write", "*");
+  const form = useFleetForm<CrowdSecSettings, Values>({
+    op: "get-crowdsec-settings",
+    queryKey: qk.crowdsecSettings,
+    what: "CrowdSec settings",
+    toValues,
+    own,
+    validate: {
+      poll_seconds: (v) => (Number.isInteger(v) && v >= 10 && v <= 300 ? undefined : "Enter a number from 10 to 300."),
+      captcha_grace_minutes: (v) => (Number.isInteger(v) && v >= 5 && v <= 10080 ? undefined : "Enter a number from 5 to 10080."),
+      key: secretRequired("Enter the key."),
+      machine_password: secretRequired("Enter the password."),
+      captcha_secret: secretRequired("Enter the secret key."),
+    },
+    write: (ref, v) =>
+      saveCrowdSecSettings(
+        {
+          enabled: v.enabled,
+          lapi_url: v.lapi_url.trim(),
+          poll_seconds: v.poll_seconds,
+          origins: v.origins,
+          key: secretToSend(v.key),
+          machine_id: v.machine_id.trim(),
+          machine_password: secretToSend(v.machine_password),
+          appsec_url: v.appsec_url.trim(),
+          access_log_file: v.access_log_file,
+          remove_protected: v.remove_protected,
+          captcha_provider: v.captcha_provider,
+          captcha_site_id: v.captcha_provider === "none" ? "" : v.captcha_site_id.trim(),
+          captcha_secret: secretToSend(v.captcha_secret),
+          captcha_grace_minutes: v.captcha_grace_minutes,
+        },
+        ref,
+      ),
   });
+  const body = new Map(form.rows.map((r) => [r.id, r.body]));
+  const provider = (rid: string) => form.valueOn(rid, "captcha_provider");
+  const anyCaptcha = form.some("captcha_provider", (p) => p !== "none");
+  const warn = form.rows.some((r) => insecureTransport(form.valueOn(r.id, "lapi_url") ?? ""));
+  const turningOn = form.own("enabled").items.filter((i) => i.value && !body.get(i.id)?.enabled);
+  const one = form.rows.length === 1 && !form.scope.multi ? form.rows[0] : undefined;
+  const originsField = form.field("origins");
   return (
-    <div className="space-y-5">
-      {saved.enabled && <QueryState query={status} loading={<Skeleton className="h-10" />}>{(s) => <StatusLine s={s} />}</QueryState>}
-      {saved.enabled && (
-        <div className="flex flex-wrap gap-2">
-          {can("scanner:write", "*") && (
-            <Button
-              variant="secondary"
-              pending={sync.isPending}
-              onClick={() => sync.mutate(undefined, { onSuccess: () => toast({ title: "Sync started" }) })}
-            >
-              Sync now
-            </Button>
-          )}
-          <CrowdSecDecisionsDialog />
-        </div>
-      )}
-      <ProblemAlert problem={sync.error ? toProblem(sync.error) : null} />
-      <form noValidate onSubmit={submit} className="space-y-5">
-        {guard.stale && <StaleNote what="configuration" onReload={guard.reload} />}
-        <fieldset disabled={readOnly} className="min-w-0 space-y-5">
-          <SwitchRow
-            id={`${id}-enabled`}
-            label="Block addresses from CrowdSec"
-            help="npme pulls ban decisions from the Local API and closes the connection of those addresses, like the scanner blocker."
-          >
-            <Controller
-              control={form.control}
-              name="enabled"
-              render={({ field }) => <Switch id={`${id}-enabled`} checked={field.value} onCheckedChange={field.onChange} disabled={readOnly} className="mt-0.5" />}
-            />
-          </SwitchRow>
-          <div className="grid gap-5 sm:grid-cols-2">
-            <FormField label="Local API URL" error={errors.lapi_url?.message ?? server.lapi_url} help="For example http://crowdsec:8080">
-              <Input mono autoComplete="off" {...form.register("lapi_url")} />
-            </FormField>
-            <FormField label="Seconds between syncs" error={errors.poll_seconds?.message ?? server.poll_seconds} help="10 to 300.">
-              <Input
-                type="number"
-                inputMode="numeric"
-                min={10}
-                max={300}
-                className="sm:max-w-32"
-                {...form.register("poll_seconds", {
-                  valueAsNumber: true,
-                  validate: (v) => (Number.isInteger(v) && v >= 10 && v <= 300) || "Enter a number from 10 to 300.",
-                })}
+    <QueryState query={form.query} loading={<Skeleton className="h-40" />} isEmpty={() => false}>
+      {() => (
+        <div className="space-y-5">
+          {one?.body.enabled && <OneStatus />}
+          <form noValidate onSubmit={(e) => e.preventDefault()} className="space-y-5">
+            <FleetScope form={form} />
+            <FleetStale form={form} what="configuration" />
+            <fieldset disabled={readOnly} className="min-w-0 space-y-5">
+              <FfOwn
+                own={form.own("enabled")}
+                label="Block addresses from CrowdSec"
+                help="npme pulls ban decisions from the Local API and closes the connection of those addresses, like the scanner blocker."
+                control={ownSwitch}
               />
-            </FormField>
-          </div>
-          <SecretField
-            form={form}
-            name="key"
-            label="Bouncer key"
-            isSet={saved.key_set}
-            required="Enter the key."
-            help={
-              <>
-                From <span className="font-mono">cscli bouncers add npme</span>. Never shown again after saving.
-              </>
-            }
-          />
-          <fieldset>
-            <legend className="mb-1.5 text-sm font-medium">Decision origins</legend>
-            <Controller
-              control={form.control}
-              name="origins"
-              render={({ field }) => (
+              <div className="grid gap-5 sm:grid-cols-2">
+                <FfOwn own={form.own("lapi_url")} label="Local API URL" help="For example http://crowdsec:8080" control={ownText({ mono: true })} />
+                <FfNumber field={form.field("poll_seconds")} label="Seconds between syncs" min={10} max={300} unit="s" inputClassName="sm:max-w-32" help="10 to 300." />
+              </div>
+              <FfOwn
+                own={form.own("key")}
+                label="Bouncer key"
+                format={secretText}
+                help={
+                  <>
+                    From <span className="font-mono">cscli bouncers add npme</span>. Never shown again after saving.
+                  </>
+                }
+                control={(item, aria) => <SecretControl item={item} stored={body.get(item.id)?.key_set ?? false} ariaLabel={`New ${aria.toLowerCase()}`} />}
+              />
+              <FfField field={originsField} label="Decision origins" format={(v) => (v.length === 0 ? "all" : v.join(", "))} help="None ticked = all origins.">
                 <div className="flex flex-wrap gap-x-5 gap-y-2">
                   {origins.map((o) => (
                     <div key={o} className="flex items-center gap-2">
                       <Checkbox
                         id={`${id}-o-${o}`}
-                        checked={field.value.includes(o)}
-                        onCheckedChange={(c) => field.onChange(c === true ? [...field.value, o] : field.value.filter((x) => x !== o))}
+                        checked={originsField.mixed ? (originsField.values.some((x) => x.value.includes(o)) ? "indeterminate" : false) : (originsField.value ?? []).includes(o)}
+                        onCheckedChange={(c) => {
+                          // A click on a mixed field starts from the origins every instance has.
+                          const cur = originsField.value ?? origins.filter((x) => originsField.values.every((v) => v.value.includes(x)));
+                          originsField.set(c === true ? [...cur.filter((x) => x !== o), o] : cur.filter((x) => x !== o));
+                        }}
                       />
                       <label htmlFor={`${id}-o-${o}`} className="text-sm">
                         {o}
@@ -438,219 +346,121 @@ function CrowdSecForm({ saved, readOnly }: { saved: CrowdSecSettings; readOnly: 
                     </div>
                   ))}
                 </div>
-              )}
-            />
-            <p className="mt-1.5 text-[13px] text-muted">None ticked = all origins.</p>
-          </fieldset>
+              </FfField>
 
-          <div className="space-y-5 border-t border-line pt-5">
-            <h3 className="text-sm font-semibold">Report scanner blocks</h3>
-            <p className="-mt-3 text-[13px] text-muted">
-              With a machine login, npme sends every automatic scanner block to the Local API as an alert with a ban (scenario{" "}
-              <span className="font-mono">npme/scanner</span>), so your other bouncers block the address too.
-            </p>
-            <FormField label="Machine name" error={errors.machine_id?.message ?? server.machine_id} help="Empty: nothing is reported.">
-              <Input mono autoComplete="off" className="max-w-md" maxLength={255} {...form.register("machine_id")} />
-            </FormField>
-            <SecretField
-              form={form}
-              name="machine_password"
-              label="Machine password"
-              isSet={saved.machine_password_set}
-              required="Enter the password."
-              help={
-                <>
-                  From <span className="font-mono">cscli machines add npme --password &lt;password&gt;</span>.
-                </>
-              }
-            />
-            <SwitchRow
-              id={`${id}-removeprotected`}
-              label="Remove CrowdSec decisions for never-blocked addresses"
-              help="Needs the machine login. When a CrowdSec decision bans exactly one address that npme never blocks (your allow list and hostname entries, fleet addresses), npme deletes it at the Local API, so your other bouncers drop it too. At most once per address every 5 minutes. Ranges, trusted proxies and private addresses are never deleted."
-            >
-              <Controller
-                control={form.control}
-                name="remove_protected"
-                render={({ field }) => (
-                  <Switch id={`${id}-removeprotected`} checked={field.value} onCheckedChange={field.onChange} disabled={readOnly} className="mt-0.5" />
-                )}
-              />
-            </SwitchRow>
-          </div>
-
-          <div className="space-y-5 border-t border-line pt-5">
-            <h3 className="text-sm font-semibold">AppSec (web application firewall)</h3>
-            <FormField
-              label="AppSec URL"
-              error={errors.appsec_url?.message ?? server.appsec_url}
-              help={`Hosts with "CrowdSec AppSec" on check every request here (method, address and headers; never the body). Empty: ${saved.appsec_effective_url || "http://<Local API host>:7422/"}. If the check fails or takes longer than 500 ms, the request is allowed.`}
-            >
-              <Input mono autoComplete="off" className="max-w-md" placeholder="http://crowdsec:7422" {...form.register("appsec_url")} />
-            </FormField>
-          </div>
-
-          <div className="space-y-5 border-t border-line pt-5">
-            <SwitchRow
-              id={`${id}-accesslog`}
-              label="Write an access log file for CrowdSec"
-              help={
-                <>
-                  Every request goes to <span className="font-mono">{saved.access_log_path || "/data/logs/access.log"}</span> in nginx's combined format with
-                  the host in front, so the CrowdSec nginx parser reads it. Share the folder with the CrowdSec container (see README). Works also while
-                  blocking is off.
-                </>
-              }
-            >
-              <Controller
-                control={form.control}
-                name="access_log_file"
-                render={({ field }) => <Switch id={`${id}-accesslog`} checked={field.value} onCheckedChange={field.onChange} disabled={readOnly} className="mt-0.5" />}
-              />
-            </SwitchRow>
-          </div>
-
-          <div className="space-y-5 border-t border-line pt-5">
-            <h3 className="text-sm font-semibold">Captcha</h3>
-            <p className="-mt-3 text-[13px] text-muted">
-              Addresses with a CrowdSec captcha decision get a check page on proxy, site and app hosts. After they solve it, they are not asked again for the grace
-              time.
-            </p>
-            <Controller
-              control={form.control}
-              name="captcha_provider"
-              render={({ field }) => (
-                <FormField label="Provider" error={server.captcha_provider}>
-                  <Select value={field.value} onValueChange={(v) => field.onChange(v as Provider)} options={providers} className="sm:max-w-80" />
-                </FormField>
-              )}
-            />
-            {provider !== "none" && (
-              <>
-                <div className="grid gap-5 sm:grid-cols-2">
-                  <FormField label="Site key" error={errors.captcha_site_id?.message ?? server.captcha_site_id}>
-                    <Input
-                      mono
-                      autoComplete="off"
-                      maxLength={255}
-                      {...form.register("captcha_site_id", {
-                        validate: (v) => form.getValues("captcha_provider") === "none" || v.trim() !== "" || "Enter the site key.",
-                      })}
-                    />
-                  </FormField>
-                  <FormField
-                    label="Grace time in minutes"
-                    error={errors.captcha_grace_minutes?.message ?? server.captcha_grace_minutes}
-                    help="5 to 10080 (7 days)."
-                  >
-                    <Input
-                      type="number"
-                      inputMode="numeric"
-                      min={5}
-                      max={10080}
-                      className="sm:max-w-32"
-                      {...form.register("captcha_grace_minutes", {
-                        valueAsNumber: true,
-                        validate: (v) => (Number.isInteger(v) && v >= 5 && v <= 10080) || "Enter a number from 5 to 10080.",
-                      })}
-                    />
-                  </FormField>
-                </div>
-                <SecretField
-                  form={form}
-                  name="captcha_secret"
-                  label="Secret key"
-                  isSet={saved.captcha_secret_set}
-                  required="Enter the secret key."
-                  help="The secret key of the site at the provider. Never shown again after saving."
+              <div className="space-y-5 border-t border-line pt-5">
+                <h3 className="text-sm font-semibold">Report scanner blocks</h3>
+                <p className="-mt-3 text-[13px] text-muted">
+                  With a machine login, npme sends every automatic scanner block to the Local API as an alert with a ban (scenario{" "}
+                  <span className="font-mono">npme/scanner</span>), so your other bouncers block the address too.
+                </p>
+                <FfOwn own={form.own("machine_id")} label="Machine name" help="Empty: nothing is reported." control={ownText({ mono: true, maxLength: 255, className: "max-w-md" })} />
+                <FfOwn
+                  own={form.own("machine_password")}
+                  label="Machine password"
+                  format={secretText}
+                  help={
+                    <>
+                      From <span className="font-mono">cscli machines add npme --password &lt;password&gt;</span>.
+                    </>
+                  }
+                  control={(item, aria) => <SecretControl item={item} stored={body.get(item.id)?.machine_password_set ?? false} ariaLabel={`New ${aria.toLowerCase()}`} />}
                 />
-              </>
+                <FfSwitchRow
+                  field={form.field("remove_protected")}
+                  label="Remove CrowdSec decisions for never-blocked addresses"
+                  help="Needs the machine login. When a CrowdSec decision bans exactly one address that npme never blocks (your allow list and hostname entries, fleet addresses), npme deletes it at the Local API, so your other bouncers drop it too. At most once per address every 5 minutes. Ranges, trusted proxies and private addresses are never deleted."
+                />
+              </div>
+
+              <div className="space-y-5 border-t border-line pt-5">
+                <h3 className="text-sm font-semibold">AppSec (web application firewall)</h3>
+                <FfOwn
+                  own={form.own("appsec_url")}
+                  label="AppSec URL"
+                  help={`Hosts with "CrowdSec AppSec" on check every request here (method, address and headers; never the body). Empty: ${
+                    form.rows.length === 1 ? form.rows[0].body.appsec_effective_url || "http://<Local API host>:7422/" : "http://<Local API host>:7422/"
+                  }. If the check fails or takes longer than 500 ms, the request is allowed.`}
+                  control={ownText({ mono: true, placeholder: "http://crowdsec:7422", className: "max-w-md" })}
+                />
+              </div>
+
+              <div className="space-y-5 border-t border-line pt-5">
+                <FfOwn
+                  own={form.own("access_log_file")}
+                  label="Write an access log file for CrowdSec"
+                  help={
+                    <>
+                      Every request goes to <span className="font-mono">{form.rows[0]?.body.access_log_path || "/data/logs/access.log"}</span> in nginx's combined
+                      format with the host in front, so the CrowdSec nginx parser reads it. Share the folder with the CrowdSec container (see README). Works also
+                      while blocking is off.
+                    </>
+                  }
+                  control={ownSwitch}
+                />
+              </div>
+
+              <div className="space-y-5 border-t border-line pt-5">
+                <h3 className="text-sm font-semibold">Captcha</h3>
+                <p className="-mt-3 text-[13px] text-muted">
+                  Addresses with a CrowdSec captcha decision get a check page on proxy, site and app hosts. After they solve it, they are not asked again for the
+                  grace time.
+                </p>
+                <FfOwn
+                  own={form.own("captcha_provider")}
+                  label="Provider"
+                  format={(v) => providers.find((p) => p.value === v)?.label ?? v}
+                  control={(item, aria) => (
+                    <Select value={item.value} onValueChange={(v) => item.set(v as Provider)} options={providers} className="sm:max-w-80" aria-label={aria} />
+                  )}
+                />
+                {anyCaptcha && (
+                  <>
+                    <div className="grid gap-5 sm:grid-cols-2">
+                      <FfOwn own={withCaptcha(form.own("captcha_site_id"), provider)} label="Site key" control={ownText({ mono: true, maxLength: 255 })} />
+                      <FfNumber
+                        field={form.field("captcha_grace_minutes")}
+                        label="Grace time in minutes"
+                        min={5}
+                        max={10080}
+                        unit="min"
+                        inputClassName="sm:max-w-32"
+                        help="5 to 10080 (7 days)."
+                      />
+                    </div>
+                    <FfOwn
+                      own={withCaptcha(form.own("captcha_secret"), provider)}
+                      label="Secret key"
+                      format={secretText}
+                      help="The secret key of the site at the provider. Never shown again after saving."
+                      control={(item, aria) => <SecretControl item={item} stored={body.get(item.id)?.captcha_secret_set ?? false} ariaLabel={`New ${aria.toLowerCase()}`} />}
+                    />
+                  </>
+                )}
+              </div>
+            </fieldset>
+            {warn && (
+              <p role="status" className="flex gap-2 rounded-lg border border-warn/40 bg-warn-soft px-3.5 py-2.5 text-[13px]">
+                <TriangleAlert className="mt-0.5 size-4 shrink-0 text-warn" aria-hidden />
+                The Local API address uses http with a public host name or address: the bouncer key crosses the network in plain text. Use https or a private
+                network.
+              </p>
             )}
-          </div>
-        </fieldset>
-        {warn && (
-          <p role="status" className="flex gap-2 rounded-lg border border-warn/40 bg-warn-soft px-3.5 py-2.5 text-[13px]">
-            <TriangleAlert className="mt-0.5 size-4 shrink-0 text-warn" aria-hidden />
-            The Local API address uses http with a public host name or address: the bouncer key crosses the network in plain text. Use https or a private network.
-          </p>
-        )}
-        {enabled && !saved.enabled && <p className="text-[13px] text-muted">Saving checks the Local API with the key before CrowdSec turns on.</p>}
-        <ProblemAlert
-          problem={problem}
-          fields={["lapi_url", "poll_seconds", "machine_id", "appsec_url", "captcha_provider", "captcha_site_id", "captcha_grace_minutes"]}
-        />
-        {readOnly ? (
-          <p className="text-[13px] text-muted">You can see these settings, but changing them needs the settings:write permission.</p>
-        ) : (
-          <div className="flex flex-wrap items-center gap-2">
-            <Button type="submit" pending={pending} disabled={!form.formState.isDirty}>
-              Save
-            </Button>
-            {form.formState.isDirty && (
-              <Button
-                variant="ghost"
-                onClick={() => {
-                  form.reset();
-                  setProblem(null);
-                }}
-                disabled={pending}
-              >
-                Discard changes
-              </Button>
+            {turningOn.length > 0 && (
+              <p className="text-[13px] text-muted">
+                Saving checks the Local API with the key before CrowdSec turns on{form.scope.multi ? ` (${turningOn.map((i) => i.name).join(", ")})` : ""}.
+              </p>
             )}
-          </div>
-        )}
-      </form>
-    </div>
-  );
-}
-
-/**
- * The values of every instance under All. Local API, key, machine login, AppSec, the access log file and the captcha
- * provider (with its secret) belong to each instance; "Apply to all instances" copies the sync interval, the origins,
- * the removal of protected decisions and the captcha grace time. Secrets are never sent.
- */
-const fleetFields: SettingField<CrowdSecSettings>[] = [
-  { label: "Block addresses from CrowdSec", text: (s) => onOff(s.enabled) },
-  { label: "Local API URL", text: (s) => s.lapi_url || "–" },
-  { label: "Bouncer key", text: (s) => (s.key_set ? "set" : "not set") },
-  { label: "Seconds between syncs", text: (s) => String(s.poll_seconds), shared: true },
-  { label: "Decision origins", text: (s) => listText(s.origins, "all"), shared: true },
-  { label: "Report scanner blocks (machine)", text: (s) => (s.machine_id ? `${s.machine_id}, password ${s.machine_password_set ? "set" : "not set"}` : "off") },
-  { label: "Remove decisions for never-blocked addresses", text: (s) => onOff(s.remove_protected), shared: true },
-  { label: "AppSec URL", text: (s) => s.appsec_url || `default (${s.appsec_effective_url || "Local API host, port 7422"})` },
-  { label: "Access log file for CrowdSec", text: (s) => onOff(s.access_log_file) },
-  { label: "Captcha provider", text: (s) => (s.captcha_provider ? `${s.captcha_provider}, secret ${s.captcha_secret_set ? "set" : "not set"}` : "none") },
-  { label: "Captcha grace time", text: (s) => `${s.captcha_grace_minutes || 240} minutes`, shared: true },
-];
-
-const fleetApply: ApplySpec<CrowdSecSettings> = {
-  scope: "settings:write",
-  put: (inst, t, s) =>
-    saveCrowdSecSettings(
-      {
-        enabled: t.enabled,
-        lapi_url: t.lapi_url,
-        poll_seconds: s.poll_seconds,
-        origins: s.origins ?? [],
-        machine_id: t.machine_id,
-        appsec_url: t.appsec_url,
-        access_log_file: t.access_log_file,
-        remove_protected: s.remove_protected,
-        captcha_provider: (t.captcha_provider || "none") as Provider,
-        captcha_site_id: t.captcha_provider ? t.captcha_site_id : "",
-        captcha_grace_minutes: s.captcha_grace_minutes || 240,
-      },
-      inst,
-    ),
-};
-
-export function CrowdSecBody() {
-  const can = useCan();
-  const settings = useCrowdSecSettings();
-  return (
-    <QueryState query={settings} loading={<Skeleton className="h-40" />}>
-      {(s) => <CrowdSecForm saved={s} readOnly={!can("settings:write", "*")} />}
+            <FleetSaveBar
+              form={form}
+              label="Save"
+              readOnly={readOnly}
+              readOnlyText="You can see these settings, but changing them needs the settings:write permission."
+              fields={["lapi_url", "poll_seconds", "machine_id", "appsec_url", "captcha_provider", "captcha_site_id", "captcha_grace_minutes"]}
+            />
+          </form>
+        </div>
+      )}
     </QueryState>
   );
 }
@@ -673,9 +483,7 @@ export function CrowdSecCard() {
       />
       <CardContent className="space-y-5">
         {all && <FleetCrowdSecStatus />}
-        <FleetSettings op="get-crowdsec-settings" queryKey={qk.crowdsecSettings} what="CrowdSec settings" fields={fleetFields} apply={fleetApply}>
-          <CrowdSecBody />
-        </FleetSettings>
+        <CrowdSecBody />
       </CardContent>
     </Card>
   );

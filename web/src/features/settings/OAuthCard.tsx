@@ -1,7 +1,6 @@
 import { Plus, TriangleAlert } from "lucide-react";
-import { useId, useState } from "react";
+import { useState } from "react";
 import { Controller, useForm } from "react-hook-form";
-import type { Problem } from "../../api/client";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
 import { CopyButton } from "../../components/CopyButton";
 import { FormField } from "../../components/FormField";
@@ -14,31 +13,20 @@ import { Card, CardContent, CardHeader } from "../../components/ui/card";
 import { Dialog, DialogClose, DialogContent, DialogFooter, DialogTrigger } from "../../components/ui/dialog";
 import { Input } from "../../components/ui/input";
 import { Skeleton } from "../../components/ui/skeleton";
-import { Switch } from "../../components/ui/switch";
 import { toast } from "../../components/ui/toast";
 import { formatDateTime } from "../../lib/format";
-import { fieldErrors, toProblem } from "../../lib/problem";
-import { StaleNote, useStaleGuard } from "../../lib/useStaleGuard";
+import { toProblem } from "../../lib/problem";
 import { useCan } from "../auth/useMe";
-import {
-  saveOAuthSettings,
-  useCreateOAuthClient,
-  useDeleteOAuthClient,
-  useOAuthClients,
-  useOAuthSettings,
-  type OAuthClient,
-  type OAuthSettings,
-} from "../oauth/api";
+import { saveOAuthSettings, useCreateOAuthClient, useDeleteOAuthClient, useOAuthClients, type OAuthClient, type OAuthSettings } from "../oauth/api";
 import { qk } from "../../api/keys";
 import { Table, TBody, TD, TH, THead, TR } from "../../components/ui/table";
-import { FleetSettings, useFleetAll, type ApplySpec, type SettingField } from "../fleet/FleetSettings";
+import { FfList, FfSwitchRow, FleetSaveBar, FleetScope, FleetStale, useFleetAll, useFleetForm } from "../fleet/FleetForm";
 import { InstanceBanners } from "../fleet/InstanceBanners";
-import { InstanceProvider, useInstance } from "../fleet/instance";
+import { InstanceProvider } from "../fleet/instance";
+import { RunsOnBody } from "../fleet/listUtil";
 import { rowKey, useLiveFleet } from "../fleet/lists";
-import { listText, onOff } from "../fleet/settingsOverview";
 
 type Values = { enabled: boolean; dynamic_registration: boolean; client_metadata_documents: boolean; mcp_cors_origins: string[] };
-type SwitchName = Exclude<keyof Values, "mcp_cors_origins">;
 
 const toValues = (s: OAuthSettings): Values => ({
   enabled: s.enabled,
@@ -46,23 +34,6 @@ const toValues = (s: OAuthSettings): Values => ({
   client_metadata_documents: s.client_metadata_documents,
   mcp_cors_origins: s.mcp_cors_origins ?? [],
 });
-
-function SwitchRow({ label, help, checked, onChange, disabled }: { label: string; help: string; checked: boolean; onChange: (v: boolean) => void; disabled?: boolean }) {
-  const id = useId();
-  return (
-    <div className="flex items-start justify-between gap-4">
-      <div className="min-w-0">
-        <label htmlFor={id} className="text-sm font-medium">
-          {label}
-        </label>
-        <p id={`${id}-help`} className="mt-0.5 text-[13px] text-muted">
-          {help}
-        </p>
-      </div>
-      <Switch id={id} checked={checked} onCheckedChange={onChange} disabled={disabled} aria-describedby={`${id}-help`} className="mt-0.5" />
-    </div>
-  );
-}
 
 function UrlLine({ label, value }: { label: string; value: string }) {
   return (
@@ -102,25 +73,52 @@ function DeleteClient({ client }: { client: OAuthClient }) {
 
 type NewClient = { name: string; redirect_uris: string[] };
 
-/** "Add client": a confidential client with a secret, shown once in the same dialog. */
-function CreateClient() {
+/** The form of a new client on the instance of the surrounding provider ("Runs on" under All). */
+function CreateClientForm({ onCreated }: { onCreated: (c: { id: string; secret: string }) => void }) {
   const create = useCreateOAuthClient();
-  const [open, setOpen] = useState(false);
-  const [created, setCreated] = useState<{ id: string; secret: string } | null>(null);
   const form = useForm<NewClient>({ defaultValues: { name: "", redirect_uris: [] } });
-  const close = (o: boolean) => {
-    setOpen(o);
-    if (!o) {
-      // The secret leaves memory with the dialog.
-      setCreated(null);
-      create.reset();
-      form.reset();
-    }
-  };
   const submit = form.handleSubmit(async (v) => {
     const res = await create.mutateAsync({ name: v.name.trim(), redirect_uris: v.redirect_uris }).catch(() => null);
-    if (res) setCreated({ id: res.client.id, secret: res.client_secret });
+    if (res) onCreated({ id: res.client.id, secret: res.client_secret });
   });
+  return (
+    <form noValidate onSubmit={submit} className="space-y-4">
+      <FormField label="Name" required error={form.formState.errors.name?.message} help="Shown on the consent page and the Tokens page.">
+        <Input autoComplete="off" maxLength={100} {...form.register("name", { validate: (v) => v.trim() !== "" || "Enter a name." })} />
+      </FormField>
+      <Controller
+        control={form.control}
+        name="redirect_uris"
+        rules={{ validate: (v) => (v.length > 0 && v.length <= 10) || "Add 1 to 10 redirect URIs." }}
+        render={({ field }) => (
+          <FormField label="Redirect URIs" required error={form.formState.errors.redirect_uris?.message} help="https, http on localhost, or an app scheme. Type one and press Enter.">
+            <ListInput value={field.value} onChange={field.onChange} placeholder="https://agent.example.com/oauth/callback" />
+          </FormField>
+        )}
+      />
+      <ProblemAlert problem={create.error ? toProblem(create.error) : null} fields={["name", "redirect_uris"]} />
+      <DialogFooter>
+        <DialogClose asChild>
+          <Button variant="ghost">Cancel</Button>
+        </DialogClose>
+        <Button type="submit" pending={create.isPending}>
+          Create client
+        </Button>
+      </DialogFooter>
+    </form>
+  );
+}
+
+/** "Add client": a confidential client with a secret, shown once in the same dialog. Under All it asks where it runs. */
+function CreateClient() {
+  const all = useFleetAll();
+  const [open, setOpen] = useState(false);
+  const [created, setCreated] = useState<{ id: string; secret: string } | null>(null);
+  const close = (o: boolean) => {
+    setOpen(o);
+    // The secret leaves memory with the dialog.
+    if (!o) setCreated(null);
+  };
   return (
     <Dialog open={open} onOpenChange={close}>
       <DialogTrigger asChild>
@@ -157,35 +155,13 @@ function CreateClient() {
             </DialogFooter>
           </div>
         ) : (
-          <form noValidate onSubmit={submit} className="space-y-4">
-            <FormField label="Name" required error={form.formState.errors.name?.message} help="Shown on the consent page and the Tokens page.">
-              <Input autoComplete="off" maxLength={100} {...form.register("name", { validate: (v) => v.trim() !== "" || "Enter a name." })} />
-            </FormField>
-            <Controller
-              control={form.control}
-              name="redirect_uris"
-              rules={{ validate: (v) => (v.length > 0 && v.length <= 10) || "Add 1 to 10 redirect URIs." }}
-              render={({ field }) => (
-                <FormField
-                  label="Redirect URIs"
-                  required
-                  error={form.formState.errors.redirect_uris?.message}
-                  help="https, http on localhost, or an app scheme. Type one and press Enter."
-                >
-                  <ListInput value={field.value} onChange={field.onChange} placeholder="https://agent.example.com/oauth/callback" />
-                </FormField>
-              )}
-            />
-            <ProblemAlert problem={create.error ? toProblem(create.error) : null} fields={["name", "redirect_uris"]} />
-            <DialogFooter>
-              <DialogClose asChild>
-                <Button variant="ghost">Cancel</Button>
-              </DialogClose>
-              <Button type="submit" pending={create.isPending}>
-                Create client
-              </Button>
-            </DialogFooter>
-          </form>
+          open && (
+            <div className="space-y-4">
+              <RunsOnBody create={all}>
+                <CreateClientForm onCreated={setCreated} />
+              </RunsOnBody>
+            </div>
+          )
         )}
       </DialogContent>
     </Dialog>
@@ -242,80 +218,65 @@ function Clients() {
   );
 }
 
-function OAuthForm({ saved, readOnly }: { saved: OAuthSettings; readOnly: boolean }) {
-  const inst = useInstance();
-  const form = useForm<Values>({ defaultValues: toValues(saved) });
-  const [problem, setProblem] = useState<Problem | null>(null);
-  const [pending, setPending] = useState(false);
-  const guard = useStaleGuard(form, JSON.stringify(toValues(saved)), () => toValues(saved), pending);
-  const submit = form.handleSubmit(async (v) => {
-    setProblem(null);
-    setPending(true);
-    try {
-      const res = await saveOAuthSettings(v, inst);
-      form.reset(toValues(res));
-      toast({ title: "MCP client settings saved" });
-    } catch (e) {
-      setProblem(toProblem(e));
-    } finally {
-      setPending(false);
-    }
+/** The OAuth settings (of every instance under All) and the URLs of each instance. */
+function OAuthForm() {
+  const can = useCan();
+  const readOnly = !can("settings:write", "*");
+  const form = useFleetForm<OAuthSettings, Values>({
+    op: "get-oauth-settings",
+    queryKey: qk.oauthSettings,
+    what: "MCP client settings",
+    toValues,
+    write: (ref, v) => saveOAuthSettings(v, ref),
   });
-  const row = (name: SwitchName, label: string, help: string) => (
-    <Controller
-      control={form.control}
-      name={name}
-      render={({ field }) => <SwitchRow label={label} help={help} checked={field.value} onChange={field.onChange} disabled={readOnly} />}
-    />
-  );
   return (
-    <form noValidate onSubmit={submit} className="space-y-5">
-      {guard.stale && <StaleNote what="configuration" onReload={guard.reload} />}
-      {row("enabled", "Allow MCP clients to connect with OAuth", "Off: every OAuth endpoint answers 404 and OAuth access tokens stop working. Works only through the admin domain.")}
-      {row("client_metadata_documents", "Clients identified by a metadata document", "The client's ID is an https address; only its host is verified, not its name.")}
-      {row("dynamic_registration", "Clients may register themselves", "For older MCP clients (RFC 7591). Their names are never verified.")}
-      <div className="grid gap-5 sm:grid-cols-2">
-        <UrlLine label="Issuer" value={saved.issuer} />
-        <UrlLine label="MCP URL" value={saved.mcp_url} />
-      </div>
-      <Controller
-        control={form.control}
-        name="mcp_cors_origins"
-        render={({ field }) => (
-          <FormField
-            label="Browser origins for /mcp"
-            error={problem ? fieldErrors(problem).mcp_cors_origins : undefined}
-            help="MCP browser mode, for example http://localhost:6274 for the MCP Inspector in direct mode. Listed origins may call /mcp with a token (never with cookies); any page on them can then use a token it holds. Empty = off. Works for API tokens too, also with OAuth off."
-          >
-            <ListInput value={field.value} onChange={field.onChange} placeholder="http://localhost:6274" />
-          </FormField>
-        )}
-      />
-      <ProblemAlert problem={problem} fields={["mcp_cors_origins"]} />
-      {readOnly ? (
-        <p className="text-[13px] text-muted">You can see these settings, but changing them needs the settings:write permission.</p>
-      ) : (
-        <Button type="submit" pending={pending} disabled={!form.formState.isDirty}>
-          Save
-        </Button>
+    <QueryState query={form.query} loading={<Skeleton className="h-40" />} isEmpty={() => false}>
+      {() => (
+        <form noValidate onSubmit={(e) => e.preventDefault()} className="space-y-5">
+          <FleetScope form={form} />
+          <FleetStale form={form} what="configuration" />
+          <fieldset disabled={readOnly} className="min-w-0 space-y-5">
+            <FfSwitchRow
+              field={form.field("enabled")}
+              label="Allow MCP clients to connect with OAuth"
+              help="Off: every OAuth endpoint answers 404 and OAuth access tokens stop working. Works only through the admin domain."
+            />
+            <FfSwitchRow
+              field={form.field("client_metadata_documents")}
+              label="Clients identified by a metadata document"
+              help="The client's ID is an https address; only its host is verified, not its name."
+            />
+            <FfSwitchRow field={form.field("dynamic_registration")} label="Clients may register themselves" help="For older MCP clients (RFC 7591). Their names are never verified." />
+          </fieldset>
+          {form.rows.map((r) => (
+            <div key={r.id} className="space-y-1.5">
+              {form.scope.multi && <p className="text-[13px] text-muted">{r.name}</p>}
+              <div className="grid gap-5 sm:grid-cols-2">
+                <UrlLine label="Issuer" value={r.body.issuer} />
+                <UrlLine label="MCP URL" value={r.body.mcp_url} />
+              </div>
+            </div>
+          ))}
+          <fieldset disabled={readOnly} className="min-w-0">
+            <FfList
+              field={form.field("mcp_cors_origins")}
+              label="Browser origins for /mcp"
+              placeholder="http://localhost:6274"
+              help="MCP browser mode, for example http://localhost:6274 for the MCP Inspector in direct mode. Listed origins may call /mcp with a token (never with cookies); any page on them can then use a token it holds. Empty = off. Works for API tokens too, also with OAuth off."
+            />
+          </fieldset>
+          <FleetSaveBar
+            form={form}
+            label="Save"
+            readOnly={readOnly}
+            readOnlyText="You can see these settings, but changing them needs the settings:write permission."
+            fields={["mcp_cors_origins"]}
+          />
+        </form>
       )}
-    </form>
+    </QueryState>
   );
 }
-
-/** The values of every instance under All; the switches and browser origins are the same kind of choice everywhere. */
-const fleetFields: SettingField<OAuthSettings>[] = [
-  { label: "Allow MCP clients to connect with OAuth", text: (s) => onOff(s.enabled), shared: true },
-  { label: "Clients identified by a metadata document", text: (s) => onOff(s.client_metadata_documents), shared: true },
-  { label: "Clients may register themselves", text: (s) => onOff(s.dynamic_registration), shared: true },
-  { label: "Browser origins for /mcp", text: (s) => listText(s.mcp_cors_origins), shared: true },
-  { label: "MCP URL", text: (s) => s.mcp_url || "not known yet" },
-];
-
-const fleetApply: ApplySpec<OAuthSettings> = {
-  scope: "settings:write",
-  put: (inst, _target, s) => saveOAuthSettings(toValues(s), inst),
-};
 
 const pickClients = (b: unknown) => (b as { clients?: OAuthClient[] | null }).clients ?? [];
 
@@ -325,8 +286,10 @@ function FleetClients() {
   const { query, instances } = useLiveFleet<OAuthClient>("list-oauth-clients", {}, pickClients, { key: qk.oauthClients, refetchInterval: 60_000 });
   return (
     <div className="space-y-2">
-      <h3 className="text-sm font-medium">Known clients of every instance</h3>
-      <p className="text-[13px] text-muted">To add a client with a secret, edit the settings of the instance it should connect to.</p>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="text-sm font-medium">Known clients of every instance</h3>
+        {can("settings:write", "*") && <CreateClient />}
+      </div>
       <InstanceBanners instances={instances} what="the MCP clients" />
       <QueryState query={query} empty={<p className="text-sm text-muted">No client has connected yet.</p>} loading={<Skeleton className="h-16" />}>
         {(list) => (
@@ -372,19 +335,6 @@ function FleetClients() {
   );
 }
 
-function OAuthBody() {
-  const can = useCan();
-  const settings = useOAuthSettings();
-  return (
-    <div className="space-y-6">
-      <QueryState query={settings} loading={<Skeleton className="h-40" />}>
-        {(s) => <OAuthForm saved={s} readOnly={!can("settings:write", "*")} />}
-      </QueryState>
-      <Clients />
-    </div>
-  );
-}
-
 /** Settings card "MCP clients (OAuth)". */
 export function OAuthCard() {
   const can = useCan();
@@ -398,10 +348,8 @@ export function OAuthCard() {
         description="MCP clients such as Claude or Cursor connect with a sign-in and a consent page instead of a pasted token. Each approval creates a token on the Tokens page."
       />
       <CardContent className="space-y-6">
-        <FleetSettings op="get-oauth-settings" queryKey={qk.oauthSettings} what="MCP client settings" fields={fleetFields} apply={fleetApply}>
-          <OAuthBody />
-        </FleetSettings>
-        {all && <FleetClients />}
+        <OAuthForm />
+        {all ? <FleetClients /> : <Clients />}
       </CardContent>
     </Card>
   );

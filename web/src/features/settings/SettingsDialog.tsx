@@ -5,7 +5,7 @@ import { useState, type ComponentType, type ReactNode } from "react";
 import { Button, type ButtonProps } from "../../components/ui/button";
 import { Dialog, DialogContent } from "../../components/ui/dialog";
 import { ErrorSettingsBody } from "../errors/ErrorSettingsCard";
-import { OneInstanceSettings } from "../fleet/FleetSettings";
+import { OneInstanceSettings } from "../fleet/FleetForm";
 import type { InstanceRef } from "../fleet/instance";
 import { useFleetInstances } from "../fleet/lists";
 import { SecuritySettingsBody } from "../security/SecuritySettingsCard";

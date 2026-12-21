@@ -1,24 +1,12 @@
-import { useId, useState } from "react";
-import { Controller, useForm } from "react-hook-form";
 import { Link } from "react-router";
-import type { Problem } from "../../api/client";
-import { FormField } from "../../components/FormField";
-import { ProblemAlert } from "../../components/ProblemAlert";
 import { QueryState } from "../../components/QueryState";
-import { Button } from "../../components/ui/button";
 import { Card, CardContent, CardHeader } from "../../components/ui/card";
-import { Input } from "../../components/ui/input";
 import { Skeleton } from "../../components/ui/skeleton";
-import { Switch } from "../../components/ui/switch";
-import { toast } from "../../components/ui/toast";
-import { fieldErrors, toProblem } from "../../lib/problem";
-import { StaleNote, useStaleGuard } from "../../lib/useStaleGuard";
 import { useCan } from "../auth/useMe";
 import { qk } from "../../api/keys";
-import { FleetSettings, useFleetAll, type ApplySpec, type SettingField } from "../fleet/FleetSettings";
-import { useInstance, useListPath } from "../fleet/instance";
-import { onOff } from "../fleet/settingsOverview";
-import { saveAppsSettings, useAppsSettings, useAppsSystem, type AppsSettings, type AppsSystem } from "./api";
+import { FfNumber, FfSwitchRow, FleetSaveBar, FleetScope, FleetStale, useFleetAll, useFleetForm } from "../fleet/FleetForm";
+import { useListPath } from "../fleet/instance";
+import { saveAppsSettings, useAppsSystem, type AppsSettings, type AppsSystem } from "./api";
 import { ContainerMemory } from "./AppsCard";
 
 type Values = { guard_enabled: boolean; guard_percent: number; build_timeout_minutes: number };
@@ -29,135 +17,79 @@ const toValues = (s: AppsSettings): Values => ({
   build_timeout_minutes: s.build_timeout_minutes,
 });
 
-const intRule = (min: number, max: number, what: string) => ({
-  valueAsNumber: true as const,
-  validate: (v: number) => (Number.isInteger(v) && v >= min && v <= max) || `Enter a number from ${min} to ${max} ${what}.`,
-});
+const intIn = (min: number, max: number, what: string) => (v: number) =>
+  Number.isInteger(v) && v >= min && v <= max ? undefined : `Enter a number from ${min} to ${max} ${what}.`;
 
-function SettingsForm({ saved, system, readOnly }: { saved: AppsSettings; system: AppsSystem; readOnly: boolean }) {
-  const id = useId();
-  const form = useForm<Values>({ defaultValues: toValues(saved) });
-  const [problem, setProblem] = useState<Problem | null>(null);
-  const [pending, setPending] = useState(false);
-  // The settings have no updated_at; their values are the version.
-  const inst = useInstance();
+/** The settings form (of every instance with apps under All). system: the apps state of the one instance (else undefined). */
+function SettingsForm({ system }: { system?: AppsSystem }) {
+  const can = useCan();
   const listPath = useListPath();
-  const guard = useStaleGuard(form, JSON.stringify(toValues(saved)), () => toValues(saved), pending);
-  const serverErrors = problem ? fieldErrors(problem) : {};
-  const errors = form.formState.errors;
-
-  const submit = form.handleSubmit(async (v) => {
-    setProblem(null);
-    setPending(true);
-    try {
-      await saveAppsSettings(v, inst);
-      form.reset(v);
-      toast({ title: "Apps settings saved" });
-    } catch (e) {
-      setProblem(toProblem(e));
-    } finally {
-      setPending(false);
-    }
+  const unavailable = system !== undefined && !system.available;
+  const readOnly = !can("settings:write") || unavailable;
+  const form = useFleetForm<AppsSettings, Values>({
+    op: "get-apps-settings",
+    queryKey: qk.appsSettings,
+    what: "Apps settings",
+    toValues,
+    write: (ref, v) => saveAppsSettings(v, ref),
+    validate: { guard_percent: intIn(50, 99, "percent"), build_timeout_minutes: intIn(1, 240, "minutes") },
   });
-
   return (
-    <form noValidate onSubmit={submit} className="space-y-5">
-      {guard.stale && <StaleNote what="configuration" onReload={guard.reload} />}
-      <fieldset disabled={readOnly} className="min-w-0 space-y-5">
-        <div className="flex items-start justify-between gap-4">
-          <div className="min-w-0">
-            <label htmlFor={id} className="text-sm font-medium">
-              Container memory guard
-            </label>
-            <p id={`${id}-help`} className="mt-0.5 text-[13px] text-muted">
-              Stops the app with the most memory when the container comes near its memory limit, so the kernel does not stop npme or nginx. The stopped
-              app stays stopped until you start it.
-            </p>
-          </div>
-          <Controller
-            control={form.control}
-            name="guard_enabled"
-            render={({ field }) => <Switch id={id} checked={field.value} onCheckedChange={field.onChange} aria-describedby={`${id}-help`} className="mt-0.5" />}
-          />
-        </div>
-        <div className="grid gap-5 sm:grid-cols-2">
-          <FormField
-            label="Guard acts at (percent of the limit)"
-            required
-            error={errors.guard_percent?.message ?? serverErrors.guard_percent}
-            help="50 to 99."
-          >
-            <Input type="number" inputMode="numeric" min={50} max={99} className="sm:max-w-40" {...form.register("guard_percent", intRule(50, 99, "percent"))} />
-          </FormField>
-          <FormField
-            label="Build timeout (minutes)"
-            required
-            error={errors.build_timeout_minutes?.message ?? serverErrors.build_timeout_minutes}
-            help="A build command that runs longer fails. 1 to 240."
-          >
-            <Input type="number" inputMode="numeric" min={1} max={240} className="sm:max-w-40" {...form.register("build_timeout_minutes", intRule(1, 240, "minutes"))} />
-          </FormField>
-        </div>
-      </fieldset>
-      <ContainerMemory c={system.container} />
-      <ProblemAlert problem={problem} fields={["guard_percent", "build_timeout_minutes"]} />
-      {readOnly ? (
-        <p className="text-[13px] text-muted">
-          {system.available ? (
-            "You can see these settings, but changing them needs the settings:write permission."
-          ) : (
-            <>
+    <QueryState query={form.query} loading={<Skeleton className="h-40" />} isEmpty={() => false}>
+      {() => (
+        <form noValidate onSubmit={(e) => e.preventDefault()} className="space-y-5">
+          <FleetScope form={form} />
+          <FleetStale form={form} what="configuration" />
+          <fieldset disabled={readOnly} className="min-w-0 space-y-5">
+            <FfSwitchRow
+              field={form.field("guard_enabled")}
+              label="Container memory guard"
+              help="Stops the app with the most memory when the container comes near its memory limit, so the kernel does not stop npme or nginx. The stopped app stays stopped until you start it."
+            />
+            <div className="grid gap-5 sm:grid-cols-2">
+              <FfNumber field={form.field("guard_percent")} label="Guard acts at (percent of the limit)" required min={50} max={99} unit="%" help="50 to 99." />
+              <FfNumber
+                field={form.field("build_timeout_minutes")}
+                label="Build timeout (minutes)"
+                required
+                min={1}
+                max={240}
+                unit="min"
+                help="A build command that runs longer fails. 1 to 240."
+              />
+            </div>
+          </fieldset>
+          {system && <ContainerMemory c={system.container} />}
+          {unavailable ? (
+            <p className="text-[13px] text-muted">
               Apps cannot run on this instance, so these settings cannot be changed.{" "}
               <Link to={listPath("/apps")} className="text-accent underline-offset-2 hover:underline">
                 Why
               </Link>
-            </>
+            </p>
+          ) : (
+            <FleetSaveBar
+              form={form}
+              label="Save apps settings"
+              readOnly={readOnly}
+              readOnlyText="You can see these settings, but changing them needs the settings:write permission."
+              fields={["guard_percent", "build_timeout_minutes"]}
+            />
           )}
-        </p>
-      ) : (
-        <div className="flex flex-wrap items-center gap-2">
-          <Button type="submit" pending={pending} disabled={!form.formState.isDirty}>
-            Save apps settings
-          </Button>
-          {form.formState.isDirty && (
-            <Button
-              variant="ghost"
-              onClick={() => {
-                form.reset();
-                setProblem(null);
-              }}
-              disabled={pending}
-            >
-              Discard changes
-            </Button>
-          )}
-        </div>
+        </form>
       )}
-    </form>
+    </QueryState>
   );
 }
 
-/** The values of every instance under All (an instance with apps off answers apps_disabled). */
-const fleetFields: SettingField<AppsSettings>[] = [
-  { label: "Container memory guard", text: (s) => onOff(s.guard_enabled), shared: true },
-  { label: "Guard acts at", text: (s) => `${s.guard_percent} % of the limit`, shared: true },
-  { label: "Build timeout", text: (s) => `${s.build_timeout_minutes} minutes`, shared: true },
-];
-
-const fleetApply: ApplySpec<AppsSettings> = {
-  scope: "settings:write",
-  put: (inst, _target, s) => saveAppsSettings(toValues(s), inst),
-};
-
-/** The apps settings of one instance, or how to turn apps on there. */
+/** The apps settings of one instance, or how to turn apps on there; under All the form of every instance with apps. */
 function AppsSettingsBody() {
-  const can = useCan();
+  const all = useFleetAll();
   const apps = useListPath()("/apps");
-  const system = useAppsSystem();
-  const enabled = system.data?.enabled ?? false;
-  const settings = useAppsSettings(enabled);
+  const system = useAppsSystem(!all);
+  if (all) return <SettingsForm />;
   if (!system.data) return <Skeleton className="h-40" />;
-  if (!enabled) {
+  if (!system.data.enabled) {
     return (
       <div className="space-y-2 text-sm">
         <p>Apps are off.</p>
@@ -171,11 +103,7 @@ function AppsSettingsBody() {
       </div>
     );
   }
-  return (
-    <QueryState query={settings} loading={<Skeleton className="h-40" />}>
-      {(s) => <SettingsForm saved={s} system={system.data} readOnly={!can("settings:write") || !system.data.available} />}
-    </QueryState>
-  );
+  return <SettingsForm system={system.data} />;
 }
 
 /** Apps settings on the Settings page: the container memory guard and the build timeout; under All every instance. */
@@ -188,9 +116,7 @@ export function AppsSettingsCard() {
     <Card>
       <CardHeader title="Apps" description="Apps themselves are on the Apps page. Saved changes are recorded in the audit log." />
       <CardContent>
-        <FleetSettings op="get-apps-settings" queryKey={qk.appsSettings} what="apps settings" fields={fleetFields} apply={fleetApply}>
-          <AppsSettingsBody />
-        </FleetSettings>
+        <AppsSettingsBody />
       </CardContent>
     </Card>
   );
