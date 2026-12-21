@@ -115,3 +115,17 @@ func createCredential(t *testing.T, f *fixture, cookie string) string {
 	}
 	return c["id"].(string)
 }
+
+// A second DNS credential with a taken name is a 409 name_taken, never a 500.
+func TestDNSCredentialNameTaken(t *testing.T) {
+	f := newFixture(t)
+	cookie := f.sessionCookie(t)
+	body := `{"name":"cf","provider":"cloudflare","values":{"CF_DNS_API_TOKEN":"token-one"}}`
+	if rec := f.do("POST", "/api/v1/dns-credentials", body, csrfHdr, cookie); rec.Code != 201 {
+		t.Fatalf("create: %d %s", rec.Code, rec.Body)
+	}
+	rec := f.do("POST", "/api/v1/dns-credentials", body, csrfHdr, cookie)
+	if rec.Code != 409 || decode(t, rec)["code"] != "name_taken" {
+		t.Fatalf("second create: %d %s", rec.Code, rec.Body)
+	}
+}

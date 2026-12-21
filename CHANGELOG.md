@@ -163,6 +163,10 @@ Only in the image `:fleet-test` (branch `fleet-test`); see [Fleet](README.md#fle
 - Fleet: an instance of another npme version gets no query with filter conditions (live entries `instance_outdated`, the fleet CSV leaves it out and names it).
 - Own traffic is hidden: every request, rollup, daily visitor count and top list stores a traffic class (`remote`, `special` = loopback and private ranges, `own` = the scanner's never-block addresses plus the new setting `own_extra`, `check` = npme's uptime and health checks, `honeypot`), set when the request is stored (analytics migration 6; older rows count as remote). New settings `hide` (`own`, `special`, `checks`, all on) and `own_extra` (IPs, CIDRs and up to 20 host names); new query parameter `traffic` (`all`, `remote`, `local`) on every analytics query, the CSV export and the live stream; answers carry `hidden: true` when a class was left out. Request rows carry `traffic`, `blocked` (the check that refused the request) and `rule` (the blocking rule it hit); the CSV gets the last columns `blocked` and `rule`. Fleet: an instance of another version gets no query with `traffic`.
 
+
+### Fixed
+
+- Creating or renaming a DNS credential or certificate to a name that is already taken answers 409 `name_taken` instead of 500.
 ## [1.2.0] - 2026-12-19
 
 ### Analytics

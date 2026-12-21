@@ -59,6 +59,8 @@ func certsError(ctx context.Context, log *slog.Logger, err error) error {
 			"Remove it from the hosts or certificates that use it first.")
 	case errors.Is(err, hosts.ErrConflict):
 		return Err(http.StatusConflict, "conflict", err.Error(), "Load the object again and repeat the change.")
+	case errors.Is(err, hosts.ErrNameTaken):
+		return Err(http.StatusConflict, "name_taken", err.Error(), "Use a different name.")
 	case errors.Is(err, certs.ErrNotRenewable):
 		return Err(http.StatusUnprocessableEntity, "not_renewable", err.Error(),
 			"Only ACME certificates can be renewed. Upload a new certificate with PUT instead.")
