@@ -68,7 +68,7 @@ export function InstanceTabs({
     ...fleet.instances.map((i) => ({ key: i.id, name: i.name, state: i.state })),
   ];
   return (
-    <Tabs value={sel.value} onValueChange={(v) => sel.set(v)} className={className}>
+    <Tabs value={sel.chosen} onValueChange={(v) => sel.set(v)} className={className}>
       <TabsList aria-label="Instance">
         {tabs.map((t) => {
           const off = t.state !== null && unreachable.includes(t.state);

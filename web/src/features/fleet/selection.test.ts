@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, test } from "vitest";
+import { DEFAULT_STATE } from "../analytics/state";
+import { REFUSED, requestsHref } from "../threats/api";
 import {
   getHint,
   getSelection,
@@ -11,6 +13,7 @@ import {
   setSelection,
   subscribeSelection,
   syncedSearch,
+  viewSelection,
   withHint,
   withoutHint,
   withSelectionParam,
@@ -95,4 +98,32 @@ test("sectionPath gives the list page of a /i/<id>/… detail page", () => {
   expect(sectionPath("/i/b/system")).toBe("/system");
   expect(sectionPath("/i/b/wizard")).toBe("/");
   expect(sectionPath("/hosts/1")).toBeNull();
+});
+
+describe("instance filter of a page under All", () => {
+  const known = (on: string) => on === "local" || on === "hetzner";
+
+  test("a hint of this page narrows the view under All, never the chosen selection", () => {
+    const h = { on: "hetzner", path: "/analytics/requests" };
+    expect(viewSelection("all", h, "/analytics/requests", known)).toBe("hetzner");
+    // Another page, an unknown instance or a chosen instance: the chosen selection.
+    expect(viewSelection("all", h, "/hosts", known)).toBe("all");
+    expect(viewSelection("all", { on: "gone", path: "/hosts" }, "/hosts", known)).toBe("all");
+    expect(viewSelection("local", h, "/analytics/requests", known)).toBe("local");
+    expect(viewSelection("all", null, "/analytics/requests", known)).toBe("all");
+  });
+
+  test("FleetThreats 'Hetzner: 500 refused' opens the requests narrowed to Hetzner while All stays chosen", () => {
+    const href = requestsHref({ ...DEFAULT_STATE, traffic: "all" }, "24h", { conds: [REFUSED] }, "hetzner");
+    const [pathname, search] = href.split("?");
+    expect(pathname).toBe("/analytics/requests");
+    expect(new URLSearchParams(search).get("instance")).toBeNull();
+    // The sync leaves the URL alone (All has no ?instance=) and the page reads the hint.
+    expect(syncedSearch(`?${search}`, "all", false)).toBeNull();
+    const h = nextHint(`?${search}`, pathname, null);
+    expect(viewSelection("all", h, pathname, known)).toBe("hetzner");
+    // Removing the chip (or leaving the page) ends it.
+    expect(viewSelection("all", nextHint(withoutHint(`?${search}`), pathname, null), pathname, known)).toBe("all");
+    expect(viewSelection("all", nextHint("", "/hosts", h), "/hosts", known)).toBe("all");
+  });
 });

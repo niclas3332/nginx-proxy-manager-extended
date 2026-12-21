@@ -147,6 +147,16 @@ export function hintShown(on: string, sel: Selection, known: (on: string) => boo
 }
 
 /**
+ * The selection a page view works on. Under All a hint of this page (?on=, hint.path = pathname) for a known instance
+ * narrows the view to that instance: a page-local filter ("Instance is <name>", SelectionHint), never the chosen
+ * selection. Otherwise the chosen selection.
+ */
+export function viewSelection(chosen: Selection, h: Hint | null, pathname: string, known: (on: string) => boolean): Selection {
+  if (chosen === "all" && h && h.path === pathname && known(h.on)) return h.on;
+  return chosen;
+}
+
+/**
  * The list page of the section of a /i/<id>/… detail page: /i/b/hosts/1 → /hosts, /i/b/uptime/monitors/2 → /uptime;
  * the setup wizard has no list (→ /). Other paths: null.
  */

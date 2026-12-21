@@ -18,7 +18,7 @@ import type { components } from "../../api/schema";
 import { useMe } from "../auth/useMe";
 import type { InstanceRef } from "./context";
 import { distinctLabels, instanceHint } from "./fleetGroup";
-import { setSelection, useStoredSelection, type Selection } from "./selection";
+import { nextHint, setSelection, useHint, useStoredSelection, viewSelection, type Selection } from "./selection";
 import { loadMoreState, mergeTagged, nextCursors, pageSources, refOf, visibleMerged, type ListInstance, type PageEntry, type Tagged } from "./merge";
 
 export { rowKey, type ListInstance, type Tagged } from "./merge";
@@ -167,19 +167,26 @@ export function useFleetInstances() {
 export type { Selection } from "./selection";
 
 /**
- * The selection of the instance selector: the user's choice (selection.ts; ?instance= of the first URL, then only the
- * selector and the instance tabs change it, never a link). Unknown = all; without a controller role always all.
- * pending = the instance list is still loading (the list hooks wait instead of fetching this instance first and the
- * merged list right after). set changes the selection (explicit controls only).
+ * The selection of a page. chosen = the user's choice (selection.ts; ?instance= of the first URL, then only the
+ * selector, the instance tabs and explicit switch buttons change it, never a link). value = what the page shows: the
+ * chosen selection, or under All the instance of a hint of this page (?on=, the removable "Instance is <name>" filter
+ * of SelectionHint; viewSelection); hint = that instance, else null. Unknown = all; without a controller role always
+ * all. pending = the instance list is still loading (the list hooks wait instead of fetching this instance first and
+ * the merged list right after). set changes the chosen selection (explicit controls only).
  */
-export function useSelection(): { value: Selection; pending: boolean; set: (v: Selection) => void } {
+export function useSelection(): { value: Selection; chosen: Selection; hint: string | null; pending: boolean; set: (v: Selection) => void } {
   const raw = useStoredSelection();
+  const h = useHint();
   const fleet = useFleetInstances();
   const pending = fleet.loading;
-  let value: Selection = "all";
-  if (pending && raw !== "all") value = raw;
-  else if (fleet.isController && (raw === "local" || fleet.find(raw))) value = raw;
-  return { value, pending, set: setSelection };
+  let chosen: Selection = "all";
+  if (pending && raw !== "all") chosen = raw;
+  else if (fleet.isController && (raw === "local" || fleet.find(raw))) chosen = raw;
+  const known = (on: string) => fleet.isController && (on === "local" || fleet.find(on) !== undefined);
+  // The hint of the URL counts at once (SelectionSync stores it only after the render, which would load All first).
+  const loc = typeof window === "undefined" ? { pathname: "", search: "" } : window.location;
+  const value = pending ? chosen : viewSelection(chosen, nextHint(loc.search, loc.pathname, h), loc.pathname, known);
+  return { value, chosen, hint: value !== chosen ? value : null, pending, set: setSelection };
 }
 
 /** The instance of a selection: local → null, an ID → the ID, all → undefined (no single instance). */

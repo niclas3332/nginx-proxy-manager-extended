@@ -91,7 +91,7 @@ export function useIsDetailPage(): boolean {
  */
 export function useListPath(): (path: string) => string {
   const instance = useInstance();
-  const all = useSelection().value === "all";
+  const all = useSelection().chosen === "all";
   const detail = useIsDetailPage();
   const target = instance !== null ? instance : detail && !all ? null : undefined;
   return useCallback((path: string) => listPath(target, path), [target]);

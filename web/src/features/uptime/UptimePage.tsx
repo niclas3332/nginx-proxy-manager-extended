@@ -62,9 +62,11 @@ export function UptimePage() {
   const shownMonitors = monitors.data ? inSelection(monitors.data, sel.value) : null;
   const down = shownMonitors?.filter((m) => m.state === "down").length ?? 0;
   const shownPages = pages.data ? inSelection(pages.data, sel.value) : null;
-  // The tabs keep the selected instance.
+  // The tabs keep the selection and the page's instance filter (?on=).
   const selected = params.get("instance");
-  const instanceSearch = selected ? `?instance=${encodeURIComponent(selected)}` : "";
+  const hinted = params.get("on");
+  const keep = new URLSearchParams({ ...(selected && { instance: selected }), ...(hinted && { on: hinted }) }).toString();
+  const instanceSearch = keep ? `?${keep}` : "";
   const count = (n: number | undefined) => n !== undefined && <span className="text-xs text-muted tabular-nums">{n}</span>;
   return (
     <>
@@ -104,7 +106,7 @@ export function UptimePage() {
       ) : current === "incidents" ? (
         <>
           <InstanceTabs className="mb-4" />
-          <IncidentsTab openOnly={openOnly} onOpenOnlyChange={(v) => setParams({ ...(selected && { instance: selected }), ...(v && { open: "1" }) }, { replace: true })} />
+          <IncidentsTab openOnly={openOnly} onOpenOnlyChange={(v) => setParams({ ...(selected && { instance: selected }), ...(hinted && { on: hinted }), ...(v && { open: "1" }) }, { replace: true })} />
         </>
       ) : current === "status-pages" ? (
         <StatusPagesTab adding={addingPage} onAddingChange={setAddingPage} />

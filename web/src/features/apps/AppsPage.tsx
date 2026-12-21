@@ -201,9 +201,14 @@ function AppsPageBody() {
       New app
     </Button>
   );
-  // Tabs and the list keep the selected instance in the URL.
-  const keep = new URLSearchParams(search).get("instance");
-  const suffix = keep ? `?instance=${encodeURIComponent(keep)}` : "";
+  // Tabs and the list keep the selection and the page's instance filter (?on=) in the URL.
+  const cur = new URLSearchParams(search);
+  const keep = new URLSearchParams();
+  for (const k of ["instance", "on"]) {
+    const v = cur.get(k);
+    if (v) keep.set(k, v);
+  }
+  const suffix = keep.size > 0 ? `?${keep.toString()}` : "";
   return (
     <>
       <PageHeader

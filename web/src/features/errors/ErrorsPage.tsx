@@ -110,7 +110,7 @@ export function ErrorsPage() {
   const series = useErrorTimeseries(params, allowed && ready && current !== "incidents" && current !== "broken", liveSelection);
 
   const search = (f: Filters, open = false) => {
-    const s = withSelection(errorSearch(f), selection.value);
+    const s = withSelection(errorSearch(f), selection.chosen, selection.hint);
     if (open) s.set("open", "1");
     return s.toString();
   };
@@ -118,11 +118,11 @@ export function ErrorsPage() {
     (next: Filters) => {
       if (next.range !== filters.range) reset();
       else freshen();
-      const s = withSelection(errorSearch(next), selection.value);
+      const s = withSelection(errorSearch(next), selection.chosen, selection.hint);
       if (current === "incidents" && openOnly) s.set("open", "1");
       setSp(s);
     },
-    [filters.range, reset, freshen, setSp, current, openOnly, selection.value],
+    [filters.range, reset, freshen, setSp, current, openOnly, selection.chosen, selection.hint],
   );
   const clear = () => change({ range: filters.range });
 

@@ -134,11 +134,15 @@ export function timerMayMoveRange(tab: "groups" | "raw" | "incidents" | "broken"
   return tab !== "raw" || rawPages <= 1;
 }
 
-/** The URL search of the filters with the page's instance selection kept (?instance=, absent = All). */
-export function withSelection(search: URLSearchParams, selection: Selection): URLSearchParams {
+/**
+ * The URL search of the filters with the chosen selection kept (?instance=, absent = All) and the page's instance
+ * filter (hint ?on=, see useSelection) when there is one.
+ */
+export function withSelection(search: URLSearchParams, selection: Selection, hint: string | null = null): URLSearchParams {
   const sp = new URLSearchParams(search);
   if (selection === "all") sp.delete("instance");
   else sp.set("instance", selection);
+  if (hint) sp.set("on", hint);
   return sp;
 }
 

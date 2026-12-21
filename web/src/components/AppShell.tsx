@@ -200,7 +200,7 @@ function Brand() {
 
 function Nav({ onNavigate }: { onNavigate?: () => void }) {
   // The links carry the user's selection; never the instance of the page shown (a /i/<id>/… page).
-  const selection = useSelection().value;
+  const selection = useSelection().chosen;
   const withInstance = (to: string) => withSelectionParam(to, selection);
   // The CrowdSec page shows when CrowdSec is on for the selected instance (All: on at least one).
   const crowdsec = useCrowdSecStates(useCan()("logs:read", "*"));

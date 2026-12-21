@@ -48,7 +48,7 @@ export function InstanceSelector({ className }: { className?: string }) {
       </span>
       <Select
         aria-labelledby={labelId}
-        value={sel.value}
+        value={sel.chosen}
         onValueChange={choose}
         options={options}
         className="h-8"

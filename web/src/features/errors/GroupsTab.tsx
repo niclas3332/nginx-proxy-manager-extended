@@ -94,7 +94,7 @@ function GroupTable({ groups, filters, now }: { groups: MergedGroup[]; filters: 
           table={table}
           colSpan={8}
           row={(g) => {
-          const to = { pathname: "/errors/raw", search: withSelection(errorSearch(rawFiltersForGroup(g, filters, g._instance)), sel.value).toString() };
+          const to = { pathname: "/errors/raw", search: withSelection(errorSearch(rawFiltersForGroup(g, filters, g._instance)), sel.chosen, sel.hint).toString() };
           return (
             <TR key={`${g._instance ?? "local"}\n${g.host_id}\n${g.domain}\n${g.path}\n${g.status}\n${g.cause}`}>
               <TD className="max-w-56">
