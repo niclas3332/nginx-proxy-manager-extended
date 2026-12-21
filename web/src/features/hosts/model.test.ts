@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Host, HostInput } from "./api";
-import { hostGroups, toBody, toForm, withPreviews } from "./model";
+import { domainTabs, hostGroups, toBody, toForm, withPreviews } from "./model";
 
 const meta = {
   id: "h1",
@@ -260,5 +260,24 @@ describe("hostGroups", () => {
     expect(hostGroups(tagged(hosts.proxy, "edge"), "instance")).toEqual(["edge"]);
     expect(hostGroups(tagged(hosts.proxy, "edge"), "domain")).toEqual(["example.com"]);
     expect(hostGroups(tagged(hosts.proxy, "edge"), "none")).toEqual([]);
+  });
+});
+
+describe("domainTabs", () => {
+  it("counts each host under every registrable domain it serves, Streams and Other last", () => {
+    const tabs = domainTabs([
+      { kind: "proxy", domains: ["a.example.com", "www.example.org"] },
+      { kind: "proxy", domains: ["example.com"] },
+      { kind: "proxy", domains: ["192.0.2.1"] },
+      { kind: "stream", domains: [] },
+      { kind: "redirect", domains: ["shop.example.co.uk"] },
+    ]);
+    expect(tabs).toEqual([
+      { name: "example.co.uk", count: 1 },
+      { name: "example.com", count: 2 },
+      { name: "example.org", count: 1 },
+      { name: "Streams", count: 1 },
+      { name: "Other", count: 1 },
+    ]);
   });
 });

@@ -579,3 +579,26 @@ export function hostGroups(h: Host & { _instanceName?: string }, group: GroupBy)
   if (parts.domain) out.push(hostDomainGroup(h, parts.domain));
   return out;
 }
+
+/**
+ * The registrable domains a host serves (www.example.co.uk → example.co.uk), each once: the domain tabs of the hosts
+ * list (a host with domains of two registrable domains is in both tabs). Streams get "Streams", hosts without a domain
+ * name (IP addresses) "Other".
+ */
+export function hostDomainSet(h: Pick<Host, "kind" | "domains">): string[] {
+  if (h.kind === "stream") return [streamsGroup];
+  const out = new Set<string>();
+  for (const d of h.domains ?? []) out.add(domainGroup(d, "domain") ?? otherGroup);
+  if (out.size === 0) out.add(otherGroup);
+  return [...out];
+}
+
+/** The domain tabs of a list: each registrable domain with its number of hosts, by name; Streams and Other last. */
+export function domainTabs(hosts: Pick<Host, "kind" | "domains">[]): { name: string; count: number }[] {
+  const counts = new Map<string, number>();
+  for (const h of hosts) for (const d of hostDomainSet(h)) counts.set(d, (counts.get(d) ?? 0) + 1);
+  const rank = (n: string) => (n === otherGroup ? 2 : n === streamsGroup ? 1 : 0);
+  return [...counts]
+    .map(([name, count]) => ({ name, count }))
+    .sort((a, b) => rank(a.name) - rank(b.name) || a.name.localeCompare(b.name));
+}
