@@ -171,6 +171,7 @@ Only in the image `:fleet-test` (branch `fleet-test`); see [Fleet](README.md#fle
 
 - Creating or renaming a DNS credential or certificate to a name that is already taken answers 409 `name_taken` instead of 500.
 - Fleet: the controller's own public address as its instances see it (at least two instances and more than half of the reports, public addresses only; the same rule as the controller's DNS address) is now one of the controller's automatic fleet addresses. Requests from the controller's network to the controller's own hosts are own traffic (hidden by default) and never blocked there, like on every managed instance; before, only the instances treated that address as own.
+- Analytics: hiding own traffic now works like a filter on stored data. When the own set changes (scanner never-block entries, fleet addresses, `own_extra` and its resolved host names), npme relabels the stored requests about a minute later: raw requests of the whole UTC days within the raw retention whose address is still stored in full get their class (`own`, `special`, `remote`) again, the minute, hour and day rollups move with them and closed days are closed again. A restart with the same set changes nothing (the set's fingerprint is kept in the analytics database). Requests whose address was already truncated or cleared, and daily data older than the raw retention, keep their class. Before, an address added to the own set later never hid the requests stored before.
 
 ## [1.2.0] - 2026-12-19
 

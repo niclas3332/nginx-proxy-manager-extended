@@ -249,6 +249,7 @@ type ownSources struct {
 	mu      sync.Mutex // serializes RefreshOwn
 	base    func() []netip.Prefix
 	watcher *hostwatch.Watcher
+	print   string // ownFingerprint of the set handed to the pipeline last
 }
 
 // SetOwnSources sets the sources of the own set: base (the scanner's own never-block addresses, nil = none) and the
@@ -262,7 +263,8 @@ func (s *Service) SetOwnSources(base func() []netip.Prefix, w *hostwatch.Watcher
 }
 
 // RefreshOwn builds the own set again: the base prefixes, the CIDRs of the own list and the resolved addresses of its
-// host names, and hands it to the pipeline (SetOwn). It hands the host names to the watcher. It never blocks.
+// host names, and hands it to the pipeline (SetOwn). It hands the host names to the watcher. When the set changed (and
+// at the first call), it queues the relabel of stored requests (Jobs.RelabelOwn). It never blocks.
 func (s *Service) RefreshOwn() {
 	s.own.mu.Lock()
 	defer s.own.mu.Unlock()
@@ -279,6 +281,13 @@ func (s *Service) RefreshOwn() {
 		}
 	}
 	s.p.SetOwn(prefixes)
+	if fp := ownFingerprint(s.p.Own()); fp != s.own.print {
+		s.own.print = fp
+		select {
+		case s.ownKick <- struct{}{}:
+		default:
+		}
+	}
 }
 
 // SetOwn swaps the own prefixes the pipeline classifies requests with (TrafficOwn). The pipeline keeps a copy.

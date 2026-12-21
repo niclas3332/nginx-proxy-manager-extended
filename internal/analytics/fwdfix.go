@@ -202,27 +202,8 @@ func (j *Jobs) FixForwarded(ctx context.Context, rules TrustRules, lookup func(n
 	}
 
 	// visitors and top lists of closed days come from raw rows: compute the touched ones again
-	if len(f.days) > 0 {
-		var v string
-		err := j.db.R.QueryRowContext(ctx, j.db.Rebind("SELECT value FROM an_kv WHERE key = ?"), kvClosedDay).Scan(&v)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return res, fmt.Errorf("fix forwarded: read %s: %w", kvClosedDay, err)
-		}
-		if err == nil {
-			closed, err := time.Parse(time.DateOnly, v)
-			if err != nil {
-				return res, fmt.Errorf("fix forwarded: %s: %w", kvClosedDay, err)
-			}
-			for _, day := range slices.Sorted(maps.Keys(f.days)) {
-				if day > closed.UnixMilli() {
-					break
-				}
-				if err := j.closeDay(ctx, time.UnixMilli(day).UTC(), true); err != nil {
-					return res, fmt.Errorf("fix forwarded: close day %s: %w", time.UnixMilli(day).UTC().Format(time.DateOnly), err)
-				}
-				res.Days++
-			}
-		}
+	if res.Days, err = j.recloseDays(ctx, f.days); err != nil {
+		return res, fmt.Errorf("fix forwarded: %w", err)
 	}
 	return res, nil
 }

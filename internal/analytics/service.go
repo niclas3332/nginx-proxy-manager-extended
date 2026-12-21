@@ -75,6 +75,9 @@ type Service struct {
 	fixKick  chan struct{} // capacity 1: a change while a correction runs starts one more run afterwards
 
 	own ownSources // what the own set of the pipeline is built of (SetOwnSources, RefreshOwn)
+	// ownKick (capacity 1) starts the relabel of stored requests (Jobs.RelabelOwn) ownWait after the own set changed.
+	ownKick chan struct{}
+	ownWait time.Duration
 }
 
 // pipelineHosts returns the snapshot the pipeline gets: snap, or while the
@@ -98,7 +101,7 @@ func (s *Service) pipelineHosts(snap *Snapshot) *Snapshot {
 // the defaults with the global level off until an admin saves valid settings.
 func NewService(ctx context.Context, o Options) (*Service, error) {
 	s := &Service{o: o, log: o.Log, now: o.Now, m: o.Metrics, caps: newWildcardCap(), kick: make(chan struct{}, 1), ready: make(chan struct{}),
-		fixKick: make(chan struct{}, 1)}
+		fixKick: make(chan struct{}, 1), ownKick: make(chan struct{}, 1), ownWait: ownDelay}
 	if s.log == nil {
 		s.log = slog.Default()
 	}
@@ -340,6 +343,7 @@ func (s *Service) Run(ctx context.Context) {
 	wg.Go(func() { s.every(ctx, minuteInterval, nil, s.minuteJobs) })
 	wg.Go(func() { s.every(ctx, hourlyInterval, s.kick, s.hourlyJobs) })
 	wg.Go(func() { s.fixLoop(ctx) })
+	wg.Go(func() { s.ownLoop(ctx) })
 	wg.Go(func() { s.cs.Run(ctx) }) // its last changes and counters are stored before the writer stops
 	if s.o.GeoUpdater != nil {
 		wg.Go(func() { s.every(ctx, geoInterval, nil, s.geoJobs) })
@@ -425,6 +429,34 @@ func (s *Service) fixLoop(ctx context.Context) {
 		s.logJob(ctx, "correct requests from trusted proxies", err)
 		if res.Rows > 0 {
 			s.log.Info("analytics: corrected stored requests from proxies a proxy profile trusts now", "rows", res.Rows, "days_closed_again", res.Days)
+		}
+	}
+}
+
+// ownLoop relabels the stored requests after the own set changed (Jobs.RelabelOwn), ownWait after each change, one
+// run at a time. The first run after a start only compares the set with the one stored at the last run.
+func (s *Service) ownLoop(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-s.ownKick:
+		}
+		t := time.NewTimer(s.ownWait)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return
+		case <-t.C:
+		}
+		select { // a change during the wait is covered by this run
+		case <-s.ownKick:
+		default:
+		}
+		res, err := s.jobs.RelabelOwn(ctx, s.p.Own())
+		s.logJob(ctx, "relabel own traffic", err)
+		if res.Rows > 0 {
+			s.log.Info("analytics: relabeled stored requests after the own addresses changed", "rows", res.Rows, "days_closed_again", res.Days)
 		}
 	}
 }
