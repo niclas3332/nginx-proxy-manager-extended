@@ -8,7 +8,8 @@ import { stateLabel, stateTone, type FleetState } from "./model";
 
 const dotClass = { ok: "bg-ok", danger: "bg-danger", warn: "bg-warn", neutral: "bg-muted" };
 
-function StateDot({ state }: { state: FleetState }) {
+/** Connection state of an instance as a small coloured dot (the state name for screen readers). */
+export function StateDot({ state }: { state: FleetState }) {
   return (
     <>
       <span className={cn("size-2 shrink-0 rounded-full", dotClass[stateTone(state)])} aria-hidden />

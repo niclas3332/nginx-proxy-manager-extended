@@ -3,6 +3,7 @@ import { useId, useState } from "react";
 import { Input } from "../../components/ui/input";
 import { Select, type SelectOption } from "../../components/ui/select";
 import { cn } from "../../lib/cn";
+import { OpenHostLink } from "../hosts/HostLinks";
 import { ERROR_RANGES, NO_HOST, hostLabel, parseStatus, type ErrorCause, type ErrorFilters as Filters, type ErrorRange, type ErrorSource } from "./model";
 
 const rangeNames: Record<ErrorRange, string> = { "1h": "Last hour", "24h": "Last 24 hours", "7d": "Last 7 days", "30d": "Last 30 days" };
@@ -128,6 +129,7 @@ export function ErrorFilters({
             options={hostOptions}
             className="h-8 w-52"
           />
+          <OpenHostLink hostKey={filters.host} />
         </div>
         {!onlyHost && (
           <>

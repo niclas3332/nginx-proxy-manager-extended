@@ -107,6 +107,7 @@ export const router = createBrowserRouter(
         { path: "uptime", lazy: page(() => import("./features/uptime/UptimePage"), (m) => m.UptimePage) },
         { path: "uptime/incidents", lazy: page(() => import("./features/uptime/UptimePage"), (m) => m.UptimePage) },
         { path: "uptime/status-pages", lazy: page(() => import("./features/uptime/UptimePage"), (m) => m.UptimePage) },
+        { path: "uptime/settings", lazy: page(() => import("./features/uptime/UptimePage"), (m) => m.UptimePage) },
         { path: "errors", lazy: page(() => import("./features/errors/ErrorsPage"), (m) => m.ErrorsPage) },
         { path: "errors/raw", lazy: page(() => import("./features/errors/ErrorsPage"), (m) => m.ErrorsPage) },
         { path: "errors/incidents", lazy: page(() => import("./features/errors/ErrorsPage"), (m) => m.ErrorsPage) },

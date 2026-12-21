@@ -190,14 +190,14 @@ function UptimeSettingsBody() {
   );
 }
 
-/** Uptime settings on the Settings page: default checks, how long results are kept, and whether ping works. */
-export function UptimeSettingsCard() {
+/**
+ * Uptime settings (Settings page and the Settings tab of the Uptime page): default checks, how long results are
+ * kept, and whether ping works. description replaces the line under the title.
+ */
+export function UptimeSettingsCard({ description = "Monitors and status pages are on the Uptime page. Saved changes are recorded in the audit log." }: { description?: string }) {
   return (
     <Card>
-      <CardHeader
-        title="Uptime"
-        description="Monitors and status pages are on the Uptime page. Saved changes are recorded in the audit log."
-      />
+      <CardHeader title="Uptime" description={description} />
       <CardContent className="space-y-5">
         <FleetSettings op="get-uptime-settings" queryKey={qk.uptimeSettings} what="uptime settings" fields={fleetFields} apply={fleetApply}>
           <UptimeSettingsBody />

@@ -1,4 +1,5 @@
 import { EyeOff } from "lucide-react";
+import { OpenHostLink } from "../../hosts/HostLinks";
 import { useHostName } from "../api";
 import { condText } from "../labels";
 import { SegmentsMenu } from "../segments/SegmentsMenu";
@@ -95,6 +96,7 @@ export function FilterBar({
             onRemove={() => onChange(withoutFilter(state, "host"))}
           />
         )}
+        {host && <OpenHostLink hostKey={host} />}
         {state.conds.map((c, i) => {
           const t = condText(c);
           return (
