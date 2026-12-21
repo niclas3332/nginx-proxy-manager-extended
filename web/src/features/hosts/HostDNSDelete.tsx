@@ -1,18 +1,17 @@
-// "Also delete the DNS records npme created for this host" in the host delete dialog: lists the host's records on every
-// instance with zones used for DNS management and deletes them after the host (only records with the host's marker;
-// tunnel records and records npme did not create are never touched).
+// "Also delete the DNS records npme created for this host" in the host delete dialog: counts the host's records on
+// the host's instance and asks delete-host for delete_dns_records (the server deletes only records with the host's
+// marker; tunnel records and records npme did not create are never touched).
 import { useId, useMemo, useState } from "react";
 import { Checkbox } from "../../components/ui/checkbox";
-import { toast } from "../../components/ui/toast";
-import { toProblem } from "../../lib/problem";
 import { useCan } from "../auth/useMe";
-import { deleteHostDNSRecords, useDNSRecords, useDNSZones } from "../dns/api";
+import { useDNSRecords } from "../dns/api";
+import type { InstanceRef } from "../fleet/instance";
 
-/** node goes into the delete dialog, run is called after the host was deleted (never throws). */
-export function useHostDNSCleanup(hostId: string | undefined) {
+/** node goes into the delete dialog; deleteDNS is the delete_dns_records flag of the delete. */
+export function useHostDNSCleanup(host: { id: string; _instance: InstanceRef } | null) {
   const can = useCan();
+  const hostId = host?.id;
   const allowed = can("certs:delete", "*") && hostId !== undefined;
-  const zonesQ = useDNSZones({ selection: "all", enabled: allowed });
   const recsQ = useDNSRecords({ selection: "all", enabled: allowed });
   const [off, setOff] = useState<string | null>(null);
   const on = hostId !== undefined && off !== hostId;
@@ -20,10 +19,11 @@ export function useHostDNSCleanup(hostId: string | undefined) {
 
   const mine = useMemo(() => {
     const seen = new Map<string, string>();
-    for (const p of recsQ.query.data ?? []) for (const r of p.records ?? []) if (hostId && r.host_id === hostId) seen.set(`${r.zone_id}|${r.id}`, `${r.type} ${r.name}`);
+    for (const p of recsQ.query.data ?? [])
+      if (p._instance === host?._instance)
+        for (const r of p.records ?? []) if (hostId && r.host_id === hostId) seen.set(`${r.zone_id}|${r.id}`, `${r.type} ${r.name}`);
     return [...seen.values()];
-  }, [recsQ.query.data, hostId]);
-  const refs = (zonesQ.query.data ?? []).filter((p) => (p.zones ?? []).length > 0).map((p) => p._instance);
+  }, [recsQ.query.data, hostId, host?._instance]);
 
   const node =
     allowed && mine.length > 0 ? (
@@ -36,22 +36,5 @@ export function useHostDNSCleanup(hostId: string | undefined) {
       </div>
     ) : null;
 
-  const run = async () => {
-    if (!allowed || !on || !hostId || mine.length === 0) return;
-    let n = 0;
-    const errors: string[] = [];
-    await Promise.all(
-      refs.map(async (ref) => {
-        try {
-          n += (await deleteHostDNSRecords(ref, hostId)).length;
-        } catch (e) {
-          const p = toProblem(e);
-          errors.push([p.detail, p.hint].filter(Boolean).join(" "));
-        }
-      }),
-    );
-    if (n > 0) toast({ title: n === 1 ? "DNS record deleted" : `${n} DNS records deleted` });
-    if (errors.length > 0) toast({ title: "DNS records not deleted", description: errors.join(" "), tone: "danger" });
-  };
-  return { node, run };
+  return { node, deleteDNS: allowed && on && mine.length > 0 };
 }

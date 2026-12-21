@@ -51,7 +51,7 @@ import {
 import { AccessSection } from "./sections/AccessSection";
 import { AppSection } from "./sections/AppSection";
 import { GeneralSection } from "./sections/GeneralSection";
-import { applyHostDNS } from "./HostDNSRecords";
+import { hostDNSInput } from "./HostDNSRecords";
 import { HoneypotFields } from "./sections/HoneypotFields";
 import { LimitsSection } from "./sections/LimitsSection";
 import { LocationsSection } from "./sections/LocationsSection";
@@ -401,7 +401,7 @@ export function HostForm({
   const onSubmit = (v: HostFormValues) => {
     const cert = newCertBody(v, (certs.data ?? []).map((c) => c.name));
     setOrder(cert ?? null);
-    const b = { host: toBody(v, canSnippets), cert };
+    const b = { host: { ...toBody(v, canSnippets), dns: hostDNSInput(form) }, cert };
     setPicked(fleetPicks(b));
     return save.preview(b);
   };
@@ -418,10 +418,13 @@ export function HostForm({
             title: "Certificate ordered",
             description: `Let's Encrypt issues "${order.name}" in the background. The host uses HTTPS once it is issued.`,
           });
-        void applyHostDNS(form, r.host.id);
+        const dns = r.dns ?? [];
+        const n = (a: string) => dns.filter((c) => c.action === a).length;
+        const dnsDone = [n("create") && `${n("create")} created`, n("update") && `${n("update")} updated`, n("delete") && `${n("delete")} deleted`].filter(Boolean);
+        if (dnsDone.length > 0) toast({ title: "DNS records", description: dnsDone.join(", ") });
         // certificate_mismatch: saved, but browsers will show a certificate error for some domains
         for (const w of r.warnings ?? [])
-          toast({ title: "Check the certificate", description: w.message, tone: "danger" });
+          toast({ title: w.code === "dns_failed" ? "Check the DNS records" : "Check the certificate", description: w.message, tone: "danger" });
         if (onDone) onDone(r.host);
         else navigate(listPath("/hosts"));
       },

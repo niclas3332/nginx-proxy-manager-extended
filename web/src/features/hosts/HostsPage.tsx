@@ -436,7 +436,7 @@ export function HostsPage() {
   // The dialogs sit outside the row providers, so they get the instance of the host they act on.
   const [deleting, setDeleting] = useState<Row | null>(null);
   const del = useDeleteHost(deleting ? deleting._instance : null);
-  const dnsCleanup = useHostDNSCleanup(deleting?.id);
+  const dnsCleanup = useHostDNSCleanup(deleting);
   const [disablingAdmin, setDisablingAdmin] = useState<Row | null>(null);
   const disable = useSetHostEnabled(disablingAdmin ? disablingAdmin._instance : null);
 
@@ -655,9 +655,11 @@ export function HostsPage() {
         problem={del.error ? toProblem(del.error) : null}
         onConfirm={async () => {
           if (!deleting) return;
-          await del.mutateAsync(deleting.id);
+          const r = await del.mutateAsync({ id: deleting.id, deleteDNSRecords: dnsCleanup.deleteDNS });
           toast({ title: "Host deleted", description: deleting.name });
-          await dnsCleanup.run();
+          const n = (r.dns ?? []).length;
+          if (n > 0) toast({ title: n === 1 ? "DNS record deleted" : `${n} DNS records deleted` });
+          for (const w of r.warnings ?? []) toast({ title: "Check the DNS records", description: w.message, tone: "danger" });
         }}
       >
         {dnsCleanup.node}

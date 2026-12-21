@@ -1,6 +1,7 @@
 import { queryOptions, useMutation, useQuery } from "@tanstack/react-query";
 import { api, clientFor, unwrap } from "../../api/client";
 import { qk } from "../../api/keys";
+import { queryClient } from "../../api/queryClient";
 import type { components } from "../../api/schema";
 import { analyticsRetry } from "../../lib/problem";
 import { useCertificateList } from "../certificates/api";
@@ -89,9 +90,15 @@ export function useDeleteHost(instance?: InstanceRef) {
   const ctx = useInstance();
   const inst = instance === undefined ? ctx : instance;
   return useMutation({
-    mutationFn: async (id: string) =>
-      unwrap(await clientFor(inst).DELETE("/api/v1/hosts/{id}", { params: { path: { id } } })),
-    onSettled: () => invalidateFor(inst, qk.hosts),
+    // deleteDNSRecords: also delete the DNS records npme created for the host (delete_dns_records)
+    mutationFn: async ({ id, deleteDNSRecords }: { id: string; deleteDNSRecords?: boolean }) =>
+      unwrap(
+        await clientFor(inst).DELETE("/api/v1/hosts/{id}", {
+          params: { path: { id }, query: deleteDNSRecords ? { delete_dns_records: true } : {} },
+        }),
+      ),
+    onSettled: (r) =>
+      Promise.all([invalidateFor(inst, qk.hosts), (r?.dns ?? []).length > 0 && queryClient.invalidateQueries({ queryKey: ["dns"] })]),
   });
 }
 
