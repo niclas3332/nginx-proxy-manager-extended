@@ -188,8 +188,23 @@ export function selectionRef(v: Selection): InstanceRef | undefined {
 }
 
 function listInstance(e: FleetEntry, error?: string): ListInstance {
-  return { ref: refOf(e.id), id: e.id, name: e.name, state: e.state, fetchedAt: e.fetched_at, error: error ?? e.error };
+  return {
+    ref: refOf(e.id),
+    id: e.id,
+    name: e.name,
+    state: e.state,
+    fetchedAt: e.fetched_at,
+    error: error ?? e.error,
+    stale: e.stale,
+    asOf: e.as_of,
+  };
 }
+
+/** Wait before asking again while an instance is pending (the controller's fetch goes on in the background). */
+const pendingRefetch = 2_000;
+
+/** Some instance has not answered within the controller's budget and has nothing cached (state pending). */
+const anyPending = (instances: { state: string }[] | undefined) => (instances ?? []).some((i) => i.state === "pending");
 
 type Merged<T> = { items: Tagged<T>[]; instances: ListInstance[] };
 
@@ -323,8 +338,16 @@ export function useLiveFleet<T>(
   const fleetFn = async ({ signal }: { signal: AbortSignal }): Promise<Merged<T>> => toMerged(await getLive(op, selected, query, signal), pick);
   // retry and keepPrevious: reports that answer analytics_unavailable once and keep the old answer on screen.
   const extra = { retry: opts.retry, placeholderData: opts.keepPrevious ? keepPreviousData : undefined };
+  // A pending instance is asked again soon; otherwise the page's own interval.
+  const pageInterval = opts.refetchInterval;
+  const fleetInterval = (q: { state: { data?: unknown; error: Error | null } }) =>
+    anyPending((q.state.data as Merged<T> | undefined)?.instances)
+      ? pendingRefetch
+      : typeof pageInterval === "function"
+        ? pageInterval(q)
+        : pageInterval;
   const options = remote
-    ? { queryKey: fleetKey, queryFn: fleetFn, select: selectItems<T>, refetchInterval: opts.refetchInterval, enabled, ...extra }
+    ? { queryKey: fleetKey, queryFn: fleetFn, select: selectItems<T>, refetchInterval: fleetInterval, enabled, ...extra }
     : {
         queryKey: base,
         queryFn: ({ signal }: { signal: AbortSignal }) => getLocal(op, query, signal),
@@ -339,7 +362,7 @@ export function useLiveFleet<T>(
     queryKey: fleetKey,
     queryFn: fleetFn,
     select: selectInstances<T>,
-    refetchInterval: opts.refetchInterval,
+    refetchInterval: fleetInterval,
     enabled: remote && enabled,
     ...extra,
   });
@@ -347,6 +370,9 @@ export function useLiveFleet<T>(
 }
 
 type LivePage<T> = { entries: PageEntry<T>[] };
+
+/** Some instance of the loaded pages is pending. */
+const pagesPending = <T,>(pages: LivePage<T>[] | undefined) => (pages ?? []).some((p) => anyPending(p.entries));
 
 /**
  * One page of a paged live list. selection null = not a controller: the operation's own path on this instance with
@@ -384,7 +410,7 @@ async function fetchLivePage<T>(
       }
       const next = ok ? ((e.body as { next_cursor?: string }).next_cursor ?? "") : "";
       const hidden = ok && (e.body as { hidden?: boolean }).hidden === true;
-      return { id: e.id, name: e.name, state: e.state, error, ok: ok && error === e.error, items, next, hidden };
+      return { id: e.id, name: e.name, state: e.state, error, ok: ok && error === e.error, items, next, hidden, stale: e.stale, asOf: e.as_of };
     }),
   };
 }
@@ -429,7 +455,8 @@ export function useLivePages<T>(
     initialPageParam: null as Record<string, string> | null,
     queryFn: ({ pageParam, signal }) => fetchLivePage(op, remote ? selection : null, query, pageParam, signal, pick, localName),
     getNextPageParam: (_last, all) => nextCursors(pageSources(all.map((p) => p.entries)), time),
-    refetchInterval: typeof ri === "function" ? (q) => ri(q.state.data?.pages.length ?? 0) : ri,
+    refetchInterval: (q) =>
+      pagesPending(q.state.data?.pages) ? pendingRefetch : typeof ri === "function" ? ri(q.state.data?.pages.length ?? 0) : ri,
     retry: opts.retry,
     placeholderData: opts.keepPrevious ? keepPreviousData : undefined,
     enabled: opts.enabled !== false && !sel.pending,
@@ -439,7 +466,7 @@ export function useLivePages<T>(
     const sources = pageSources((pages ?? []).map((p) => p.entries));
     return {
       items: visibleMerged(sources, time),
-      instances: sources.map((s) => ({ ref: s.ref, id: s.id, name: s.name, state: s.state, error: s.error })),
+      instances: sources.map((s) => ({ ref: s.ref, id: s.id, name: s.name, state: s.state, error: s.error, stale: s.stale, asOf: s.asOf })),
     };
     // time is a pure accessor; a new function per render must not recompute the merge.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -487,13 +514,16 @@ export function useLoadMore<T>(
     enabled: from !== null && !sel.pending,
     refetchOnWindowFocus: false,
     staleTime: Infinity,
+    refetchInterval: (q) => (pagesPending(q.state.data?.pages) ? pendingRefetch : false),
   });
   const pages = result.data?.pages;
   const merged = useMemo(() => {
     const { sources } = loadMoreState(from ?? {}, (pages ?? []).map((p) => p.entries), time);
     return {
       items: from === null ? [] : visibleMerged(sources, time),
-      instances: sources.filter((s) => s.name !== "").map((s) => ({ ref: s.ref, id: s.id, name: s.name, state: s.state, error: s.error })),
+      instances: sources
+        .filter((s) => s.name !== "")
+        .map((s) => ({ ref: s.ref, id: s.id, name: s.name, state: s.state, error: s.error, stale: s.stale, asOf: s.asOf })),
     };
     // time is a pure accessor; a new function per render must not recompute the merge.
     // eslint-disable-next-line react-hooks/exhaustive-deps

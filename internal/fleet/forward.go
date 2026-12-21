@@ -157,9 +157,13 @@ func (s *Service) Forward(ctx context.Context, instanceID string, caller Caller,
 	return resp, nil
 }
 
-// AfterWrite refreshes the cached lists of the instance that a successful write on path (an instance path under
-// /api/v1/) changes, so the next list call shows the change. It waits at most 3 s.
+// AfterWrite marks every live answer of the instance old (the next live call asks it again) and refreshes the
+// cached lists of the instance that a successful write on path (an instance path under /api/v1/) changes, so the
+// next list call shows the change. It waits at most 3 s.
 func (s *Service) AfterWrite(ctx context.Context, instanceID, path string) {
+	if s.lc != nil {
+		s.lc.invalidate(instanceID)
+	}
 	if s.o.Controller == nil || s.o.Controller.o.Cache == nil {
 		return
 	}

@@ -16,10 +16,14 @@ export type ListInstance = {
   /** local for this instance, else the instance ID. */
   id: string;
   name: string;
-  state: "online" | "offline" | "stale" | "version_mismatch";
+  /** pending: a live answer that has not come within the controller's budget, with nothing cached yet. */
+  state: "online" | "offline" | "stale" | "version_mismatch" | "pending";
   fetchedAt?: string;
   /** Why the data is missing or old (missing_scope, instance_missing_scope, not_fetched, list_too_large, …). */
   error?: string;
+  /** Live answers: the data is an older answer from the controller's cache (asOf = when the instance gave it, unix ms). */
+  stale?: boolean;
+  asOf?: number;
 };
 
 /** Concatenates the items of every entry in entry order and tags each with its instance. */
@@ -214,6 +218,9 @@ export type PageEntry<T> = {
   next: string;
   /** The answer says hidden: true (analytics: some traffic class was left out). */
   hidden?: boolean;
+  /** The answer is an older one from the controller's cache (asOf = when the instance gave it, unix ms). */
+  stale?: boolean;
+  asOf?: number;
 };
 
 /** A paged source: every row loaded so far of one instance and where its next page starts. */
@@ -235,6 +242,8 @@ export function pageSources<T>(pages: PageEntry<T>[][]): PageSource<T>[] {
       s.name = e.name;
       s.state = e.state;
       s.error = e.error;
+      s.stale = e.stale;
+      s.asOf = e.asOf;
       if (e.ok) {
         s.items.push(...e.items);
         s.cursor = e.next;

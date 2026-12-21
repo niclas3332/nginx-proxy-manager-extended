@@ -18,6 +18,9 @@ type Health struct {
 	// ControllerAddr is the controller's address as this instance saw it at the last connect (kv
 	// fleet.controller_addr); empty when unknown.
 	ControllerAddr string `json:"controller_addr,omitempty"`
+	// Preset is the rights preset this instance gives the controller (its fleet token); empty from an older npme. The
+	// controller's live cache keeps answers apart per preset.
+	Preset string `json:"preset,omitempty"`
 }
 
 // Types of the lines on the notice channel.

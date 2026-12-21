@@ -2,6 +2,7 @@ package fleet
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -79,7 +80,13 @@ type ServiceOptions struct {
 	Scanner FleetScanner
 	// BlockExpiryEvery is the period of the controller's fleet block expiry; default 30 s.
 	BlockExpiryEvery time.Duration
-	Log              *slog.Logger
+	// LiveBudget is the longest a live call waits for the instances (default DefaultLiveBudget, 1.5 s).
+	LiveBudget time.Duration
+	// LiveCacheBytes caps the memory of the live cache (default 64 MiB).
+	LiveCacheBytes int64
+	// CacheMetrics counts the live cache lookups; nil = not counted.
+	CacheMetrics CacheMetrics
+	Log          *slog.Logger
 }
 
 // Service is the facade the REST operations and the server use.
@@ -98,6 +105,8 @@ type Service struct {
 	// warnMu guards the times of the last rate-limited warnings.
 	warnMu                      sync.Mutex
 	lastFullWarn, lastLocalWarn int64
+	// lc is the live cache of the controller side (nil without a controller).
+	lc *liveCache
 }
 
 // NewService returns a Service.
@@ -111,12 +120,38 @@ func NewService(o ServiceOptions) *Service {
 	if o.BlockExpiryEvery <= 0 {
 		o.BlockExpiryEvery = defaultBlockExpiry
 	}
+	if o.LiveBudget <= 0 {
+		o.LiveBudget = DefaultLiveBudget
+	}
 	s := &Service{o: o, local: make(chan queuedReport, maxBlockReports), recheck: make(chan struct{}, 1)}
-	if o.Controller != nil {
+	if c := o.Controller; c != nil {
 		sink := blockSink(s.acceptBlocks)
-		o.Controller.blocks.Store(&sink)
+		c.blocks.Store(&sink)
+		s.lc = newLiveCache(liveCacheOptions{
+			fetch: func(ctx context.Context, r liveReq) (json.RawMessage, string) {
+				return s.liveOne(ctx, r.op.Timeout, r.inst, r.target, r.body, r.caller)
+			},
+			connected: func(id string) bool {
+				_, _, connected, ok := c.Lookup(id)
+				return ok && connected
+			},
+			known: func(id string) bool {
+				_, _, _, ok := c.Lookup(id)
+				return ok
+			},
+			now: o.Now, maxBytes: o.LiveCacheBytes, metrics: o.CacheMetrics, log: o.Log,
+		})
+		c.live.Store(s.lc)
 	}
 	return s
+}
+
+// LiveCacheBytes is the memory the live cache holds (metric npme_fleet_cache_bytes); 0 without a controller.
+func (s *Service) LiveCacheBytes() int64 {
+	if s.lc == nil {
+		return 0
+	}
+	return s.lc.Bytes()
 }
 
 // Controller returns the controller side (may be nil).
@@ -161,9 +196,10 @@ func (s *Service) IsManaged(ctx context.Context, kind, id string) bool {
 func (s *Service) Run(ctx context.Context) {
 	var wg sync.WaitGroup
 	if s.o.Controller != nil {
-		wg.Add(2)
+		wg.Add(3)
 		go func() { defer wg.Done(); s.o.Controller.Run(ctx) }()
 		go func() { defer wg.Done(); s.runBlocks(ctx) }()
+		go func() { defer wg.Done(); s.lc.run(ctx) }()
 	}
 	if s.o.Member != nil {
 		wg.Add(1)

@@ -39,10 +39,12 @@ func (fleetJSON) Schema(huma.Registry) *huma.Schema { return &huma.Schema{} }
 type fleetEntryBody struct {
 	ID        string     `json:"id" doc:"local for this instance, else the instance ID"`
 	Name      string     `json:"name"`
-	State     string     `json:"state" enum:"online,offline,stale,version_mismatch" doc:"stale: connected, but the cached list is older than 150 s or its last fetch failed"`
+	State     string     `json:"state" enum:"online,offline,stale,version_mismatch,pending" doc:"stale: connected, but the cached list is older than 150 s or its last fetch failed; pending (live operations): the instance has not answered within the budget and nothing is cached yet, ask again in about 2 s"`
 	FetchedAt *time.Time `json:"fetched_at,omitempty" doc:"When the answer was fetched (lists only)"`
 	Error     string     `json:"error,omitempty" doc:"Why the body is missing or old: missing_scope (the caller lacks the read scope on all resources), not_fetched, instance_missing_scope (the instance does not give this controller the right), list_too_large, instance_unreachable, instance_offline, instance_timeout, response_too_large, invalid_answer, instance_outdated (another npme version and the query has filter conditions or a traffic class) or the instance's problem code"`
 	Body      fleetJSON  `json:"body,omitempty" doc:"The operation's answer on this instance"`
+	Stale     bool       `json:"stale,omitempty" doc:"Live operations: body is an older answer from the controller's cache (the instance did not answer within the budget, its fetch failed or it is offline); as_of tells its age"`
+	AsOf      int64      `json:"as_of,omitempty" doc:"Live operations: when the instance gave body (unix ms)"`
 }
 
 type fleetEntriesOutput struct {
@@ -304,7 +306,11 @@ func registerFleetLists(h huma.API, d Deps, root *rootHandler) {
 		OperationID: "get-fleet-live", Method: http.MethodGet, Path: "/api/v1/fleet/live/{operation}",
 		Summary: "Ask every instance now", Tags: []string{"fleet"},
 		Description: "Runs a live read operation (" + liveOpList(fleet.LiveOps) + ") on this instance and, on a controller, on every selected online instance in parallel " +
-			"(5 s per instance, analytics 15 s; errors instance_offline, instance_timeout, response_too_large). Every query parameter " +
+			"(errors instance_offline, instance_timeout, response_too_large). The controller keeps the instances' answers in its live cache " +
+			"(per instance, operation, query and the caller's rights): a fresh answer (15 s, slow-changing operations up to 10 min) is served without asking the instance, " +
+			"else the call waits at most 1.5 s: an instance that has not answered by then gets its last answer with stale true and as_of, or state pending " +
+			"without one (its fetch goes on, 5 s per instance, analytics 15 s; ask again in about 2 s). An offline instance gets its last answer with stale true. " +
+			"Writes through the controller and change notices of the instance end the fresh time early. Every query parameter " +
 			"except instance, cursors and dimension (and ip for get-threat-address, its {ip} path parameter) is passed to the operation. Remote instances run it with the caller's scopes on all resources. " +
 			"An instance of another npme version is not asked when the query has filter conditions (filter) or a traffic class (traffic): its entry has error instance_outdated.",
 	}, OpMeta{}, func(ctx context.Context, in *fleetLiveInput) (*fleetEntriesOutput, error) {
@@ -390,8 +396,7 @@ func registerFleetLists(h huma.API, d Deps, root *rootHandler) {
 			out.Body.Instances = append(out.Body.Instances, *local)
 		}
 		for _, e := range entries {
-			out.Body.Instances = append(out.Body.Instances, fleetEntryBody{ID: e.ID, Name: e.Name, State: e.State,
-				Error: e.Error, Body: fleetJSON(e.Body)})
+			out.Body.Instances = append(out.Body.Instances, liveEntryBody(e))
 		}
 		return out, nil
 	})
@@ -400,7 +405,7 @@ func registerFleetLists(h huma.API, d Deps, root *rootHandler) {
 		OperationID: "post-fleet-live", Method: http.MethodPost, Path: "/api/v1/fleet/live/{operation}",
 		Summary: "Ask every instance now (with a body)", Tags: []string{"fleet"},
 		Description: "Runs a live read operation that takes a JSON body (" + liveOpList(fleet.LivePostOps) + ") on this instance and, on a controller, on every selected " +
-			"online instance of the same npme version in parallel (5 s per instance). The body (at most 64 KiB) goes to every instance as it is. " +
+			"online instance of the same npme version in parallel, through the live cache like get-fleet-live (the body is part of the cache key). The body (at most 64 KiB) goes to every instance as it is. " +
 			"An instance of another version is not asked: its entry has error instance_outdated. Remote instances run it with the caller's " +
 			"scopes on all resources; every instance checks them itself. The answer is the same as get-fleet-live. dry_run=true checks the operation and the body and asks no instance.",
 	}, OpMeta{}, func(ctx context.Context, in *fleetLivePostInput) (*fleetEntriesOutput, error) {
@@ -454,11 +459,19 @@ func registerFleetLists(h huma.API, d Deps, root *rootHandler) {
 			out.Body.Instances = append(out.Body.Instances, *local)
 		}
 		for _, e := range entries {
-			out.Body.Instances = append(out.Body.Instances, fleetEntryBody{ID: e.ID, Name: e.Name, State: e.State,
-				Error: e.Error, Body: fleetJSON(e.Body)})
+			out.Body.Instances = append(out.Body.Instances, liveEntryBody(e))
 		}
 		return out, nil
 	})
+}
+
+// liveEntryBody is the answer entry of a live entry of an instance.
+func liveEntryBody(e fleet.LiveEntry) fleetEntryBody {
+	b := fleetEntryBody{ID: e.ID, Name: e.Name, State: e.State, Error: e.Error, Body: fleetJSON(e.Body), Stale: e.Stale}
+	if !e.AsOf.IsZero() {
+		b.AsOf = e.AsOf.UnixMilli()
+	}
+	return b
 }
 
 type fleetLivePostInput struct {

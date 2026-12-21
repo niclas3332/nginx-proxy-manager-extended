@@ -61,7 +61,7 @@ export function FleetSystemTable() {
               {instances.map((i) => {
                 const item = byRef.get(i.ref);
                 const c = item?.current;
-                const online = i.state === "online" || i.state === "stale" || i.state === "version_mismatch";
+                const online = i.state === "online" || i.state === "stale" || i.state === "pending" || i.state === "version_mismatch";
                 const lastSeen = i.ref === null ? null : fleet.find(i.id)?.last_seen_at;
                 const spark = (histByRef.get(i.ref)?.samples ?? []).map((x) => x.cpu_percent);
                 const go = () => navigate(i.ref === null ? "/system?instance=local" : `/i/${encodeURIComponent(i.ref)}/system`);

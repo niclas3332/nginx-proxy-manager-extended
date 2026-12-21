@@ -5,6 +5,7 @@ const num1 = new Intl.NumberFormat(locale, { maximumFractionDigits: 1 });
 const pct = new Intl.NumberFormat(locale, { style: "percent", maximumFractionDigits: 1 });
 const dateTime = new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" });
 const relative = new Intl.RelativeTimeFormat(locale, { numeric: "auto" });
+const timeOfDay = new Intl.DateTimeFormat(locale, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 
 const byteUnits = ["B", "KB", "MB", "GB", "TB", "PB"];
 
@@ -42,6 +43,12 @@ function toDate(v: string | number): Date {
 export function formatDateTime(v: string | number): string {
   const d = toDate(v);
   return Number.isNaN(d.getTime()) ? "–" : dateTime.format(d);
+}
+
+/** ISO string or unix ms → "17:05:09" (local time). */
+export function formatTimeOfDay(v: string | number): string {
+  const d = toDate(v);
+  return Number.isNaN(d.getTime()) ? "–" : timeOfDay.format(d);
 }
 
 const steps: [Intl.RelativeTimeFormatUnit, number][] = [

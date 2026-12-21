@@ -732,6 +732,9 @@ func (m *Member) health(ctx context.Context) Health {
 		h.Version = m.o.Version
 	}
 	h.ControllerAddr = ControllerAddr(ctx, m.o.Repo)
+	if mem, ok := m.Membership(); ok {
+		h.Preset = mem.Preset
+	}
 	return h
 }
 

@@ -57,6 +57,7 @@ type Metrics struct {
 	scannerHits    prometheus.Counter
 	scannerBlocks  *prometheus.CounterVec
 	fleetSkipped   *prometheus.CounterVec
+	fleetCache     *prometheus.CounterVec
 	scannerBlocked prometheus.Counter
 	scannerFull    prometheus.Counter
 
@@ -182,6 +183,10 @@ func New() *Metrics {
 			Name: "npme_fleet_blocks_skipped_total",
 			Help: "Fleet blocks not made or not applied because a list is full, by reason (fleet_full: 10000 fleet blocks on the controller; instance_full: 50000 blocks on this instance).",
 		}, []string{"reason"}),
+		fleetCache: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "npme_fleet_cache_requests_total",
+			Help: "Instance answers of live fleet operations on a controller, by result (fresh: from the cache, stale: an older cached answer, pending: no answer yet, miss: asked and answered in time).",
+		}, []string{"result"}),
 		scannerFull: prometheus.NewCounter(prometheus.CounterOpts{
 			Name: "npme_scanner_tracker_full_total",
 			Help: "Scanner hits of new addresses that were not scored because 50000 addresses are tracked.",
@@ -341,6 +346,9 @@ func New() *Metrics {
 	for _, r := range []string{"fleet_full", "instance_full"} {
 		m.fleetSkipped.WithLabelValues(r)
 	}
+	for _, r := range []string{"fresh", "stale", "pending", "miss"} {
+		m.fleetCache.WithLabelValues(r)
+	}
 	for _, r := range []string{"queue_full", "parse", "write", "shutdown"} {
 		m.ingestDropped.WithLabelValues(r)
 	}
@@ -362,7 +370,7 @@ func New() *Metrics {
 		m.notifyEvents, m.notifyDropped, m.notifyDeliveries, m.uptimeChecks, m.uptimeDropped,
 		m.errorLogLines, m.errorCauses, m.errorsDropped,
 		m.backupRuns, m.backupLastSuccess, m.backupLastSize, m.backupsBytes,
-		m.scannerHits, m.scannerBlocks, m.scannerBlocked, m.scannerFull, m.fleetSkipped,
+		m.scannerHits, m.scannerBlocks, m.scannerBlocked, m.scannerFull, m.fleetSkipped, m.fleetCache,
 		m.siteDeploys, m.siteReleaseChecks,
 		m.appRestarts, m.appBuilds, m.appGuardStops,
 		m.builds, m.buildDuration, m.gitPolls, m.gitWebhooks,
@@ -531,6 +539,29 @@ func (m *Metrics) ScannerBlock(reason string) { m.scannerBlocks.WithLabelValues(
 // FleetBlockSkipped counts one fleet block that was not made (fleet_full) or not applied (instance_full) because a
 // list is full.
 func (m *Metrics) FleetBlockSkipped(reason string) { m.fleetSkipped.WithLabelValues(reason).Inc() }
+
+// FleetCacheRequest counts one instance answer of a live fleet operation: fresh, stale, pending or miss.
+func (m *Metrics) FleetCacheRequest(result string) { m.fleetCache.WithLabelValues(result).Inc() }
+
+// RegisterFleetCache adds npme_fleet_cache_bytes (the memory of the controller's live fleet cache); bytes runs at
+// scrape time and must only read memory. A nil bytes registers nothing. Call it at most once.
+func (m *Metrics) RegisterFleetCache(bytes func() int64) {
+	if bytes == nil {
+		return
+	}
+	m.reg.MustRegister(prometheus.NewGaugeFunc(prometheus.GaugeOpts{
+		Name: "npme_fleet_cache_bytes",
+		Help: "Memory of the controller's live fleet cache (instance answers and keys).",
+	}, func() (v float64) {
+		defer func() {
+			if r := recover(); r != nil {
+				slog.Error("metrics: fleet cache size panicked", "panic", r)
+				v = 0
+			}
+		}()
+		return float64(bytes())
+	}))
+}
 
 // ScannerBlockedRequest counts one request from a blocked address (status 444).
 func (m *Metrics) ScannerBlockedRequest() { m.scannerBlocked.Inc() }

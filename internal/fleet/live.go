@@ -18,13 +18,16 @@ const (
 	liveMaxBody          = 8 << 20
 )
 
-// LiveOp is a read operation the controller asks every selected instance at request time (no cache): Path is the
-// instance path (with {dimension} for get-analytics-top and get-analytics-values, {ip} for get-threat-address), Timeout
-// the wait per instance. Method is "" (GET, get-fleet-live) or POST (a read that takes a JSON body, post-fleet-live).
+// LiveOp is a read operation the controller asks every selected instance at request time, through the live cache
+// (livecache.go): Path is the instance path (with {dimension} for get-analytics-top and get-analytics-values, {ip} for
+// get-threat-address), Timeout the longest fetch per instance (the request itself waits at most the live budget).
+// Method is "" (GET, get-fleet-live) or POST (a read that takes a JSON body, post-fleet-live). TTL is how long an
+// answer stays fresh in the cache (0 = 15 s); a fresh answer is served without asking the instance.
 type LiveOp struct {
 	ID, Path string
 	Timeout  time.Duration
 	Method   string
+	TTL      time.Duration
 }
 
 // MaxLiveBody is the largest JSON body post-fleet-live forwards.
@@ -116,18 +119,35 @@ func LiveOpByID(id string) (LiveOp, bool) {
 // LiveEntry is the answer of one instance to a live operation. Body is the instance's JSON answer (checked to be
 // valid JSON, at most 8 MiB); Error is instance_offline, instance_timeout, response_too_large, invalid_answer,
 // instance_outdated (another version and the query has filter conditions or a traffic class: not asked) or the
-// problem code of the instance's error answer.
+// problem code of the instance's error answer. The answers come through the live cache: Stale marks a Body that is
+// older than the operation's fresh time (the instance did not answer within the budget, its fetch failed or it is
+// offline), AsOf is when the instance gave Body (zero without one). State pending: the instance has not answered
+// within the budget and nothing is cached; its fetch goes on and the next call gets the answer.
 type LiveEntry struct {
 	ID, Name, State, Error string
 	Body                   json.RawMessage
+	Stale                  bool
+	AsOf                   time.Time
+}
+
+type noBudgetKey struct{}
+
+// WithoutLiveBudget makes the live calls with ctx wait for every instance up to its operation's timeout instead of
+// the live budget (server-side evaluations such as saved filter alerts, which need the instances' answers, not a fast
+// page). Fresh cached answers are still used.
+func WithoutLiveBudget(ctx context.Context) context.Context {
+	return context.WithValue(ctx, noBudgetKey{}, true)
 }
 
 // Live asks the selected instances (sel "all" or "" = every instance, else one ID) for op in parallel and returns
 // their answers ordered by priority. path is op.Path with its parameters filled, query the operation's query. With
 // cursors non-nil only the instances with a key in cursors are asked (paging: an instance without a key is done),
-// each with its own cursor. Every instance gets at most op.Timeout; an offline instance is not asked. The request
-// runs on the instance as the caller (Forward: its fleet token cut down to caller.Scopes); a caller without scopes
-// on all resources gets no entries.
+// each with its own cursor. The answers come through the live cache: a fresh answer is served at once, else the
+// instance is asked and the call waits at most the live budget (default 1.5 s, see WithoutLiveBudget); an instance
+// that has not answered by then gets its last answer (Stale) or state pending, and its fetch goes on up to
+// op.Timeout. An offline instance is not asked; it gets its last answer (Stale) when one is cached. The request runs
+// on the instance as the caller (Forward: its fleet token cut down to caller.Scopes); a caller without scopes on all
+// resources gets no entries.
 func (s *Service) Live(ctx context.Context, op LiveOp, sel string, path string, query url.Values, cursors map[string]string, caller Caller) []LiveEntry {
 	return s.live(ctx, op, sel, path, query, cursors, nil, caller)
 }
@@ -159,23 +179,13 @@ func (s *Service) live(ctx context.Context, op LiveOp, sel string, path string, 
 		}
 		out = append(out, LiveEntry{ID: st.ID, Name: st.Name})
 	}
+	var deadline time.Time
+	if noBudget, _ := ctx.Value(noBudgetKey{}).(bool); !noBudget {
+		deadline = time.Now().Add(s.o.LiveBudget)
+	}
 	var wg sync.WaitGroup
 	for i := range out {
 		e := &out[i]
-		_, compatible, connected, ok := c.Lookup(e.ID)
-		if !ok || !connected {
-			e.State, e.Error = ListOffline, "instance_offline"
-			continue
-		}
-		e.State = ListOnline
-		if !compatible {
-			e.State = ListVersionMismatch // reads still work
-			if body != nil || len(query["filter"]) > 0 || query.Get("traffic") != "" {
-				// another version may not know filter conditions, traffic classes or the body of a POST operation
-				e.Error = "instance_outdated"
-				continue
-			}
-		}
 		q := url.Values{}
 		for k, v := range query {
 			q[k] = append([]string(nil), v...)
@@ -187,17 +197,51 @@ func (s *Service) live(ctx context.Context, op LiveOp, sel string, path string, 
 		if len(q) > 0 {
 			target += "?" + q.Encode()
 		}
+		st, compatible, connected, ok := c.Lookup(e.ID)
+		req := liveReq{inst: e.ID, op: op, target: target, body: body, caller: caller}
+		rights := rightsFingerprint(caller.Scopes, presetOf(st))
+		if !ok || !connected {
+			e.State, e.Error = ListOffline, "instance_offline"
+			if res, have := s.lc.cached(req, rights); have {
+				e.Body, e.Stale, e.AsOf = res.body, true, res.asOf
+				s.lc.count(CacheStale)
+			} else {
+				s.lc.count(CacheMiss)
+			}
+			continue
+		}
+		e.State = ListOnline
+		if !compatible {
+			e.State = ListVersionMismatch // reads still work
+			if body != nil || len(query["filter"]) > 0 || query.Get("traffic") != "" {
+				// another version may not know filter conditions, traffic classes or the body of a POST operation
+				e.Error = "instance_outdated"
+				continue
+			}
+		}
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			e.Body, e.Error = s.liveOne(ctx, op.Timeout, e.ID, target, body, caller)
-			if e.Error == "instance_offline" {
+			res := s.lc.get(ctx, deadline, req, rights)
+			e.Body, e.Error, e.Stale, e.AsOf = res.body, res.err, res.stale, res.asOf
+			switch {
+			case res.pending:
+				e.State = ListPending
+			case e.Error == "instance_offline":
 				e.State = ListOffline
 			}
 		}()
 	}
 	wg.Wait()
 	return out
+}
+
+// presetOf is the rights preset the instance gives this controller (from its health report; "" when unknown).
+func presetOf(st InstanceStatus) string {
+	if st.Health == nil {
+		return ""
+	}
+	return st.Health.Preset
 }
 
 // liveOne runs one live GET (body nil) or POST with body on the instance and returns its JSON answer or the error

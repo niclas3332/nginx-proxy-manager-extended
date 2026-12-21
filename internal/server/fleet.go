@@ -47,6 +47,8 @@ type fleetDeps struct {
 	health    func(ctx context.Context) fleet.Health
 	now       func() time.Time
 	log       *slog.Logger
+	// metrics counts the live cache lookups (nil in tests)
+	metrics fleet.CacheMetrics
 }
 
 // newFleet builds the fleet service (controller, member, socket, shared copies) and connects it to the notification,
@@ -150,7 +152,7 @@ func newFleet(ctx context.Context, d fleetDeps) *fleet.Service {
 		Audit: d.audit, Now: d.now, AdminHost: d.adminHost,
 		OnAllowChanged: d.scanner.SetSharedAllow, MergeAllow: mergeAllow,
 		OnAllowHostsChanged: d.scanner.SetSharedHosts, MergeAllowHosts: mergeAllowHosts,
-		Scanner: d.scanner, Log: d.log,
+		Scanner: d.scanner, CacheMetrics: d.metrics, Log: d.log,
 	})
 	// Fleet blocks: every automatic block goes to the controller (Ruling R3); while managed, the copies are read-only
 	// here (they end on the controller); after the fleet they stay until they expire (Ruling R4).

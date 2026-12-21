@@ -15,6 +15,8 @@ const (
 	ListOffline         = "offline"
 	ListStale           = "stale"
 	ListVersionMismatch = "version_mismatch"
+	// ListPending: a live answer that has not come within the budget, with nothing cached (livecache.go).
+	ListPending = "pending"
 )
 
 // staleAfter: a cached list of a connected instance older than this is stale (the full refresh runs every 60 s).

@@ -1985,13 +1985,13 @@ export interface paths {
         };
         /**
          * Ask every instance now
-         * @description Runs a live read operation (get-analytics-summary, get-analytics-timeseries, get-analytics-top, get-analytics-values, get-analytics-split, list-analytics-requests, list-audit, list-errors, list-error-groups, get-error-timeseries, list-notification-events, list-security-findings, list-uptime-incidents, get-uptime-overview, get-scanner-status, get-scanner-rules, list-scanner-blocks, check-ip-block, list-crowdsec-decisions, get-crowdsec-status, get-crowdsec-analytics, list-crowdsec-history, list-scanner-allow-list, list-tokens, list-builds, list-error-incidents, list-broken-endpoints, get-apps-system, list-runtimes, get-sites-settings, get-uptime-settings, list-backups, list-proxy-profile-suggestions, list-domain-expiry, get-system-status, get-system-history, get-threats, list-threat-addresses, get-threat-address, nginx-status, list-analytics-segments, get-admin-port-settings, get-analytics-settings, get-apps-settings, get-build-settings, get-crowdsec-settings, get-domain-expiry-settings, get-error-settings, get-oauth-settings, get-oidc-settings, get-scanner-settings, get-security-settings, list-oauth-clients) on this instance and, on a controller, on every selected online instance in parallel (5 s per instance, analytics 15 s; errors instance_offline, instance_timeout, response_too_large). Every query parameter except instance, cursors and dimension (and ip for get-threat-address, its {ip} path parameter) is passed to the operation. Remote instances run it with the caller's scopes on all resources. An instance of another npme version is not asked when the query has filter conditions (filter) or a traffic class (traffic): its entry has error instance_outdated.
+         * @description Runs a live read operation (get-analytics-summary, get-analytics-timeseries, get-analytics-top, get-analytics-values, get-analytics-split, list-analytics-requests, list-audit, list-errors, list-error-groups, get-error-timeseries, list-notification-events, list-security-findings, list-uptime-incidents, get-uptime-overview, get-scanner-status, get-scanner-rules, list-scanner-blocks, check-ip-block, list-crowdsec-decisions, get-crowdsec-status, get-crowdsec-analytics, list-crowdsec-history, list-scanner-allow-list, list-tokens, list-builds, list-error-incidents, list-broken-endpoints, get-apps-system, list-runtimes, get-sites-settings, get-uptime-settings, list-backups, list-proxy-profile-suggestions, list-domain-expiry, get-system-status, get-system-history, get-threats, list-threat-addresses, get-threat-address, nginx-status, list-analytics-segments, get-admin-port-settings, get-analytics-settings, get-apps-settings, get-build-settings, get-crowdsec-settings, get-domain-expiry-settings, get-error-settings, get-oauth-settings, get-oidc-settings, get-scanner-settings, get-security-settings, list-oauth-clients) on this instance and, on a controller, on every selected online instance in parallel (errors instance_offline, instance_timeout, response_too_large). The controller keeps the instances' answers in its live cache (per instance, operation, query and the caller's rights): a fresh answer (15 s, slow-changing operations up to 10 min) is served without asking the instance, else the call waits at most 1.5 s: an instance that has not answered by then gets its last answer with stale true and as_of, or state pending without one (its fetch goes on, 5 s per instance, analytics 15 s; ask again in about 2 s). An offline instance gets its last answer with stale true. Writes through the controller and change notices of the instance end the fresh time early. Every query parameter except instance, cursors and dimension (and ip for get-threat-address, its {ip} path parameter) is passed to the operation. Remote instances run it with the caller's scopes on all resources. An instance of another npme version is not asked when the query has filter conditions (filter) or a traffic class (traffic): its entry has error instance_outdated.
          */
         get: operations["get-fleet-live"];
         put?: never;
         /**
          * Ask every instance now (with a body)
-         * @description Runs a live read operation that takes a JSON body (check-ip-blocks) on this instance and, on a controller, on every selected online instance of the same npme version in parallel (5 s per instance). The body (at most 64 KiB) goes to every instance as it is. An instance of another version is not asked: its entry has error instance_outdated. Remote instances run it with the caller's scopes on all resources; every instance checks them itself. The answer is the same as get-fleet-live. dry_run=true checks the operation and the body and asks no instance.
+         * @description Runs a live read operation that takes a JSON body (check-ip-blocks) on this instance and, on a controller, on every selected online instance of the same npme version in parallel, through the live cache like get-fleet-live (the body is part of the cache key). The body (at most 64 KiB) goes to every instance as it is. An instance of another version is not asked: its entry has error instance_outdated. Remote instances run it with the caller's scopes on all resources; every instance checks them itself. The answer is the same as get-fleet-live. dry_run=true checks the operation and the body and asks no instance.
          */
         post: operations["post-fleet-live"];
         delete?: never;
@@ -7966,6 +7966,11 @@ export interface components {
             instances: components["schemas"]["FleetEntryBody"][] | null;
         };
         FleetEntryBody: {
+            /**
+             * Format: int64
+             * @description Live operations: when the instance gave body (unix ms)
+             */
+            as_of?: number;
             /** @description The operation's answer on this instance */
             body?: unknown;
             /** @description Why the body is missing or old: missing_scope (the caller lacks the read scope on all resources), not_fetched, instance_missing_scope (the instance does not give this controller the right), list_too_large, instance_unreachable, instance_offline, instance_timeout, response_too_large, invalid_answer, instance_outdated (another npme version and the query has filter conditions or a traffic class) or the instance's problem code */
@@ -7978,11 +7983,13 @@ export interface components {
             /** @description local for this instance, else the instance ID */
             id: string;
             name: string;
+            /** @description Live operations: body is an older answer from the controller's cache (the instance did not answer within the budget, its fetch failed or it is offline); as_of tells its age */
+            stale?: boolean;
             /**
-             * @description stale: connected, but the cached list is older than 150 s or its last fetch failed
+             * @description stale: connected, but the cached list is older than 150 s or its last fetch failed; pending (live operations): the instance has not answered within the budget and nothing is cached yet, ask again in about 2 s
              * @enum {string}
              */
-            state: "online" | "offline" | "stale" | "version_mismatch";
+            state: "online" | "offline" | "stale" | "version_mismatch" | "pending";
         };
         FleetInstanceBody: {
             health?: components["schemas"]["Health"];
@@ -8707,6 +8714,7 @@ export interface components {
             nginx_running: boolean;
             /** Format: int64 */
             open_incidents: number;
+            preset?: string;
             version: string;
         };
         HostAppBody: {

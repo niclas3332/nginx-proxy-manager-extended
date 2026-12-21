@@ -569,8 +569,9 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		uptime:    up,
 		adminHost: api.Deps{Proxy: svc, Certs: certsSvc, Now: now}.AdminHostDomain,
 		health:    newFleetHealth(dataDir, cfg.Apps, ctl, certsSvc, up, now, log).Report,
-		now:       now, log: log,
+		now:       now, log: log, metrics: m,
 	})
+	m.RegisterFleetCache(fleetSvc.LiveCacheBytes)
 	// Static sites: Load points every site's current link at its live version before nginx starts. Site events go
 	// to notify directly (the Tee below is for proxy and certificate events). The sites service reads hosts through
 	// svc.ListHosts, never under the proxy mutex, so SetOnApplied does not call it (Ruling 27). HTTPClient stays
@@ -699,7 +700,8 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		},
 		Role: fleetSvc.Role,
 		Fleet: func(ctx context.Context, sel string, query url.Values) []fleet.LiveEntry {
-			return fleetSvc.Live(ctx, splitOp, sel, splitOp.Path, query, nil,
+			// alerts need the instances' answers: they wait for them (fresh cached answers still count)
+			return fleetSvc.Live(fleet.WithoutLiveBudget(ctx), splitOp, sel, splitOp.Path, query, nil,
 				fleet.Caller{Actor: "saved filter alerts", Scopes: []authz.Scope{authz.ScopeAnalyticsRead}})
 		},
 		Name: fleetSvc.Name, Now: now, Log: log})

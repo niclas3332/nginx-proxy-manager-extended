@@ -1,5 +1,5 @@
 import type { components } from "../../api/schema";
-import { formatRelative } from "../../lib/format";
+import { formatRelative, formatTimeOfDay } from "../../lib/format";
 import type { ListInstance } from "./merge";
 
 export type FleetState = components["schemas"]["FleetInstanceBody"]["state"];
@@ -56,14 +56,15 @@ export function healthProblems(h: FleetHealth | undefined): string[] {
 /**
  * Banner lines above a merged list: one per instance whose data is missing, old or read-only. what names the data
  * ("hosts", "certificates"). missing_scope means the signed-in user lacks the read right on all resources (one line
- * for all instances); instance_missing_scope means the instance's rights preset does not allow the list.
+ * for all instances); instance_missing_scope means the instance's rights preset does not allow the list. Live answers
+ * from the controller's cache: pending = still loading, stale = an older answer shown "as of" its time.
  */
 export function bannerLines(instances: ListInstance[], what: string, now: number = Date.now()): string[] {
   const lines: string[] = [];
   let missingScope = false;
   const age = (i: ListInstance) => (i.fetchedAt ? formatRelative(i.fetchedAt, now) : "");
   for (const i of instances) {
-    const from = age(i) ? ` Data from ${age(i)}.` : "";
+    const from = i.asOf ? ` Data as of ${formatTimeOfDay(i.asOf)}.` : age(i) ? ` Data from ${age(i)}.` : "";
     switch (i.error) {
       case "missing_scope":
         if (i.ref === null) lines.push(`You cannot see ${what} of ${i.name}.`);
@@ -87,14 +88,16 @@ export function bannerLines(instances: ListInstance[], what: string, now: number
         lines.push(`${i.name} refused the controller's access — check the Fleet page.`);
         continue;
       case "instance_timeout":
-        lines.push(`${i.name} did not answer in time.`);
+        lines.push(`${i.name} did not answer in time.${from}`);
         continue;
     }
     if (i.state === "offline") lines.push(`${i.name} is offline.${from}`);
     else if (i.state === "version_mismatch") {
       lines.push(`${i.name} runs another npme version: read-only from here until both run the same version.`);
     } else if (i.state === "stale") lines.push(age(i) ? `${i.name}: data from ${age(i)}.` : `${i.name}: no data yet.`);
-    else if (i.error) lines.push(`${i.name}: ${what} could not be loaded (${i.error}).`);
+    else if (i.state === "pending") lines.push(`${i.name}: loading…`);
+    else if (i.error) lines.push(`${i.name}: ${what} could not be loaded (${i.error}).${from}`);
+    else if (i.stale && i.asOf) lines.push(`${i.name}: ${what} as of ${formatTimeOfDay(i.asOf)}, updating.`);
   }
   return lines;
 }

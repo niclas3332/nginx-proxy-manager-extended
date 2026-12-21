@@ -187,6 +187,7 @@ type Controller struct {
 	savedAddrs map[string]PublicAddrs
 
 	blocks atomic.Pointer[blockSink] // the handler of blocks notices (fleet blocks, set by NewService)
+	live   atomic.Pointer[liveCache] // the live cache (set by NewService): changes invalidate, removals drop
 
 	// sweepQ holds the host_sweep notice lines for runSweep; sweepDropAt is the unix ms of the last drop warning.
 	sweepQ      chan sweepBatch
@@ -692,6 +693,9 @@ func (c *Controller) acceptNotices(ctx context.Context, conn *transport.Conn, id
 				}
 				if n.Type == NoticeChanged && len(n.Operations) > 0 {
 					c.refreshLists(id, n.Operations)
+					if lc := c.live.Load(); lc != nil {
+						lc.invalidate(id) // a change on the instance: its live answers are asked again
+					}
 					if statusOps(n.Operations) {
 						c.StatusChanged()
 					}
@@ -759,11 +763,15 @@ func (c *Controller) applyHealth(w *worker, h Health) {
 	next := healthProblems(h)
 	c.mu.Lock()
 	hh := h
+	presetChanged := w.health != nil && w.health.Preset != h.Preset
 	w.health = &hh
 	prev := w.problems
 	w.problems = next
 	id, name := w.inst.ID, w.inst.Name
 	c.mu.Unlock()
+	if lc := c.live.Load(); presetChanged && lc != nil {
+		lc.forget(id) // answers made with the old rights are never served again
+	}
 
 	for _, check := range checkOrder {
 		detail, bad := next[check]
@@ -1243,6 +1251,9 @@ func (c *Controller) Remove(ctx context.Context, actor authz.Principal, id strin
 	}
 	if c.o.Cache != nil {
 		c.o.Cache.Forget(ctx, id)
+	}
+	if lc := c.live.Load(); lc != nil {
+		lc.forget(id)
 	}
 	if err := c.o.Repo.DropShareInstance(ctx, id); err != nil {
 		c.o.Log.Warn("fleet: drop a removed instance from the share choices", "instance", inst.Name, "error", err)
