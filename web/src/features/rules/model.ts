@@ -1,5 +1,6 @@
 // Pure helpers of the Rules page, the Blocked IPs page and the host form's DoS limits.
 import { formatNumber } from "../../lib/format";
+import type { Cond } from "../analytics/conds";
 
 /** Rule IDs of the API (get-scanner-rules, overrides, block reasons rule:<id>). */
 export type RuleId =
@@ -105,8 +106,34 @@ const plural = (n: number, one: string, many: string) => `${formatNumber(n)} ${n
  * than a day ago). since is the start of the counters (get-scanner-rules since).
  */
 export function countText(hits: number, blocks: number, since: string, now: number = Date.now()): string {
+  const p = countParts(hits, blocks, since, now);
+  return `${p.hits} · ${p.blocks} ${p.when}`;
+}
+
+/** The parts of countText: "N hits", "M blocks" and "in the last 24 h" or "since start". */
+export function countParts(hits: number, blocks: number, since: string, now: number = Date.now()): { hits: string; blocks: string; when: string } {
   const young = now - Date.parse(since) < 24 * 3600_000 - 60_000;
-  return `${plural(hits, "hit", "hits")} · ${plural(blocks, "block", "blocks")} ${young ? "since start" : "in the last 24 h"}`;
+  return { hits: plural(hits, "hit", "hits"), blocks: plural(blocks, "block", "blocks"), when: young ? "since start" : "in the last 24 h" };
+}
+
+/**
+ * The analytics condition of a rule's hits (the requests list of the rule): the request rules by rule, the request
+ * rate by the requests nginx limited (429 and 503). null for the rules counted from blocks (many 404s, host sweep,
+ * ban on flooding).
+ */
+export function ruleHitCond(id: RuleId): Cond | null {
+  switch (id) {
+    case "attack_paths":
+    case "default_server":
+    case "no_user_agent":
+    case "user_agents":
+    case "honeypot":
+      return { field: "rule", op: "is", values: [id] };
+    case "request_rate":
+      return { field: "blocked", op: "is", values: ["rate", "conn"] };
+    default:
+      return null;
+  }
 }
 
 /** The plain-English sentence of a rule; values are the rule's numbers (host sweep, many 404s). */

@@ -3,7 +3,8 @@ import { clientFor, unwrap } from "../../api/client";
 import { qk } from "../../api/keys";
 import type { components } from "../../api/schema";
 import { ikey, invalidateFor, useInstance, type InstanceRef } from "../fleet/instance";
-import { useLiveFleet } from "../fleet/lists";
+import { useLiveFleet, type Tagged } from "../fleet/lists";
+import { rulesOf } from "./compare";
 
 export type RulesView = components["schemas"]["GetScannerRulesOutputBody"];
 export type RuleItem = components["schemas"]["ScannerRuleBody"];
@@ -37,6 +38,45 @@ export function useSetRuleOverrides() {
     mutationFn: async (off: string[]) => unwrap(await clientFor(inst).PUT("/api/v1/scanner/rules/overrides", { body: { off } })),
     onSettled: () => Promise.all([invalidateFor(inst, qk.scanner), invalidateFor(inst, qk.scannerSettings)]),
   });
+}
+
+/** Replaces the rules turned off on an instance (see useSetRuleOverrides), outside a component. */
+export async function setRuleOverridesOn(instance: InstanceRef, off: string[]): Promise<void> {
+  try {
+    unwrap(await clientFor(instance).PUT("/api/v1/scanner/rules/overrides", { body: { off } }));
+  } finally {
+    await Promise.all([invalidateFor(instance, qk.scanner), invalidateFor(instance, qk.scannerSettings)]);
+  }
+}
+
+/**
+ * "Apply to all instances" of the rules: target takes the rules source uses. A target that uses the shared rules
+ * only drops its own overrides when the source is the controller (the rules are already the controller's); from
+ * another source it cannot take them (the error says why). A target with own rules gets source's rules stored, with
+ * its own never_block_private and allow list kept.
+ */
+export async function applyRules(source: Tagged<RulesView>, target: Tagged<RulesView>): Promise<void> {
+  if (target.source === "fleet") {
+    if (source._instance !== null) throw new Error(`uses the rules shared by ${target.controller || "the controller"}; apply from the controller or stop sharing first`);
+    if ((target.overrides ?? []).length > 0) await setRuleOverridesOn(target._instance, []);
+    return;
+  }
+  const client = clientFor(target._instance);
+  try {
+    const stored = unwrap(await client.GET("/api/v1/settings/scanner"));
+    unwrap(
+      await client.PUT("/api/v1/settings/scanner", {
+        body: {
+          ...rulesOf(source.settings),
+          ipv6_prefix_block: source.settings.ipv6_prefix_block === "64" ? "64" : "off",
+          never_block_private: stored.never_block_private,
+          allow_cidrs: stored.allow_cidrs ?? [],
+        },
+      }),
+    );
+  } finally {
+    await Promise.all([invalidateFor(target._instance, qk.scanner), invalidateFor(target._instance, qk.scannerSettings)]);
+  }
 }
 
 /** Turns the CrowdSec AppSec check of one host on or off on its instance (an nginx change). */

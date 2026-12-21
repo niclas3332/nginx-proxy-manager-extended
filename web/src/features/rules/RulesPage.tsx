@@ -1,6 +1,7 @@
 import { ChevronRight, ListChecks } from "lucide-react";
-import { useMemo, useState, type ReactNode } from "react";
-import { useForm, useWatch, type Control } from "react-hook-form";
+import { useCallback, useMemo, useState, type ReactNode } from "react";
+import { useForm, useWatch, type Control, type FieldErrors } from "react-hook-form";
+import { Link, useLocation, useNavigate } from "react-router";
 import type { Problem } from "../../api/client";
 import type { components } from "../../api/schema";
 import { CodeBlock } from "../../components/CodeBlock";
@@ -13,39 +14,31 @@ import { Button } from "../../components/ui/button";
 import { Card, CardContent, CardHeader } from "../../components/ui/card";
 import { Input } from "../../components/ui/input";
 import { Skeleton } from "../../components/ui/skeleton";
-import { Table, TBody, TD, TH, THead, TR } from "../../components/ui/table";
+import { Tabs, TabsList, TabsTrigger } from "../../components/ui/tabs";
 import { Textarea } from "../../components/ui/textarea";
 import { toast } from "../../components/ui/toast";
 import { toProblem } from "../../lib/problem";
 import { StaleNote, useStaleGuard } from "../../lib/useStaleGuard";
 import { useCan } from "../auth/useMe";
-import { useFleetShare } from "../fleet/api";
-import { InstanceBanners } from "../fleet/InstanceBanners";
-import { InstanceProvider, useInstance } from "../fleet/instance";
+import { DEFAULT_STATE } from "../analytics/state";
+import { InstanceProvider, listPath, useInstance } from "../fleet/instance";
 import { selectionRef, useFleetInstances, useMergedList, useSelection, type Tagged } from "../fleet/lists";
-import { ShareCard } from "../fleet/ShareCard";
 import { hostsQuery, type Host } from "../hosts/api";
+import { requestsHref } from "../threats/api";
 import { saveScannerSettings, useScannerSettings, type ScannerSettings, type ScannerSettingsInput } from "../scanner/api";
 import { parsePatternLines } from "../scanner/patterns";
 import { useFleetRules, useScannerRules, type RulesView } from "./api";
 import { AppSecHosts } from "./AppSecHosts";
+import { ruleDefaults as defaults } from "./compare";
 import { HoneypotList } from "./HoneypotCard";
-import { countText, floodText, requestRateText, ruleSentence, ruleTitle, type RuleId } from "./model";
+import { RulesInstances } from "./Instances";
+import { countParts, floodText, requestRateText, ruleHitCond, ruleSentence, ruleTitle, type RuleId } from "./model";
 import { FormSwitch, LimitsTable, OverrideButton, RuleCard, SwitchRow, type LimitRow } from "./RuleCard";
+import { RuleSharing } from "./Sharing";
+import { firstErrorTab, FLEET_TABS, FORM_TABS, ruleScope, rulesTabNames, scopeHelp, scopeText, tabOfHash, type RulesTab } from "./tabs";
 import { UserAgentsSettings, type UAValues } from "./UserAgentsCard";
 
 type Rules = components["schemas"]["ScannerRulesBody"];
-
-/** The rule defaults of the server, used when a stored rule object is missing. */
-const defaults: Pick<Rules, "host_sweep" | "default_server" | "no_user_agent" | "user_agents" | "honeypot" | "request_rate" | "rate_limit"> = {
-  host_sweep: { enabled: true, hosts: 8, window_minutes: 10 },
-  default_server: { enabled: true },
-  no_user_agent: { enabled: false },
-  user_agents: { enabled: true, builtin_off: [], builtin_ban: [], custom: [] },
-  request_rate: { enabled: true, rate: 50, burst: 1000, upstream_concurrency: 0, conn_per_address: 0, total: { enabled: false, rate: 200, burst: 2000 } },
-  honeypot: { enabled: true },
-  rate_limit: { enabled: true, threshold: 500 },
-};
 
 /** This instance's own rules from its stored settings. */
 function ownRules(s: ScannerSettings): Rules {
@@ -233,9 +226,15 @@ type FormProps = {
   showInstance: boolean;
   inFleet: boolean;
   canWrite: boolean;
+  /** The open tab; the form keeps every form tab mounted and shows the open one. */
+  tab: RulesTab;
+  /** Opens the tab of the first invalid field after a failed save. */
+  onTab: (t: RulesTab) => void;
+  /** Under All: the fleet scope badge of a rule (where it is on). */
+  scope?: (id: RuleId) => ReactNode;
 };
 
-function RulesForm({ saved, view, counts, limits, honeypots, showInstance, inFleet, canWrite }: FormProps) {
+function RulesForm({ saved, view, counts, limits, honeypots, showInstance, inFleet, canWrite, tab, onTab, scope }: FormProps) {
   const inst = useInstance();
   const managed = view.source === "fleet";
   const shown = managed && saved.fleet_rules ? saved.fleet_rules : ownRules(saved);
@@ -252,12 +251,16 @@ function RulesForm({ saved, view, counts, limits, honeypots, showInstance, inFle
   const offHere = new Set((view.rules ?? []).filter((r) => r.off_here).map((r) => r.id));
   const counter = (id: RuleId) => {
     const c = counts.items.get(id);
-    return c ? countText(c.hits, c.blocks, counts.since) : undefined;
+    return c ? <RuleCounter id={id} hits={c.hits} blocks={c.blocks} since={counts.since} /> : undefined;
   };
   const override = (id: RuleId) => (managed && canWrite ? <OverrideButton id={id} overrides={overrides} /> : undefined);
   const custom = parsePatternLines(w.custom ?? "");
   const builtinPatterns = saved.builtin ?? [];
 
+  const invalid = (e: FieldErrors<Values>) => {
+    const t = firstErrorTab(Object.keys(e));
+    if (t && t !== tab) onTab(t);
+  };
   const submit = form.handleSubmit(async (v) => {
     setProblem(null);
     setPending(true);
@@ -272,11 +275,12 @@ function RulesForm({ saved, view, counts, limits, honeypots, showInstance, inFle
     } finally {
       setPending(false);
     }
-  });
+  }, invalid);
 
   const card = (id: RuleId, sentence: string, toggle: keyof Values | null, children?: ReactNode) => (
     <RuleCard
       title={ruleTitle(id)}
+      scope={scope?.(id)}
       sentence={sentence}
       toggle={toggle ? <FormSwitch control={form.control} name={toggle} label={ruleTitle(id)} /> : undefined}
       counter={counter(id)}
@@ -289,7 +293,7 @@ function RulesForm({ saved, view, counts, limits, honeypots, showInstance, inFle
   );
 
   return (
-    <form noValidate onSubmit={submit} className="space-y-5">
+    <form noValidate onSubmit={submit} className="space-y-5" hidden={!FORM_TABS.includes(tab)}>
       {saved.stored_invalid && (
         <p role="alert" className="rounded-lg border border-warn/40 bg-warn-soft px-3.5 py-2.5 text-sm">
           The stored scanner settings were unreadable, so the scanner blocker is off. The form shows the defaults: check them and save.
@@ -302,6 +306,7 @@ function RulesForm({ saved, view, counts, limits, honeypots, showInstance, inFle
         </div>
       )}
       {guard.stale && <StaleNote what="configuration" onReload={guard.reload} />}
+      <div className="space-y-5" hidden={tab !== "blocking"}>
       <Card>
         <CardHeader title="Thresholds" description="How the hits of the rules below turn into a block. Hits of all rules count together." />
         <CardContent className="space-y-5">
@@ -335,8 +340,6 @@ function RulesForm({ saved, view, counts, limits, honeypots, showInstance, inFle
           </fieldset>
         </CardContent>
       </Card>
-
-      <div className="space-y-5">
         {card(
           "host_sweep",
           ruleSentence("host_sweep", { hosts: w.hs_hosts, window: w.hs_window, fleet: inFleet }),
@@ -348,18 +351,6 @@ function RulesForm({ saved, view, counts, limits, honeypots, showInstance, inFle
         )}
         {card("default_server", ruleSentence("default_server", {}), "ds_on")}
         {card("no_user_agent", ruleSentence("no_user_agent", {}), "nu_on")}
-        {card(
-          "user_agents",
-          ruleSentence("user_agents", {}),
-          "ua_on",
-          <UserAgentsSettings control={form.control as unknown as Control<UAValues>} builtins={saved.builtin_user_agents ?? []} disabled={locked} />,
-        )}
-        {card(
-          "honeypot",
-          ruleSentence("honeypot", {}),
-          "hp_on",
-          <HoneypotList views={honeypots} showInstance={showInstance} />,
-        )}
         {card(
           "attack_paths",
           ruleSentence("attack_paths", {}),
@@ -406,6 +397,24 @@ function RulesForm({ saved, view, counts, limits, honeypots, showInstance, inFle
             <NumberField register={form.register} name="nf" label="404 answers" help="In the window of the thresholds (20 to 10,000)." min={20} max={10000} error={errors.nf?.message} />
           ),
         )}
+      </div>
+      <div className="space-y-5" hidden={tab !== "user_agents"}>
+        {card(
+          "user_agents",
+          ruleSentence("user_agents", {}),
+          "ua_on",
+          <UserAgentsSettings control={form.control as unknown as Control<UAValues>} builtins={saved.builtin_user_agents ?? []} disabled={locked} />,
+        )}
+      </div>
+      <div className="space-y-5" hidden={tab !== "honeypot"}>
+        {card(
+          "honeypot",
+          ruleSentence("honeypot", {}),
+          "hp_on",
+          <HoneypotList views={honeypots} showInstance={showInstance} />,
+        )}
+      </div>
+      <div className="space-y-5" hidden={tab !== "dos"}>
         {card(
           "request_rate",
           requestRateText(w.rr_rate ?? 0, w.rr_burst ?? 0),
@@ -476,51 +485,53 @@ function RulesForm({ saved, view, counts, limits, honeypots, showInstance, inFle
   );
 }
 
-/** Instances under All: whether each holds the shared rules, why a copy was skipped, and the rules it turned off. */
-function InstancesCard({ views, instances }: { views: Tagged<RulesView>[]; instances: Parameters<typeof InstanceBanners>[0]["instances"] }) {
-  const can = useCan();
-  const share = useFleetShare("rules", "rules", can("settings:write", "*"));
-  const status = new Map((share.data?.status ?? []).map((s) => [s.instance_id, s]));
+/** "N hits · M blocks in the last 24 h" of a rule: the hits open the requests of the rule, the blocks Blocked IPs. */
+function RuleCounter({ id, hits, blocks, since }: { id: RuleId; hits: number; blocks: number; since: string }) {
+  const fleet = useFleetInstances();
+  const sel = useSelection();
+  const target = fleet.isController ? sel.value : undefined;
+  const p = countParts(hits, blocks, since);
+  const cond = ruleHitCond(id);
+  const one = target === undefined || target === "all" ? undefined : selectionRef(target);
   return (
-    <Card>
-      <CardHeader title="Instances" description="Which rules each instance uses. Counters on this page are summed over all instances." />
-      <CardContent className="space-y-3">
-        <InstanceBanners instances={instances} what="the rules" />
-        <Table>
-          <THead>
-            <tr>
-              <TH>Instance</TH>
-              <TH>Rules</TH>
-              <TH>Turned off there</TH>
-            </tr>
-          </THead>
-          <TBody>
-            {views.map((v) => {
-              const st = v._instance ? status.get(v._instance) : undefined;
-              const off = v.overrides ?? [];
-              return (
-                <TR key={v._instance ?? "local"}>
-                  <TD className="max-w-40 truncate text-[13px] font-medium">{v._instanceName}</TD>
-                  <TD className="text-[13px]">
-                    {v._instance === null ? (
-                      "Controller (the rules on this page)"
-                    ) : v.source === "fleet" ? (
-                      <Badge tone="ok">Shared rules</Badge>
-                    ) : (
-                      <Badge>Own rules</Badge>
-                    )}
-                    {st?.status === "skipped" && <span className="mt-0.5 block text-xs text-warn">Not taken: {st.reason || "skipped"}</span>}
-                    {st?.status === "pending" && <span className="mt-0.5 block text-xs text-muted">Waiting for the next sync</span>}
-                  </TD>
-                  <TD className="text-[13px]">{off.length > 0 ? off.map(ruleTitle).join(", ") : <span className="text-muted">–</span>}</TD>
-                </TR>
-              );
-            })}
-          </TBody>
-        </Table>
-      </CardContent>
-    </Card>
+    <>
+      {cond && hits > 0 ? (
+        <Link className="text-accent hover:underline" to={requestsHref({ ...DEFAULT_STATE, traffic: "all" }, "24h", { conds: [cond] }, target)} title="Show the requests of this rule">
+          {p.hits}
+        </Link>
+      ) : (
+        p.hits
+      )}
+      {" · "}
+      {blocks > 0 ? (
+        <Link className="text-accent hover:underline" to={listPath(one, "/blocked-ips")} title="Show the blocks on Blocked IPs">
+          {p.blocks}
+        </Link>
+      ) : (
+        p.blocks
+      )}{" "}
+      {p.when}
+    </>
   );
+}
+
+/** The fleet scope of a rule under All: on everywhere, off everywhere, or on some instances (where it is off in the tooltip). */
+function ScopeBadge({ views, id, onCompare }: { views: Tagged<RulesView>[]; id: RuleId; onCompare: () => void }) {
+  const s = ruleScope(views, id);
+  if (s.total < 2) return null;
+  return (
+    <button type="button" onClick={onCompare} className="rounded-full" title={`${scopeHelp(s, id)} Compare the instances.`}>
+      <Badge tone={s.state === "mixed" ? "warn" : s.state === "on" ? "ok" : "neutral"} dot>
+        {scopeText(s)}
+      </Badge>
+    </button>
+  );
+}
+
+/** Whether every answering instance uses the same rules (same settings in use, never_block_private aside). */
+function sameEverywhere(views: Tagged<RulesView>[]): boolean {
+  const key = (v: RulesView) => JSON.stringify({ ...v.settings, never_block_private: false, allow_cidrs: [], allow_hosts: [] });
+  return views.every((v) => key(v) === key(views[0]));
 }
 
 /** Host name of a limit row: the default server for an empty ID, "Deleted host" for an unknown one. */
@@ -536,7 +547,7 @@ function limitRows(views: Tagged<RulesView>[], names: Map<string, string> | null
   );
 }
 
-/** /rules: the blocking rules of the scanner blocker, the DoS limits and the AppSec hosts. */
+/** /rules: the blocking rules of the scanner blocker, the DoS limits, the honeypot rule and the AppSec hosts, one tab each. */
 export function RulesPage() {
   const fleet = useFleetInstances();
   const selection = useSelection();
@@ -548,6 +559,15 @@ export function RulesPage() {
       <Rules all={all} />
     </InstanceProvider>
   );
+}
+
+/** The open tab, kept in the URL hash (/rules#user_agents); rule IDs open their tab. */
+function useRulesTab(fleet: boolean): [RulesTab, (t: RulesTab) => void] {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const tab = tabOfHash(location.hash, fleet);
+  const set = useCallback((t: RulesTab) => void navigate({ search: location.search, hash: `#${t}` }, { replace: true }), [navigate, location.search]);
+  return [tab, set];
 }
 
 function Rules({ all }: { all: boolean }) {
@@ -567,6 +587,9 @@ function Rules({ all }: { all: boolean }) {
   const counts = useMemo(() => counters(views), [views]);
   const limits = useMemo(() => limitRows(views, names), [views, names]);
   const inFleet = fleet.isController || rules.data?.source === "fleet";
+  const [tab, setTab] = useRulesTab(all);
+  const tabs = (Object.keys(rulesTabNames) as RulesTab[]).filter((t) => all || !FLEET_TABS.includes(t));
+  const scope = all && views.length > 1 ? (id: RuleId) => <ScopeBadge views={views} id={id} onCompare={() => setTab("instances")} /> : undefined;
 
   const header = <PageHeader title="Rules" description="When npme blocks or limits an address. Hits of the rules count toward the threshold; a block applies on all hosts except the admin host." />;
   if (!allowed) {
@@ -578,38 +601,64 @@ function Rules({ all }: { all: boolean }) {
     );
   }
   const error = rules.error ?? settings.error;
+  const same = all && views.length > 1 ? sameEverywhere(views) : null;
   return (
     <>
       {header}
-      <div className="space-y-6">
-        {error && !(rules.data && settings.data) ? (
-          <ProblemAlert problem={toProblem(error)} />
-        ) : !rules.data || !settings.data ? (
-          <Skeleton className="h-96" />
-        ) : (
-          <>
-            {all && (
-              <p role="note" className="rounded-lg border border-line bg-raised/50 px-3.5 py-2.5 text-[13px]">
-                Under All this form edits the rules of {fleet.localName} (this controller). The instances that take the shared rules use them; to change the own
-                rules of another instance, pick it in the instance selector.
-              </p>
-            )}
-            <RulesForm
-              key={inst ?? "local"}
-              saved={settings.data}
-              view={rules.data}
-              counts={counts}
-              limits={limits}
-              honeypots={views}
-              showInstance={all}
-              inFleet={inFleet}
-              canWrite={can("settings:write", "*")}
-            />
-          </>
+      <div className="space-y-5">
+        <Tabs value={tab} onValueChange={(v) => setTab(v as RulesTab)}>
+          <TabsList aria-label="Rules sections">
+            {tabs.map((t) => (
+              <TabsTrigger key={t} value={t}>
+                {rulesTabNames[t]}
+              </TabsTrigger>
+            ))}
+          </TabsList>
+        </Tabs>
+        {all && FORM_TABS.includes(tab) && (
+          <div role="note" className="flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-lg border border-line bg-raised/50 px-3.5 py-2.5 text-[13px]">
+            {same === true ? (
+              <Badge tone="ok" dot>
+                Same rules on all {views.length} instances
+              </Badge>
+            ) : same === false ? (
+              <Badge tone="warn" dot>
+                The instances use different rules
+              </Badge>
+            ) : null}
+            <span className="text-muted">
+              This form edits the rules of {fleet.localName} (this controller); the instances that take the shared rules use them.
+            </span>
+            <button type="button" className="font-medium text-accent hover:underline" onClick={() => setTab("instances")}>
+              Compare and edit per instance
+            </button>
+          </div>
         )}
-        <AppSecHosts showInstance={all} />
-        {all && <InstancesCard views={fleetRules.query.data ?? []} instances={fleetRules.instances} />}
-        {all && <ShareCard kind="rules" id="rules" title="Share the rules" />}
+        {FORM_TABS.includes(tab) &&
+          (error && !(rules.data && settings.data) ? (
+            <ProblemAlert problem={toProblem(error)} />
+          ) : !rules.data || !settings.data ? (
+            <Skeleton className="h-96" />
+          ) : null)}
+        {rules.data && settings.data && (
+          <RulesForm
+            key={inst ?? "local"}
+            saved={settings.data}
+            view={rules.data}
+            counts={counts}
+            limits={limits}
+            honeypots={views}
+            showInstance={all}
+            inFleet={inFleet}
+            canWrite={can("settings:write", "*")}
+            tab={tab}
+            onTab={setTab}
+            scope={scope}
+          />
+        )}
+        {tab === "appsec" && <AppSecHosts showInstance={all} />}
+        {tab === "instances" && all && <RulesInstances views={fleetRules.query.data ?? []} instances={fleetRules.instances} pending={fleetRules.query.isPending} />}
+        {tab === "sharing" && all && <RuleSharing views={fleetRules.query.data ?? []} />}
       </div>
     </>
   );

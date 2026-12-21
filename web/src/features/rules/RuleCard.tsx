@@ -17,6 +17,7 @@ import { ruleTitle } from "./model";
  */
 export function RuleCard({
   title,
+  scope,
   sentence,
   toggle,
   counter,
@@ -26,11 +27,13 @@ export function RuleCard({
   children,
 }: {
   title: string;
+  /** Under All: where the rule is on (fleet scope badge). */
+  scope?: ReactNode;
   sentence: ReactNode;
   /** The rule's switch (FormSwitch). */
   toggle?: ReactNode;
-  /** "N hits · M blocks in the last 24 h". */
-  counter?: string;
+  /** "N hits · M blocks in the last 24 h" (with links to the hits and blocks). */
+  counter?: ReactNode;
   offHere?: boolean;
   /** "Turn off on this instance" of a managed instance. */
   override?: ReactNode;
@@ -45,6 +48,7 @@ export function RuleCard({
           <div className="flex flex-wrap items-center gap-2">
             <h2 className="text-[15px] font-semibold">{title}</h2>
             {offHere && <Badge tone="warn">Off on this instance</Badge>}
+            {scope}
           </div>
           <p className="mt-0.5 max-w-prose text-sm text-muted">{sentence}</p>
           {counter && <p className="mt-1 text-[13px] text-muted tabular-nums">{counter}</p>}
