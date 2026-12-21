@@ -65,6 +65,18 @@ func (m *memDNS) SetProxied(context.Context, string, string, bool) (dnsmgmt.Reco
 	return dnsmgmt.Record{}, dnsmgmt.ErrUnsupported
 }
 
+func (m *memDNS) SetComment(_ context.Context, _, id, c string) (dnsmgmt.Record, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i := range m.recs {
+		if m.recs[i].ID == id {
+			m.recs[i].Comment = c
+			return m.recs[i], nil
+		}
+	}
+	return dnsmgmt.Record{}, dnsmgmt.ErrRecordNotFound
+}
+
 func (m *memDNS) byName(name string) []dnsmgmt.Record {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -129,7 +141,11 @@ func TestHostSaveDNS(t *testing.T) {
 	}
 	id := decode(t, rec)["host"].(map[string]any)["id"].(string)
 	www := mem.byName("www.example.com")
-	if len(www) != 1 || www[0].Content != "192.0.2.10" || www[0].Comment != "npme:local:"+id {
+	inst, err := d.Store.InstallationID(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(www) != 1 || www[0].Content != "192.0.2.10" || www[0].Comment != "npme:"+inst+":"+id {
 		t.Fatalf("www record = %+v", www)
 	}
 	if shop := mem.byName("shop.example.com"); len(shop) != 1 || shop[0].Content != "198.51.100.7" {

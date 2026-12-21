@@ -131,14 +131,19 @@ func (s *Service) find(ctx context.Context, zoneID, recordID string, dryRun bool
 	}
 	for _, r := range recs {
 		if r.ID == recordID {
+			o, err := s.owners(ctx, []Record{r})
+			if err != nil {
+				return linkedZone{}, Record{}, err
+			}
+			o.mark(&r)
 			return z, r, nil
 		}
 	}
 	return linkedZone{}, Record{}, ErrRecordNotFound
 }
 
-// guard checks that a record may be changed: never a tunnel record, a record npme did not create only with confirm,
-// and only the types npme edits.
+// guard checks that a record may be changed: never a tunnel record, a record this installation does not keep (also
+// another installation's host record) only with confirm, and only the types npme edits. r must be marked (Mine).
 func guard(r Record, confirm bool) error {
 	if r.Tunnel() {
 		return &ProtectedError{Reason: "tunnel"}
@@ -146,7 +151,7 @@ func guard(r Record, confirm bool) error {
 	if !editable[strings.ToUpper(r.Type)] {
 		return invalid("type", "npme changes A, AAAA, CNAME and TXT records only; change %s records at the provider", r.Type)
 	}
-	if !r.Managed() && !confirm {
+	if !r.Mine && !confirm {
 		return &ProtectedError{Reason: "foreign"}
 	}
 	return nil
@@ -170,7 +175,7 @@ func (s *Service) CreateRecord(ctx context.Context, a Actor, zoneID string, in R
 	if err != nil {
 		return ZoneRecord{}, err
 	}
-	r := Record{Type: in.Type, Name: in.Name, Content: in.Content, TTL: in.TTL, Proxied: in.Proxied, Comment: Marker}
+	r := Record{Type: in.Type, Name: in.Name, Content: in.Content, TTL: in.TTL, Proxied: in.Proxied, Comment: Marker, Mine: true}
 	if dryRun {
 		return ZoneRecord{Record: r, Zone: z.ZoneInfo}, nil
 	}
@@ -182,6 +187,7 @@ func (s *Service) CreateRecord(ctx context.Context, a Actor, zoneID string, in R
 	if err != nil {
 		return ZoneRecord{}, s.providerError(ctx, z.CredentialID, err)
 	}
+	out.Mine = out.Comment == Marker
 	s.record(ctx, a, "dns_record.created", "dns_record", out.ID, details(z, out))
 	return ZoneRecord{Record: out, Zone: z.ZoneInfo}, nil
 }
@@ -212,6 +218,7 @@ func (s *Service) UpdateRecord(ctx context.Context, a Actor, zoneID, recordID st
 	if err != nil {
 		return ZoneRecord{}, s.providerError(ctx, z.CredentialID, err)
 	}
+	out.Mine, out.Host = cur.Mine, cur.Host
 	d := details(z, out)
 	if cur.Name != out.Name || cur.Type != out.Type {
 		d["before"] = map[string]any{"name": cur.Name, "type": cur.Type}
@@ -270,6 +277,7 @@ func (s *Service) SetProxied(ctx context.Context, a Actor, zoneID, recordID stri
 	if err != nil {
 		return ZoneRecord{}, s.providerError(ctx, z.CredentialID, err)
 	}
+	out.Mine, out.Host = cur.Mine, cur.Host
 	d := details(z, out)
 	d["proxied"] = proxied
 	s.record(ctx, a, "dns_record.proxied_changed", "dns_record", out.ID, d)

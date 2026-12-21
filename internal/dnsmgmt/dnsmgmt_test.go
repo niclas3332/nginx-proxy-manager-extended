@@ -33,9 +33,10 @@ func (f fakeCreds) DNSCredentialValues(context.Context, string) (map[string]stri
 
 // fakeDNS is one zone example.com in memory.
 type fakeDNS struct {
-	recs   map[string]Record
-	next   int
-	writes int
+	recs     map[string]Record
+	next     int
+	writes   int
+	comments int // SetComment calls
 }
 
 func (f *fakeDNS) ListZones(context.Context) ([]Zone, error) {
@@ -79,6 +80,14 @@ func (f *fakeDNS) SetProxied(_ context.Context, _, id string, p bool) (Record, e
 	f.recs[id] = r
 	return r, nil
 }
+func (f *fakeDNS) SetComment(_ context.Context, _, id, c string) (Record, error) {
+	f.writes++
+	f.comments++
+	r := f.recs[id]
+	r.Comment = c
+	f.recs[id] = r
+	return r, nil
+}
 
 func newTest(t *testing.T, s *store.Store) (*Service, *fakeDNS) {
 	dns := &fakeDNS{recs: map[string]Record{
@@ -88,7 +97,8 @@ func newTest(t *testing.T, s *store.Store) (*Service, *fakeDNS) {
 		"oth":  {ID: "oth", Type: "A", Name: "other.example.com", Content: "192.0.2.9", Comment: HostComment("local", "h2")},
 	}}
 	svc := New(Options{Store: s, Creds: fakeCreds{list: []certs.DNSCredential{{ID: "c1", Name: "CF", Provider: "cloudflare", UpdatedAt: time.UnixMilli(1)}}},
-		NewProvider: func(string, map[string]string) (Provider, error) { return dns, nil }})
+		NewProvider: func(string, map[string]string) (Provider, error) { return dns, nil },
+		HostIDs:     func(context.Context) (map[string]bool, error) { return map[string]bool{"h1": true, "h2": true}, nil }})
 	if err := svc.SetLinked(context.Background(), Actor{}, "c1", true, false); err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +142,7 @@ func TestSyncHost(t *testing.T) {
 	storetest.ForEachDialect(t, func(t *testing.T, s *store.Store) {
 		ctx := context.Background()
 		svc, dns := newTest(t, s)
-		in := HostSync{HostID: "h1", Instance: "i7", Prune: true, Records: []HostRecordInput{
+		in := HostSync{HostID: "h1", Prune: true, Records: []HostRecordInput{
 			{Domain: "www.example.com", Content: "192.0.2.50", Proxied: true}, // own record: updated
 			{Domain: "api.example.com", Content: "192.0.2.50"},                // missing: created
 			{Domain: "shop.example.com", Content: "192.0.2.50"},               // hand-made record: skipped
@@ -159,7 +169,11 @@ func TestSyncHost(t *testing.T) {
 		if _, err := svc.SyncHost(ctx, Actor{}, in, false); err != nil {
 			t.Fatal(err)
 		}
-		if r := dns.recs["mine"]; r.Content != "192.0.2.50" || !r.Proxied || r.Comment != HostComment("local", "h1") {
+		inst, err := svc.InstallationID(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r := dns.recs["mine"]; r.Content != "192.0.2.50" || !r.Proxied || r.Comment != HostComment(inst, "h1") {
 			t.Fatalf("own record = %+v", r)
 		}
 		var created Record
@@ -168,7 +182,7 @@ func TestSyncHost(t *testing.T) {
 				created = r
 			}
 		}
-		if created.Type != "A" || created.Comment != HostComment("i7", "h1") {
+		if created.Type != "A" || created.Comment != HostComment(inst, "h1") {
 			t.Fatalf("created = %+v", created)
 		}
 		if r := dns.recs["user"]; r.Content != "198.51.100.7" || r.Comment != "by hand" {
@@ -180,7 +194,7 @@ func TestSyncHost(t *testing.T) {
 		if _, err := svc.SyncHost(ctx, Actor{}, in, false); err != nil {
 			t.Fatal(err)
 		}
-		if r := dns.recs["user"]; r.Content != "192.0.2.50" || r.Comment != HostComment("i7", "h1") {
+		if r := dns.recs["user"]; r.Content != "192.0.2.50" || r.Comment != HostComment(inst, "h1") {
 			t.Fatalf("replaced = %+v", r)
 		}
 		// a domain removed from the host: prune deletes only its record
@@ -202,7 +216,7 @@ func TestDeleteHostRecords(t *testing.T) {
 	storetest.ForEachDialect(t, func(t *testing.T, s *store.Store) {
 		ctx := context.Background()
 		svc, dns := newTest(t, s)
-		del, err := svc.DeleteHostRecords(ctx, Actor{}, "h1", false)
+		del, err := svc.DeleteHostRecords(ctx, Actor{}, "h1", false, false)
 		if err != nil || len(del) != 1 || del[0].ID != "mine" {
 			t.Fatalf("delete = %+v, %v", del, err)
 		}
@@ -310,6 +324,95 @@ func TestSyncHostCountsOnce(t *testing.T) {
 		// one operation used: 19 more fit for this caller, the 20th does not
 		if !svc.takeFor(a, 19) || svc.takeFor(a, 1) {
 			t.Fatal("the sync counted more than one operation")
+		}
+	})
+}
+
+// Marker per installation: a sync writes npme:<installation id>:<host id>; a legacy npme:local: record of an own host is
+// adopted and only its comment is rewritten (content, proxied, TTL and tags stay); a legacy record of a host this
+// installation does not have and another installation's record are never taken or pruned (foreign).
+func TestInstallationMarker(t *testing.T) {
+	storetest.ForEachDialect(t, func(t *testing.T, s *store.Store) {
+		ctx := context.Background()
+		svc, dns := newTest(t, s)
+		inst, err := svc.InstallationID(ctx)
+		if err != nil || inst == "" || inst == LegacyInstallation {
+			t.Fatalf("installation ID = %q, %v", inst, err)
+		}
+		if again, _ := s.InstallationID(ctx); again != inst {
+			t.Fatalf("installation ID changed: %q → %q", inst, again)
+		}
+		dns.recs["mine"] = Record{ID: "mine", Type: "A", Name: "www.example.com", Content: "192.0.2.1", TTL: 300, Proxied: true,
+			Tags: []string{"team:web"}, Comment: HostComment(LegacyInstallation, "h1")}
+		dns.recs["gone"] = Record{ID: "gone", Type: "A", Name: "old.example.com", Content: "192.0.2.1", Comment: HostComment(LegacyInstallation, "h9")}
+		dns.recs["away"] = Record{ID: "away", Type: "A", Name: "away.example.com", Content: "192.0.2.1", Comment: HostComment("0123456789abcdef", "h1")}
+		dns.recs["peer"] = Record{ID: "peer", Type: "A", Name: "peer.example.com", Content: "192.0.2.1", Comment: HostComment("0123456789abcdef", "h1")}
+
+		// the host's records: the legacy one of h1 counts, the other installation's record for the same host ID does not
+		recs, _, err := svc.HostRecords(ctx, "h1")
+		if err != nil || len(recs) != 1 || recs[0].ID != "mine" || !recs[0].Mine {
+			t.Fatalf("host records = %+v, %v", recs, err)
+		}
+		if recs, _, _ := svc.HostRecords(ctx, "h9"); len(recs) != 0 {
+			t.Fatalf("legacy record of an unknown host counted: %+v", recs)
+		}
+
+		in := HostSync{HostID: "h1", Prune: true, Records: []HostRecordInput{
+			{Domain: "www.example.com", Content: "192.0.2.1", KeepProxied: true}, // legacy own record: only the marker changes
+			{Domain: "api.example.com", Content: "192.0.2.1"},                    // new record with the installation's marker
+			{Domain: "peer.example.com", Content: "192.0.2.1"},                   // another installation's record: skipped
+			{Domain: "old.example.com", Content: "192.0.2.1"},                    // legacy record of an unknown host: skipped
+		}}
+		plan, err := svc.SyncHost(ctx, Actor{}, in, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []string{"update:", "create:", "skip:foreign", "skip:foreign"}
+		if len(plan) != len(want) {
+			t.Fatalf("plan = %+v", plan)
+		}
+		for i, ch := range plan {
+			if got := ch.Action + ":" + ch.Reason; got != want[i] {
+				t.Errorf("plan[%d] = %s, want %s", i, got, want[i])
+			}
+		}
+		r := dns.recs["mine"]
+		if r.Comment != HostComment(inst, "h1") || r.Content != "192.0.2.1" || !r.Proxied || r.TTL != 300 || len(r.Tags) != 1 || dns.comments != 1 {
+			t.Fatalf("legacy record after the sync = %+v (%d comment patches)", r, dns.comments)
+		}
+		for _, x := range dns.recs {
+			if x.Name == "api.example.com" && x.Comment != HostComment(inst, "h1") {
+				t.Fatalf("created = %+v", x)
+			}
+		}
+		// prune touched neither the other installation's record (also not "away", not wanted) nor the unknown legacy one
+		for _, id := range []string{"away", "peer", "gone"} {
+			if _, ok := dns.recs[id]; !ok {
+				t.Fatalf("record %s pruned", id)
+			}
+		}
+		if dns.recs["peer"].Comment != HostComment("0123456789abcdef", "h1") || dns.recs["gone"].Comment != HostComment(LegacyInstallation, "h9") {
+			t.Fatal("foreign markers changed")
+		}
+		// a second sync changes nothing: the marker is the installation's now
+		writes := dns.writes
+		if _, err := svc.SyncHost(ctx, Actor{}, in, false); err != nil || dns.writes != writes {
+			t.Fatalf("second sync wrote %d, %v", dns.writes-writes, err)
+		}
+		// the DNS page asks before changing another installation's record or an unknown legacy one
+		var pe *ProtectedError
+		for _, id := range []string{"peer", "gone"} {
+			if _, err := svc.DeleteRecord(ctx, Actor{}, "z1", id, false, false); !errors.As(err, &pe) || pe.Reason != "foreign" {
+				t.Fatalf("delete %s without confirm = %v", id, err)
+			}
+		}
+		// deleting the host's records leaves the other installation's records of the same host ID
+		del, err := svc.DeleteHostRecords(ctx, Actor{}, "h1", true, false)
+		if err != nil || len(del) != 2 {
+			t.Fatalf("delete host records = %+v, %v", del, err)
+		}
+		if _, ok := dns.recs["peer"]; !ok {
+			t.Fatal("another installation's record deleted")
 		}
 	})
 }

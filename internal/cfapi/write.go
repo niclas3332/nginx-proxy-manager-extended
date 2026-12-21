@@ -165,10 +165,16 @@ func (c *Client) UpdateRecord(ctx context.Context, zoneID, recordID string, in R
 
 // SetProxied turns Cloudflare's proxy of a record on or off (PATCH of the proxied field only).
 func (c *Client) SetProxied(ctx context.Context, zoneID, recordID string, proxied bool) (Record, error) {
-	return c.patch(ctx, zoneID, recordID, map[string]bool{"proxied": proxied})
+	return c.patch(ctx, zoneID, recordID, map[string]any{"proxied": proxied})
 }
 
-func (c *Client) patch(ctx context.Context, zoneID, recordID string, body map[string]bool) (Record, error) {
+// SetComment changes the comment of a record (PATCH of the comment field only; content, proxied, TTL, tags and
+// settings stay).
+func (c *Client) SetComment(ctx context.Context, zoneID, recordID, comment string) (Record, error) {
+	return c.patch(ctx, zoneID, recordID, map[string]any{"comment": comment})
+}
+
+func (c *Client) patch(ctx context.Context, zoneID, recordID string, body map[string]any) (Record, error) {
 	if !validID(zoneID) || !validID(recordID) {
 		return Record{}, ErrNotFound
 	}

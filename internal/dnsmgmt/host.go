@@ -28,8 +28,8 @@ const (
 const (
 	ReasonNoZone    = "no_zone"            // no zone of a credential used for DNS management holds the domain
 	ReasonTunnel    = "tunnel"             // the name is served by a Cloudflare Tunnel
-	ReasonForeign   = "foreign"            // a record npme did not create is in the way (send replace to update it)
-	ReasonOtherHost = "other_host"         // the record of another npme host is in the way (send replace to take it over)
+	ReasonForeign   = "foreign"            // a record this installation does not keep is in the way (also another installation's host record; send replace to update it)
+	ReasonOtherHost = "other_host"         // the record of another host of this installation is in the way (send replace to take it over)
 	ReasonNoDelete  = "delete_not_allowed" // keep: the caller may not delete DNS records (certs:delete)
 )
 
@@ -42,15 +42,17 @@ type HostRecordInput struct {
 	KeepProxied      bool
 }
 
-// HostSync is the wanted DNS state of a host. Instance is the fleet ID of the instance that serves the host
-// ("local" = this one); it goes into the record comment. Prune deletes the host's records that are no longer wanted.
-// DenyDelete is set for a caller who may not delete DNS records: Prune keeps the stale records (action keep) and
-// Replace is ignored (the record in the way is skipped), because taking over a record removes the one that was there.
+// HostSync is the wanted DNS state of a host of this installation; the record comment is
+// "npme:<installation id>:<host id>" with this installation's ID (in a fleet each instance keeps the records of its
+// own hosts: the controller runs a sync for an instance on that instance, never with its own ID). Prune deletes the
+// host's records that are no longer wanted. DenyDelete is set for a caller who may not delete DNS records: Prune keeps
+// the stale records (action keep) and Replace is ignored (the record in the way is skipped), because taking over a
+// record removes the one that was there.
 type HostSync struct {
-	HostID, Instance string
-	Records          []HostRecordInput
-	Prune            bool
-	DenyDelete       bool
+	HostID     string
+	Records    []HostRecordInput
+	Prune      bool
+	DenyDelete bool
 }
 
 // HostChange is what the sync does (or did) for one record.
@@ -89,34 +91,34 @@ func wildcardOf(domain string) string {
 	return "*" + domain[i:]
 }
 
-func (s *Service) hostOwns(r Record, hostID string) bool {
-	_, h := r.Owner()
-	return hostID != "" && h == hostID
+// hostOwns reports whether r is a record this installation keeps for the host (r must be marked: Host).
+func hostOwns(r Record, hostID string) bool {
+	return hostID != "" && r.Host == hostID
 }
 
 type step struct {
-	ch   HostChange
-	z    linkedZone
-	next Record
-	take bool // replace: the record becomes npme's (comment set)
+	ch      HostChange
+	z       linkedZone
+	next    Record
+	take    bool // the comment is set (replace, or a legacy marker rewritten)
+	replace bool // replace: the record becomes this host's
+	rewrite bool // a legacy marker of the host becomes this installation's
+	comment bool // only the comment changes (a legacy marker rewritten): PATCH of the comment
 }
 
 // SyncHost makes the records of a host match in: it creates missing records, updates the host's records (content,
-// proxied) and, with Prune, deletes the host's records for domains it no longer has. It never changes a tunnel
-// record, and a record npme did not create (or that another host owns) only with Replace. A dry run (also without
-// host ID or contents) only plans; the plan of a real run is made on fresh records.
+// proxied) and, with Prune, deletes the host's records for domains it no longer has. A record of the host with a
+// legacy marker (npme:local:<host>, the host is one of this installation's) is the host's record; its marker is
+// rewritten to this installation's (action update; only the comment changes when nothing else does). It never
+// changes a tunnel record, and a record this installation does not keep (also another installation's host record)
+// or another host's record only with Replace. A dry run (also without host ID or contents) only plans; the plan of a
+// real run is made on fresh records. The caller makes sure the host is one of this installation's.
 func (s *Service) SyncHost(ctx context.Context, a Actor, in HostSync, dryRun bool) ([]HostChange, error) {
 	if in.HostID != "" && !validRef(in.HostID) {
 		return nil, invalid("host_id", "must be a host ID")
 	}
 	if in.HostID == "" && !dryRun {
 		return nil, invalid("host_id", "is required")
-	}
-	if in.Instance == "" {
-		in.Instance = "local"
-	}
-	if !validRef(in.Instance) {
-		return nil, invalid("host_instance", "must be an instance ID or local")
 	}
 	if len(in.Records) > MaxHostRecords {
 		return nil, invalid("records", "at most %d records", MaxHostRecords)
@@ -131,6 +133,13 @@ func (s *Service) SyncHost(ctx context.Context, a Actor, in HostSync, dryRun boo
 		}
 	}
 	all, zerrs, err := s.collect(ctx, v.zones)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.markAll(ctx, all); err != nil {
+		return nil, err
+	}
+	install, err := s.InstallationID(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -195,11 +204,11 @@ func (s *Service) SyncHost(ctx context.Context, a Actor, in HostSync, dryRun boo
 			case r.Tunnel():
 				tunnel = true
 				blockers = append([]Record{r}, blockers...)
-			case s.hostOwns(r, in.HostID) && strings.EqualFold(r.Type, typ):
+			case hostOwns(r, in.HostID) && strings.EqualFold(r.Type, typ):
 				if own == nil {
 					own = &at[i]
 				}
-			case s.hostOwns(r, in.HostID):
+			case hostOwns(r, in.HostID):
 				// the host's record of the other address family
 			case strings.EqualFold(r.Type, typ) || strings.EqualFold(r.Type, "CNAME"):
 				blockers = append(blockers, r)
@@ -218,7 +227,7 @@ func (s *Service) SyncHost(ctx context.Context, a Actor, in HostSync, dryRun boo
 			}
 		}
 		next := Record{Type: typ, Name: domain, Content: content, TTL: 1, Proxied: it.Proxied,
-			Comment: HostComment(in.Instance, in.HostID)}
+			Comment: HostComment(install, in.HostID), Mine: true, Host: in.HostID}
 		switch {
 		case tunnel:
 			ch.Action, ch.Reason, ch.Record, ch.Conflicts = ActionSkip, ReasonTunnel, blockers[0], blockers
@@ -231,18 +240,22 @@ func (s *Service) SyncHost(ctx context.Context, a Actor, in HostSync, dryRun boo
 			if !it.KeepProxied {
 				upd.Proxied = it.Proxied
 			}
-			if upd.Content == own.Content && upd.Proxied == own.Proxied {
+			same := upd.Content == own.Content && upd.Proxied == own.Proxied
+			rewrite := own.Comment != next.Comment // a legacy marker becomes this installation's
+			upd.Comment = next.Comment
+			if same && !rewrite {
 				ch.Action, ch.Record = ActionUnchanged, *own
 			} else {
 				ch.Action, ch.Record = ActionUpdate, upd
 			}
-			steps = append(steps, step{ch: ch, z: z, next: upd})
+			steps = append(steps, step{ch: ch, z: z, next: upd, take: rewrite, rewrite: rewrite, comment: same && rewrite})
 		case len(blockers) == 0:
 			ch.Action, ch.Record = ActionCreate, next
 			steps = append(steps, step{ch: ch, z: z, next: next})
 		case it.Replace && !in.DenyDelete:
 			upd := blockers[0]
 			upd.Type, upd.Content, upd.TTL, upd.Comment = typ, content, 1, next.Comment
+			upd.Mine, upd.Host = true, in.HostID
 			if !it.KeepProxied {
 				upd.Proxied = it.Proxied
 			}
@@ -250,11 +263,11 @@ func (s *Service) SyncHost(ctx context.Context, a Actor, in HostSync, dryRun boo
 				upd.Content = blockers[0].Content
 			}
 			ch.Action, ch.Record, ch.Conflicts = ActionUpdate, upd, blockers[1:]
-			steps = append(steps, step{ch: ch, z: z, next: upd, take: true})
+			steps = append(steps, step{ch: ch, z: z, next: upd, take: true, replace: true})
 		default:
 			ch.Action, ch.Record, ch.Conflicts = ActionSkip, blockers[0], blockers
 			ch.Reason = ReasonForeign
-			if _, h := blockers[0].Owner(); h != "" {
+			if blockers[0].Host != "" {
 				ch.Reason = ReasonOtherHost
 			}
 			steps = append(steps, step{ch: ch})
@@ -266,7 +279,7 @@ func (s *Service) SyncHost(ctx context.Context, a Actor, in HostSync, dryRun boo
 			zones[z.ID] = z
 		}
 		for _, r := range all {
-			if !s.hostOwns(r.Record, in.HostID) || r.Tunnel() || wanted[normName(r.Name)+"\x00"+strings.ToUpper(r.Type)] {
+			if !hostOwns(r.Record, in.HostID) || r.Tunnel() || wanted[normName(r.Name)+"\x00"+strings.ToUpper(r.Type)] {
 				continue
 			}
 			zi := r.Zone
@@ -304,7 +317,11 @@ func (s *Service) SyncHost(ctx context.Context, a Actor, in HostSync, dryRun boo
 		case ActionCreate:
 			res, err = st.z.p.CreateRecord(ctx, st.z.ID, st.next)
 		case ActionUpdate:
-			res, err = st.z.p.UpdateRecord(ctx, st.z.ID, st.next, st.take)
+			if st.comment {
+				res, err = st.z.p.SetComment(ctx, st.z.ID, st.next.ID, st.next.Comment)
+			} else {
+				res, err = st.z.p.UpdateRecord(ctx, st.z.ID, st.next, st.take)
+			}
 		case ActionDelete:
 			res, err = st.ch.Record, st.z.p.DeleteRecord(ctx, st.z.ID, st.ch.Record.ID)
 		default:
@@ -318,19 +335,26 @@ func (s *Service) SyncHost(ctx context.Context, a Actor, in HostSync, dryRun boo
 			}
 			return out[:i], perr
 		}
+		if st.ch.Action != ActionDelete {
+			res.Mine, res.Host = true, in.HostID
+		}
 		out[i].Record = res
 		action := map[string]string{ActionCreate: "dns_record.created", ActionUpdate: "dns_record.updated", ActionDelete: "dns_record.deleted"}[st.ch.Action]
 		d := details(st.z, res)
 		d["host_id"] = in.HostID
-		if st.take {
+		if st.replace {
 			d["replaced"] = true
+		}
+		if st.rewrite {
+			d["marker_rewritten"] = true
 		}
 		s.record(ctx, a, action, "dns_record", res.ID, d)
 	}
 	return out, nil
 }
 
-// HostRecords returns the records npme keeps for the host in every zone, and the zones whose records failed.
+// HostRecords returns the records this installation keeps for the host in every zone (its marker, or a legacy
+// marker while the host is one of its hosts), and the zones whose records failed.
 func (s *Service) HostRecords(ctx context.Context, hostID string) ([]ZoneRecord, []ZoneError, error) {
 	if !validRef(hostID) {
 		return nil, nil, invalid("host_id", "must be a host ID")
@@ -341,16 +365,17 @@ func (s *Service) HostRecords(ctx context.Context, hostID string) ([]ZoneRecord,
 	}
 	var out []ZoneRecord
 	for _, r := range all {
-		if s.hostOwns(r.Record, hostID) && !r.Tunnel() {
+		if hostOwns(r.Record, hostID) && !r.Tunnel() {
 			out = append(out, r)
 		}
 	}
 	return out, errs, nil
 }
 
-// DeleteHostRecords deletes every record npme keeps for the host (only records with the host's marker; never other
-// records). A dry run lists them.
-func (s *Service) DeleteHostRecords(ctx context.Context, a Actor, hostID string, dryRun bool) ([]ZoneRecord, error) {
+// DeleteHostRecords deletes every record this installation keeps for the host (only records with its marker for the
+// host; never other records, never another installation's). deleted says the same request has just deleted the host:
+// its legacy records (npme:local:<host>) still count as this installation's. A dry run lists them.
+func (s *Service) DeleteHostRecords(ctx context.Context, a Actor, hostID string, deleted, dryRun bool) ([]ZoneRecord, error) {
 	if !validRef(hostID) {
 		return nil, invalid("host_id", "must be a host ID")
 	}
@@ -370,9 +395,16 @@ func (s *Service) DeleteHostRecords(ctx context.Context, a Actor, hostID string,
 	if len(zerrs) > 0 {
 		return nil, &ProviderError{Msg: "zone " + zerrs[0].Zone.Name + ": " + zerrs[0].Error}
 	}
+	var extra []string
+	if deleted {
+		extra = []string{hostID}
+	}
+	if err := s.markAll(ctx, all, extra...); err != nil {
+		return nil, err
+	}
 	var del []ZoneRecord
 	for _, r := range all {
-		if s.hostOwns(r.Record, hostID) && !r.Tunnel() {
+		if hostOwns(r.Record, hostID) && !r.Tunnel() {
 			del = append(del, r)
 		}
 	}

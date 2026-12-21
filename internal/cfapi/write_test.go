@@ -139,3 +139,24 @@ func TestZoneCandidates(t *testing.T) {
 		t.Fatal("no registrable domain: want no candidates")
 	}
 }
+
+// TestSetComment: a marker rewrite is a PATCH of the comment only (content, proxied, TTL, tags and settings stay).
+func TestSetComment(t *testing.T) {
+	var got string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		got = r.Method + " " + r.URL.Path + " " + string(b)
+		_, _ = w.Write([]byte(`{"success":true,"result":{"id":"r1","comment":"npme:0123456789abcdef:h1"}}`))
+	}))
+	defer srv.Close()
+	c, err := New(map[string]string{"CF_DNS_API_TOKEN": "secret-dns-token-123"}, WithBaseURL(srv.URL))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.SetComment(context.Background(), "z1", "r1", "npme:0123456789abcdef:h1"); err != nil {
+		t.Fatal(err)
+	}
+	if got != `PATCH /zones/z1/dns_records/r1 {"comment":"npme:0123456789abcdef:h1"}` {
+		t.Fatalf("SetComment sent %q", got)
+	}
+}

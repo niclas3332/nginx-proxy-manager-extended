@@ -396,7 +396,8 @@ func (e *Engine) replaceConfig(ctx context.Context, st *store.Store, dir, stageI
 	defer stage.Close()
 	src := stage.DB
 	kept := map[string]*string{}
-	for _, k := range []string{StateKey, LastRestoreKey} {
+	// the installation ID belongs to this installation (never in a backup), a restore keeps it
+	for _, k := range []string{StateKey, LastRestoreKey, store.InstallationIDKey} {
 		v, ok, err := st.KVGet(ctx, k)
 		if err != nil {
 			return err

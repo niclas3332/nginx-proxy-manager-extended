@@ -18,8 +18,8 @@ import (
 const dnsTag = "dns"
 
 const dnsAbout = " DNS management uses the DNS credentials with \"Use for DNS management\" turned on (Cloudflare only). " +
-	"npme marks the records it creates in the record comment (npme, or npme:<instance>:<host id> for a host) and changes " +
-	"other records only with confirm=true; records of a Cloudflare Tunnel (CNAME to *.cfargotunnel.com) are never changed (409 dns_record_protected)."
+	"npme marks the records it creates in the record comment (npme, or npme:<installation id>:<host id> for a host, with the ID of " +
+	"this npme installation) and changes other records (also another installation's host records) only with confirm=true; records of a Cloudflare Tunnel (CNAME to *.cfargotunnel.com) are never changed (409 dns_record_protected)."
 
 const dnsWriteLimit = " At most 20 DNS operations per minute per user or token and 30 per instance (429 rate_limited); a host sync or a host's " +
 	"record delete counts as one operation, however many records it changes (a host sync changes at most 50 records, else 422 invalid_input)."
@@ -97,29 +97,30 @@ type listDNSZonesOutput struct {
 }
 
 type dnsRecordBody struct {
-	ID         string     `json:"id"`
-	ZoneID     string     `json:"zone_id"`
-	ZoneName   string     `json:"zone_name"`
-	Type       string     `json:"type" example:"A"`
-	Name       string     `json:"name" example:"www.example.com"`
-	Content    string     `json:"content" example:"192.0.2.10"`
-	Proxied    bool       `json:"proxied" doc:"Traffic goes through Cloudflare's proxy"`
-	Proxiable  bool       `json:"proxiable" doc:"Cloudflare can proxy this record"`
-	TTL        int        `json:"ttl" doc:"Seconds; 1 = automatic"`
-	Comment    string     `json:"comment,omitempty"`
-	Managed    bool       `json:"managed" doc:"npme created the record (its comment is npme's marker); only these are changed without confirm"`
-	HostID     string     `json:"host_id,omitempty" doc:"The host the record belongs to (host records only)"`
-	Instance   string     `json:"instance,omitempty" doc:"The fleet instance that serves that host (local = the controller or a single instance)"`
-	Tunnel     bool       `json:"tunnel" doc:"CNAME to *.cfargotunnel.com: served by a Cloudflare Tunnel, npme never changes it"`
-	Editable   bool       `json:"editable" doc:"npme can change this record (A, AAAA, CNAME or TXT and no tunnel)"`
-	ModifiedAt *time.Time `json:"modified_at,omitempty"`
+	ID                string     `json:"id"`
+	ZoneID            string     `json:"zone_id"`
+	ZoneName          string     `json:"zone_name"`
+	Type              string     `json:"type" example:"A"`
+	Name              string     `json:"name" example:"www.example.com"`
+	Content           string     `json:"content" example:"192.0.2.10"`
+	Proxied           bool       `json:"proxied" doc:"Traffic goes through Cloudflare's proxy"`
+	Proxiable         bool       `json:"proxiable" doc:"Cloudflare can proxy this record"`
+	TTL               int        `json:"ttl" doc:"Seconds; 1 = automatic"`
+	Comment           string     `json:"comment,omitempty"`
+	Managed           bool       `json:"managed" doc:"This npme installation keeps the record (comment npme, npme:<its installation id>:<host id>, or a legacy npme:local:<host id> of one of its hosts); only these are changed without confirm"`
+	HostID            string     `json:"host_id,omitempty" doc:"The host of this installation the record belongs to (its host records only)"`
+	Installation      string     `json:"installation,omitempty" doc:"The npme installation named in a host record's comment (npme:<installation>:<host id>; local = a legacy marker written before installation IDs)"`
+	OtherInstallation bool       `json:"other_installation,omitempty" doc:"A host record this installation does not keep: another npme installation's, or a legacy npme:local: marker of a host this installation does not have. npme never takes or prunes it (only with confirm or replace)"`
+	Tunnel            bool       `json:"tunnel" doc:"CNAME to *.cfargotunnel.com: served by a Cloudflare Tunnel, npme never changes it"`
+	Editable          bool       `json:"editable" doc:"npme can change this record (A, AAAA, CNAME or TXT and no tunnel)"`
+	ModifiedAt        *time.Time `json:"modified_at,omitempty"`
 }
 
 func dnsRecordResponse(r dnsmgmt.ZoneRecord) dnsRecordBody {
 	inst, host := r.Owner()
 	b := dnsRecordBody{ID: r.ID, ZoneID: r.Zone.ID, ZoneName: r.Zone.Name, Type: r.Type, Name: r.Name, Content: r.Content,
-		Proxied: r.Proxied, Proxiable: r.Proxiable, TTL: r.TTL, Comment: r.Comment, Managed: r.Managed(),
-		HostID: host, Instance: inst, Tunnel: r.Tunnel()}
+		Proxied: r.Proxied, Proxiable: r.Proxiable, TTL: r.TTL, Comment: r.Comment, Managed: r.Mine,
+		HostID: r.Host, Installation: inst, OtherInstallation: host != "" && r.Host == "", Tunnel: r.Tunnel()}
 	switch r.Type {
 	case "A", "AAAA", "CNAME", "TXT":
 		b.Editable = !b.Tunnel
@@ -239,7 +240,7 @@ type syncHostDNSInput struct {
 	DryRun bool `query:"dry_run" doc:"Only plan: nothing is changed (host_id and content may be empty)"`
 	Body   struct {
 		HostID   string                   `json:"host_id,omitempty" maxLength:"36" doc:"The host (required unless dry_run)"`
-		Instance string                   `json:"host_instance,omitempty" maxLength:"36" doc:"Fleet ID of the instance that serves the host (local or omitted = this instance); it is written into the record comment"`
+		Instance string                   `json:"host_instance,omitempty" maxLength:"36" doc:"Deprecated: only local or this installation's ID. The record comment always carries this installation's ID; in a fleet run the sync on the instance that serves the host"`
 		Records  []dnsHostRecordInputBody `json:"records" maxItems:"100"`
 		Prune    bool                     `json:"prune,omitempty" doc:"Also delete this host's records whose domain and type are not in records"`
 	}
@@ -462,21 +463,33 @@ func registerDNS(h huma.API, d Deps) {
 	Register(h, huma.Operation{
 		OperationID: "sync-host-dns", Method: http.MethodPost, Path: "/api/v1/dns/host-sync",
 		Summary: "Keep the DNS records of a host", Tags: []string{dnsTag},
-		Description: "Makes the records of a host match records: creates missing A/AAAA records (comment npme:<instance>:<host id>), " +
-			"updates the host's records (content, proxied) and with prune deletes the host's records that are no longer wanted. " +
-			"Never touches a tunnel record; a record npme did not create (or another host's) only with replace. create-host and update-host " +
+		Description: "Makes the records of a host match records: creates missing A/AAAA records (comment npme:<installation id>:<host id>, " +
+			"the ID of this npme installation), updates the host's records (content, proxied; a legacy npme:local:<host id> marker of the host " +
+			"is rewritten to this installation's) and with prune deletes the host's records that are no longer wanted. " +
+			"Never touches a tunnel record; a record this installation does not keep (also another installation's host record) or another " +
+			"host's only with replace. create-host and update-host " +
 			"run the same sync with their dns field after the save; use this operation for a plan or a sync without a host save. Run it on the instance " +
 			"whose DNS credential reaches the zone; content is the public address of the instance that serves the host. " +
 			"dry_run=true only plans (the host form shows the plan). Needs certs:write on all resources and hosts:write on the host " +
-			"(a host of this instance, else 404 host_not_found; without host_id or with another host_instance: hosts:write on all hosts); " +
+			"(a host of this instance, else 404 host_not_found; without host_id: hosts:write on all hosts); " +
 			"prune and replace need certs:delete on all resources too." + dnsWriteLimit,
 	}, OpMeta{Scope: authz.ScopeCertsWrite}, func(ctx context.Context, in *syncHostDNSInput) (*syncHostDNSOutput, error) {
 		if err := requireGlobal(ctx, authz.ScopeCertsWrite); err != nil {
 			return nil, err
 		}
 		p, _ := authz.FromContext(ctx)
-		local := in.Body.Instance == "" || in.Body.Instance == "local"
-		if in.Body.HostID == "" || !local {
+		if inst := in.Body.Instance; inst != "" && inst != dnsmgmt.LegacyInstallation {
+			own := ""
+			if d.DNS != nil {
+				own, _ = d.DNS.InstallationID(ctx)
+			}
+			if inst != own {
+				return nil, Err(http.StatusUnprocessableEntity, "invalid_input",
+					"host_instance: npme writes its own installation ID into the record comment and keeps the records of its own hosts only.",
+					"Leave host_instance out and run sync-host-dns on the instance that serves the host (in a fleet: through that instance).")
+			}
+		}
+		if in.Body.HostID == "" {
 			if !p.Can(authz.ScopeHostsWrite, authz.KindHost, "*") {
 				return nil, missingScope(authz.ScopeHostsWrite)
 			}
@@ -503,7 +516,7 @@ func registerDNS(h huma.API, d Deps) {
 		if d.DNS == nil {
 			return nil, dnsUnavailable()
 		}
-		sync := dnsmgmt.HostSync{HostID: in.Body.HostID, Instance: in.Body.Instance, Prune: in.Body.Prune}
+		sync := dnsmgmt.HostSync{HostID: in.Body.HostID, Prune: in.Body.Prune}
 		for _, r := range in.Body.Records {
 			sync.Records = append(sync.Records, dnsmgmt.HostRecordInput{Domain: r.Domain, Content: r.Content,
 				Proxied: r.Proxied != nil && *r.Proxied, KeepProxied: r.Proxied == nil, Replace: r.Replace})
@@ -520,7 +533,8 @@ func registerDNS(h huma.API, d Deps) {
 	Register(h, huma.Operation{
 		OperationID: "list-host-dns-records", Method: http.MethodGet, Path: "/api/v1/dns/hosts/{host_id}/records",
 		Summary: "List the DNS records npme keeps for a host", Tags: []string{dnsTag},
-		Description: "The records whose comment names the host (npme:<instance>:<host id>), in every zone of the credentials used for DNS management.",
+		Description: "The records this installation keeps for the host (comment npme:<installation id>:<host id>, or a legacy " +
+			"npme:local:<host id> while the host exists), in every zone of the credentials used for DNS management.",
 	}, OpMeta{Scope: authz.ScopeCertsRead}, func(ctx context.Context, in *hostDNSRecordsInput) (*hostDNSRecordsOutput, error) {
 		if err := requireGlobal(ctx, authz.ScopeCertsRead); err != nil {
 			return nil, err
@@ -540,7 +554,8 @@ func registerDNS(h huma.API, d Deps) {
 	Register(h, huma.Operation{
 		OperationID: "delete-host-dns-records", Method: http.MethodDelete, Path: "/api/v1/dns/hosts/{host_id}/records",
 		Summary: "Delete the DNS records npme keeps for a host", Tags: []string{dnsTag},
-		Description: "Deletes only the records whose comment names the host; other records stay. Use it when the host is deleted. " +
+		Description: "Deletes only the records this installation keeps for the host (comment npme:<installation id>:<host id>, or a legacy " +
+			"npme:local:<host id> while the host exists); other records stay, also another installation's. Use it when the host is deleted. " +
 			"Recorded as dns_record.deleted per record." + dnsWriteLimit,
 	}, OpMeta{Scope: authz.ScopeCertsDelete}, func(ctx context.Context, in *deleteHostDNSRecordsInput) (*deleteHostDNSRecordsOutput, error) {
 		if err := requireGlobal(ctx, authz.ScopeCertsDelete); err != nil {
@@ -549,7 +564,7 @@ func registerDNS(h huma.API, d Deps) {
 		if d.DNS == nil {
 			return nil, dnsUnavailable()
 		}
-		recs, err := d.DNS.DeleteHostRecords(ctx, dnsActor(ctx, in.ip), in.HostID, in.DryRun)
+		recs, err := d.DNS.DeleteHostRecords(ctx, dnsActor(ctx, in.ip), in.HostID, false, in.DryRun)
 		if err != nil {
 			return nil, dnsError(ctx, d.Log, err)
 		}

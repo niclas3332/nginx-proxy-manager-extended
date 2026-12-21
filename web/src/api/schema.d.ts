@@ -1701,7 +1701,7 @@ export interface paths {
         put?: never;
         /**
          * Keep the DNS records of a host
-         * @description Makes the records of a host match records: creates missing A/AAAA records (comment npme:<instance>:<host id>), updates the host's records (content, proxied) and with prune deletes the host's records that are no longer wanted. Never touches a tunnel record; a record npme did not create (or another host's) only with replace. create-host and update-host run the same sync with their dns field after the save; use this operation for a plan or a sync without a host save. Run it on the instance whose DNS credential reaches the zone; content is the public address of the instance that serves the host. dry_run=true only plans (the host form shows the plan). Needs certs:write on all resources and hosts:write on the host (a host of this instance, else 404 host_not_found; without host_id or with another host_instance: hosts:write on all hosts); prune and replace need certs:delete on all resources too. At most 20 DNS operations per minute per user or token and 30 per instance (429 rate_limited); a host sync or a host's record delete counts as one operation, however many records it changes (a host sync changes at most 50 records, else 422 invalid_input).
+         * @description Makes the records of a host match records: creates missing A/AAAA records (comment npme:<installation id>:<host id>, the ID of this npme installation), updates the host's records (content, proxied; a legacy npme:local:<host id> marker of the host is rewritten to this installation's) and with prune deletes the host's records that are no longer wanted. Never touches a tunnel record; a record this installation does not keep (also another installation's host record) or another host's only with replace. create-host and update-host run the same sync with their dns field after the save; use this operation for a plan or a sync without a host save. Run it on the instance whose DNS credential reaches the zone; content is the public address of the instance that serves the host. dry_run=true only plans (the host form shows the plan). Needs certs:write on all resources and hosts:write on the host (a host of this instance, else 404 host_not_found; without host_id: hosts:write on all hosts); prune and replace need certs:delete on all resources too. At most 20 DNS operations per minute per user or token and 30 per instance (429 rate_limited); a host sync or a host's record delete counts as one operation, however many records it changes (a host sync changes at most 50 records, else 422 invalid_input).
          */
         post: operations["sync-host-dns"];
         delete?: never;
@@ -1719,14 +1719,14 @@ export interface paths {
         };
         /**
          * List the DNS records npme keeps for a host
-         * @description The records whose comment names the host (npme:<instance>:<host id>), in every zone of the credentials used for DNS management.
+         * @description The records this installation keeps for the host (comment npme:<installation id>:<host id>, or a legacy npme:local:<host id> while the host exists), in every zone of the credentials used for DNS management.
          */
         get: operations["list-host-dns-records"];
         put?: never;
         post?: never;
         /**
          * Delete the DNS records npme keeps for a host
-         * @description Deletes only the records whose comment names the host; other records stay. Use it when the host is deleted. Recorded as dns_record.deleted per record. At most 20 DNS operations per minute per user or token and 30 per instance (429 rate_limited); a host sync or a host's record delete counts as one operation, however many records it changes (a host sync changes at most 50 records, else 422 invalid_input).
+         * @description Deletes only the records this installation keeps for the host (comment npme:<installation id>:<host id>, or a legacy npme:local:<host id> while the host exists); other records stay, also another installation's. Use it when the host is deleted. Recorded as dns_record.deleted per record. At most 20 DNS operations per minute per user or token and 30 per instance (429 rate_limited); a host sync or a host's record delete counts as one operation, however many records it changes (a host sync changes at most 50 records, else 422 invalid_input).
          */
         delete: operations["delete-host-dns-records"];
         options?: never;
@@ -1743,7 +1743,7 @@ export interface paths {
         };
         /**
          * List DNS records
-         * @description The records of one zone or of every zone (read from the provider, cached 15 s). managed = npme created it; tunnel = Cloudflare Tunnel record, never changed. DNS management uses the DNS credentials with "Use for DNS management" turned on (Cloudflare only). npme marks the records it creates in the record comment (npme, or npme:<instance>:<host id> for a host) and changes other records only with confirm=true; records of a Cloudflare Tunnel (CNAME to *.cfargotunnel.com) are never changed (409 dns_record_protected).
+         * @description The records of one zone or of every zone (read from the provider, cached 15 s). managed = npme created it; tunnel = Cloudflare Tunnel record, never changed. DNS management uses the DNS credentials with "Use for DNS management" turned on (Cloudflare only). npme marks the records it creates in the record comment (npme, or npme:<installation id>:<host id> for a host, with the ID of this npme installation) and changes other records (also another installation's host records) only with confirm=true; records of a Cloudflare Tunnel (CNAME to *.cfargotunnel.com) are never changed (409 dns_record_protected).
          */
         get: operations["list-dns-records"];
         put?: never;
@@ -1763,7 +1763,7 @@ export interface paths {
         };
         /**
          * List the DNS zones
-         * @description The zones of every DNS credential used for DNS management (a zone two credentials reach is listed once). credentials names those credentials with the reason their zones are missing. DNS management uses the DNS credentials with "Use for DNS management" turned on (Cloudflare only). npme marks the records it creates in the record comment (npme, or npme:<instance>:<host id> for a host) and changes other records only with confirm=true; records of a Cloudflare Tunnel (CNAME to *.cfargotunnel.com) are never changed (409 dns_record_protected).
+         * @description The zones of every DNS credential used for DNS management (a zone two credentials reach is listed once). credentials names those credentials with the reason their zones are missing. DNS management uses the DNS credentials with "Use for DNS management" turned on (Cloudflare only). npme marks the records it creates in the record comment (npme, or npme:<installation id>:<host id> for a host, with the ID of this npme installation) and changes other records (also another installation's host records) only with confirm=true; records of a Cloudflare Tunnel (CNAME to *.cfargotunnel.com) are never changed (409 dns_record_protected).
          */
         get: operations["list-dns-zones"];
         put?: never;
@@ -1785,7 +1785,7 @@ export interface paths {
         put?: never;
         /**
          * Create a DNS record
-         * @description Creates an A, AAAA, CNAME or TXT record marked as npme's (comment npme). Answers 201, or 200 with dry_run=true. Recorded in the audit log as dns_record.created. At most 20 DNS operations per minute per user or token and 30 per instance (429 rate_limited); a host sync or a host's record delete counts as one operation, however many records it changes (a host sync changes at most 50 records, else 422 invalid_input). DNS management uses the DNS credentials with "Use for DNS management" turned on (Cloudflare only). npme marks the records it creates in the record comment (npme, or npme:<instance>:<host id> for a host) and changes other records only with confirm=true; records of a Cloudflare Tunnel (CNAME to *.cfargotunnel.com) are never changed (409 dns_record_protected).
+         * @description Creates an A, AAAA, CNAME or TXT record marked as npme's (comment npme). Answers 201, or 200 with dry_run=true. Recorded in the audit log as dns_record.created. At most 20 DNS operations per minute per user or token and 30 per instance (429 rate_limited); a host sync or a host's record delete counts as one operation, however many records it changes (a host sync changes at most 50 records, else 422 invalid_input). DNS management uses the DNS credentials with "Use for DNS management" turned on (Cloudflare only). npme marks the records it creates in the record comment (npme, or npme:<installation id>:<host id> for a host, with the ID of this npme installation) and changes other records (also another installation's host records) only with confirm=true; records of a Cloudflare Tunnel (CNAME to *.cfargotunnel.com) are never changed (409 dns_record_protected).
          */
         post: operations["create-dns-record"];
         delete?: never;
@@ -1804,13 +1804,13 @@ export interface paths {
         get?: never;
         /**
          * Update a DNS record
-         * @description Replaces type, name, content, TTL and proxied; the comment stays. A record npme did not create needs confirm=true. Recorded as dns_record.updated. At most 20 DNS operations per minute per user or token and 30 per instance (429 rate_limited); a host sync or a host's record delete counts as one operation, however many records it changes (a host sync changes at most 50 records, else 422 invalid_input). DNS management uses the DNS credentials with "Use for DNS management" turned on (Cloudflare only). npme marks the records it creates in the record comment (npme, or npme:<instance>:<host id> for a host) and changes other records only with confirm=true; records of a Cloudflare Tunnel (CNAME to *.cfargotunnel.com) are never changed (409 dns_record_protected).
+         * @description Replaces type, name, content, TTL and proxied; the comment stays. A record npme did not create needs confirm=true. Recorded as dns_record.updated. At most 20 DNS operations per minute per user or token and 30 per instance (429 rate_limited); a host sync or a host's record delete counts as one operation, however many records it changes (a host sync changes at most 50 records, else 422 invalid_input). DNS management uses the DNS credentials with "Use for DNS management" turned on (Cloudflare only). npme marks the records it creates in the record comment (npme, or npme:<installation id>:<host id> for a host, with the ID of this npme installation) and changes other records (also another installation's host records) only with confirm=true; records of a Cloudflare Tunnel (CNAME to *.cfargotunnel.com) are never changed (409 dns_record_protected).
          */
         put: operations["update-dns-record"];
         post?: never;
         /**
          * Delete a DNS record
-         * @description A record npme did not create needs confirm=true. Recorded as dns_record.deleted. At most 20 DNS operations per minute per user or token and 30 per instance (429 rate_limited); a host sync or a host's record delete counts as one operation, however many records it changes (a host sync changes at most 50 records, else 422 invalid_input). DNS management uses the DNS credentials with "Use for DNS management" turned on (Cloudflare only). npme marks the records it creates in the record comment (npme, or npme:<instance>:<host id> for a host) and changes other records only with confirm=true; records of a Cloudflare Tunnel (CNAME to *.cfargotunnel.com) are never changed (409 dns_record_protected).
+         * @description A record npme did not create needs confirm=true. Recorded as dns_record.deleted. At most 20 DNS operations per minute per user or token and 30 per instance (429 rate_limited); a host sync or a host's record delete counts as one operation, however many records it changes (a host sync changes at most 50 records, else 422 invalid_input). DNS management uses the DNS credentials with "Use for DNS management" turned on (Cloudflare only). npme marks the records it creates in the record comment (npme, or npme:<installation id>:<host id> for a host, with the ID of this npme installation) and changes other records (also another installation's host records) only with confirm=true; records of a Cloudflare Tunnel (CNAME to *.cfargotunnel.com) are never changed (409 dns_record_protected).
          */
         delete: operations["delete-dns-record"];
         options?: never;
@@ -1828,7 +1828,7 @@ export interface paths {
         get?: never;
         /**
          * Turn Cloudflare's proxy of a DNS record on or off
-         * @description A, AAAA and CNAME records only. A record npme did not create needs confirm=true. Recorded as dns_record.proxied_changed. At most 20 DNS operations per minute per user or token and 30 per instance (429 rate_limited); a host sync or a host's record delete counts as one operation, however many records it changes (a host sync changes at most 50 records, else 422 invalid_input). DNS management uses the DNS credentials with "Use for DNS management" turned on (Cloudflare only). npme marks the records it creates in the record comment (npme, or npme:<instance>:<host id> for a host) and changes other records only with confirm=true; records of a Cloudflare Tunnel (CNAME to *.cfargotunnel.com) are never changed (409 dns_record_protected).
+         * @description A, AAAA and CNAME records only. A record npme did not create needs confirm=true. Recorded as dns_record.proxied_changed. At most 20 DNS operations per minute per user or token and 30 per instance (429 rate_limited); a host sync or a host's record delete counts as one operation, however many records it changes (a host sync changes at most 50 records, else 422 invalid_input). DNS management uses the DNS credentials with "Use for DNS management" turned on (Cloudflare only). npme marks the records it creates in the record comment (npme, or npme:<installation id>:<host id> for a host, with the ID of this npme installation) and changes other records (also another installation's host records) only with confirm=true; records of a Cloudflare Tunnel (CNAME to *.cfargotunnel.com) are never changed (409 dns_record_protected).
          */
         put: operations["set-dns-record-proxied"];
         post?: never;
@@ -7976,17 +7976,19 @@ export interface components {
             content: string;
             /** @description npme can change this record (A, AAAA, CNAME or TXT and no tunnel) */
             editable: boolean;
-            /** @description The host the record belongs to (host records only) */
+            /** @description The host of this installation the record belongs to (its host records only) */
             host_id?: string;
             id: string;
-            /** @description The fleet instance that serves that host (local = the controller or a single instance) */
-            instance?: string;
-            /** @description npme created the record (its comment is npme's marker); only these are changed without confirm */
+            /** @description The npme installation named in a host record's comment (npme:<installation>:<host id>; local = a legacy marker written before installation IDs) */
+            installation?: string;
+            /** @description This npme installation keeps the record (comment npme, npme:<its installation id>:<host id>, or a legacy npme:local:<host id> of one of its hosts); only these are changed without confirm */
             managed: boolean;
             /** Format: date-time */
             modified_at?: string;
             /** @example www.example.com */
             name: string;
+            /** @description A host record this installation does not keep: another npme installation's, or a legacy npme:local: marker of a host this installation does not have. npme never takes or prunes it (only with confirm or replace) */
+            other_installation?: boolean;
             /** @description Cloudflare can proxy this record */
             proxiable: boolean;
             /** @description Traffic goes through Cloudflare's proxy */
@@ -9438,7 +9440,7 @@ export interface components {
             address?: string;
             /** @description Settings of single domains (others use proxied above) */
             domains?: components["schemas"]["HostDNSDomainBody"][] | null;
-            /** @description true: after the save, create or update an A/AAAA record for every domain in a zone used for DNS management (comment npme:<instance>:<host id>) and delete this host's records of domains it no longer has. false: no DNS change (same as leaving dns out) */
+            /** @description true: after the save, create or update an A/AAAA record for every domain in a zone used for DNS management (comment npme:<installation id>:<host id>) and delete this host's records of domains it no longer has. false: no DNS change (same as leaving dns out) */
             manage: boolean;
             /** @description Cloudflare's proxy for every record. Omitted: keep the setting of the record that is there (a new record: off) */
             proxied?: boolean;
@@ -13018,7 +13020,7 @@ export interface components {
             readonly $schema?: string;
             /** @description The host (required unless dry_run) */
             host_id?: string;
-            /** @description Fleet ID of the instance that serves the host (local or omitted = this instance); it is written into the record comment */
+            /** @description Deprecated: only local or this installation's ID. The record comment always carries this installation's ID; in a fleet run the sync on the instance that serves the host */
             host_instance?: string;
             /** @description Also delete this host's records whose domain and type are not in records */
             prune?: boolean;
@@ -21056,7 +21058,7 @@ export interface operations {
             query?: {
                 /** @description Validate and render the change without saving it */
                 dry_run?: boolean;
-                /** @description Also delete the DNS records npme created for this host (comment npme:<instance>:<host id>) in the zones of this instance's DNS credentials used for DNS management; other records stay. Needs certs:delete on all resources. Default false */
+                /** @description Also delete the DNS records this installation keeps for this host (comment npme:<installation id>:<host id>, or a legacy npme:local:<host id>) in the zones of this instance's DNS credentials used for DNS management; other records stay. Needs certs:delete on all resources. Default false */
                 delete_dns_records?: boolean;
             };
             header?: never;

@@ -19,7 +19,7 @@ import (
 // hostDNSBody is the optional dns field of create-host and update-host: the DNS records of the host's domains, kept
 // by the same sync as sync-host-dns after a successful save.
 type hostDNSBody struct {
-	Manage  bool                `json:"manage" doc:"true: after the save, create or update an A/AAAA record for every domain in a zone used for DNS management (comment npme:<instance>:<host id>) and delete this host's records of domains it no longer has. false: no DNS change (same as leaving dns out)"`
+	Manage  bool                `json:"manage" doc:"true: after the save, create or update an A/AAAA record for every domain in a zone used for DNS management (comment npme:<installation id>:<host id>) and delete this host's records of domains it no longer has. false: no DNS change (same as leaving dns out)"`
 	Proxied *bool               `json:"proxied,omitempty" doc:"Cloudflare's proxy for every record. Omitted: keep the setting of the record that is there (a new record: off)"`
 	Address string              `json:"address,omitempty" maxLength:"64" example:"192.0.2.10" doc:"The address the records point to (IPv4 = A, IPv6 = AAAA). Omitted: on a managed fleet instance the public address of its fleet URL (IPv4 first); on a fleet controller the public address that at least two and more than half of the reporting instances see it connect from; else (or when they do not agree) 422 invalid_input: send it"`
 	Domains []hostDNSDomainBody `json:"domains,omitempty" maxItems:"100" doc:"Settings of single domains (others use proxied above)"`
@@ -158,7 +158,7 @@ func hostDNSSync(ctx context.Context, d Deps, ip string, h hosts.Host, b *hostDN
 		over[strings.ToLower(strings.TrimSuffix(strings.TrimSpace(x.Domain), "."))] = x
 	}
 	p, _ := authz.FromContext(ctx)
-	sync := dnsmgmt.HostSync{HostID: h.ID, Instance: "local", Prune: true, DenyDelete: !p.Can(authz.ScopeCertsDelete, authz.KindAll, "*")}
+	sync := dnsmgmt.HostSync{HostID: h.ID, Prune: true, DenyDelete: !p.Can(authz.ScopeCertsDelete, authz.KindAll, "*")}
 	if h.Kind != hosts.KindStream {
 		for _, dom := range h.Domains {
 			in := dnsmgmt.HostRecordInput{Domain: dom, Content: addr}
@@ -224,7 +224,7 @@ func hostDNSSync(ctx context.Context, d Deps, ip string, h hosts.Host, b *hostDN
 
 // hostDNSDelete deletes (dry run: lists) the records npme keeps for a deleted host. A failure is a warning.
 func hostDNSDelete(ctx context.Context, d Deps, ip, hostID string, dryRun bool) ([]dnsHostChangeBody, []hostWarningBody) {
-	recs, err := d.DNS.DeleteHostRecords(ctx, dnsActor(ctx, ip), hostID, dryRun)
+	recs, err := d.DNS.DeleteHostRecords(ctx, dnsActor(ctx, ip), hostID, true, dryRun)
 	out := make([]dnsHostChangeBody, 0, len(recs))
 	for _, r := range recs {
 		rb := dnsRecordResponse(r)

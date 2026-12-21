@@ -191,7 +191,7 @@ type deleteHostInput struct {
 	clientInfo
 	ID               string `path:"id" doc:"Host ID"`
 	DryRun           bool   `query:"dry_run" doc:"Validate and render the change without saving it"`
-	DeleteDNSRecords bool   `query:"delete_dns_records" doc:"Also delete the DNS records npme created for this host (comment npme:<instance>:<host id>) in the zones of this instance's DNS credentials used for DNS management; other records stay. Needs certs:delete on all resources. Default false"`
+	DeleteDNSRecords bool   `query:"delete_dns_records" doc:"Also delete the DNS records this installation keeps for this host (comment npme:<installation id>:<host id>, or a legacy npme:local:<host id>) in the zones of this instance's DNS credentials used for DNS management; other records stay. Needs certs:delete on all resources. Default false"`
 }
 
 type createHostInput struct {

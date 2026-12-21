@@ -79,3 +79,8 @@ func (p cloudflare) SetProxied(ctx context.Context, zoneID, recordID string, pro
 	out, err := p.c.SetProxied(ctx, zoneID, recordID, proxied)
 	return fromCF(out), err
 }
+
+func (p cloudflare) SetComment(ctx context.Context, zoneID, recordID, comment string) (Record, error) {
+	out, err := p.c.SetComment(ctx, zoneID, recordID, comment)
+	return fromCF(out), err
+}

@@ -493,3 +493,29 @@ func TestRestoreKeepsFleetTokens(t *testing.T) {
 		}
 	})
 }
+
+// TestRestoreKeepsInstallationID: the installation ID is never in a backup and a restore keeps the live one, so a
+// backup restored on another installation never takes over its DNS record markers.
+func TestRestoreKeepsInstallationID(t *testing.T) {
+	storetest.ForEachDSN(t, func(t *testing.T, d config.DBDriver, dsn string) {
+		ctx := context.Background()
+		r := newRestoreEnv(t, d, dsn)
+		if _, err := r.st.InstallationID(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if keep := DumpFilter(Table{Name: "kv", Columns: []string{"key", "value"}}); keep([]any{store.InstallationIDKey, "x"}) || !keep([]any{"other", "x"}) {
+			t.Fatal("the dump keeps the installation ID")
+		}
+		r.backupAndChange(t)
+		// the restoring installation has its own ID
+		if err := r.st.KVSet(ctx, store.InstallationIDKey, "00000000000000aa"); err != nil {
+			t.Fatal(err)
+		}
+		if applied, err := r.e.ApplyPending(ctx, r.audit); err != nil || !applied {
+			t.Fatalf("apply: %v %v", applied, err)
+		}
+		if id, err := r.st.InstallationID(ctx); err != nil || id != "00000000000000aa" {
+			t.Fatalf("installation ID after restore = %q, %v", id, err)
+		}
+	})
+}

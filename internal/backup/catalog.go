@@ -306,14 +306,14 @@ WHERE k.contype = 'f' AND c.relnamespace = current_schema()::regnamespace`,
 }
 
 // DumpFilter returns the row filter a dump of t needs (nil = all rows): an_kv drops the daily salts, kv drops the
-// fleet.* keys (fleet state belongs to the instance, never to a backup).
+// fleet.* keys (fleet state belongs to the instance, never to a backup) and the installation ID (one per installation).
 func DumpFilter(t Table) func(row []any) bool {
 	if t.Name != "an_kv" && t.Name != "kv" {
 		return nil
 	}
-	prefix := "salt:"
+	prefix, skip := "salt:", ""
 	if t.Name == "kv" {
-		prefix = "fleet."
+		prefix, skip = "fleet.", store.InstallationIDKey
 	}
 	idx := -1
 	for i, c := range t.Columns {
@@ -326,6 +326,6 @@ func DumpFilter(t Table) func(row []any) bool {
 	}
 	return func(row []any) bool {
 		k, _ := row[idx].(string)
-		return !strings.HasPrefix(k, prefix)
+		return !strings.HasPrefix(k, prefix) && (skip == "" || k != skip)
 	}
 }

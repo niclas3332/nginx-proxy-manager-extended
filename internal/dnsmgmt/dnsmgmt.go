@@ -2,8 +2,9 @@
 //
 // Only Cloudflare in this version, behind Provider so other providers can follow. A credential is used only after
 // the explicit opt-in "Use for DNS management" (kv hosts.dns_check, the same link the host DNS check reads). npme marks the records it creates in the
-// record's comment ("npme" on the DNS page, "npme:<instance id>:<host id>" for a host) and changes other records only
-// on an explicit request (confirm). Cloudflare Tunnel records (CNAME to *.cfargotunnel.com) are never changed.
+// record's comment ("npme" on the DNS page, "npme:<installation id>:<host id>" for a host; the installation ID is
+// store.InstallationID) and changes other records only on an explicit request (confirm). A host record of another
+// installation is never taken or pruned. Cloudflare Tunnel records (CNAME to *.cfargotunnel.com) are never changed.
 package dnsmgmt
 
 import (
@@ -34,8 +35,12 @@ const (
 	// ProviderCloudflare is the only provider DNS management supports so far.
 	ProviderCloudflare = "cloudflare"
 
-	// Marker is the comment of a record created on the DNS page; host records carry Marker + ":<instance>:<host>".
+	// Marker is the comment of a record created on the DNS page; host records carry Marker + ":<installation>:<host>".
 	Marker = "npme"
+	// LegacyInstallation is the installation part of host markers written before npme had installation IDs
+	// ("npme:local:<host>"). Such a record counts as this installation's only when the host is one of its hosts; a
+	// sync of that host rewrites the marker.
+	LegacyInstallation = "local"
 	// TunnelSuffix ends the target of a Cloudflare Tunnel record.
 	TunnelSuffix = ".cfargotunnel.com"
 
@@ -87,6 +92,12 @@ type Record struct {
 	Comment                 string
 	Tags                    []string // kept on updates (an update overwrites the whole record)
 	ModifiedOn              time.Time
+
+	// Set by the service on the records it returns. Mine: this installation keeps the record (the DNS page marker,
+	// its host marker, or a legacy marker of one of its hosts); only these change without confirm. Host: the host of
+	// this installation the record belongs to ("" for other records, also for another installation's host records).
+	Mine bool
+	Host string
 }
 
 // Tunnel reports whether the record points at a Cloudflare Tunnel.
@@ -94,8 +105,9 @@ func (r Record) Tunnel() bool {
 	return strings.EqualFold(r.Type, "CNAME") && strings.HasSuffix(strings.ToLower(strings.TrimSuffix(r.Content, ".")), TunnelSuffix)
 }
 
-// Managed reports whether npme created the record: its comment is exactly npme's marker ("npme") or a host marker
-// ("npme:<instance>:<host id>"); a note that only starts with "npme:" is not.
+// Managed reports whether some npme created the record: its comment is exactly npme's marker ("npme") or a host marker
+// ("npme:<installation>:<host id>") of any installation; a note that only starts with "npme:" is not. Whether this
+// installation keeps it is Mine.
 func (r Record) Managed() bool {
 	if r.Comment == Marker {
 		return true
@@ -104,21 +116,23 @@ func (r Record) Managed() bool {
 	return h != ""
 }
 
-// Owner returns the instance and host of a host record ("" for other records).
-func (r Record) Owner() (instance, host string) {
+// Owner returns the installation and host named by a host record's marker ("" for other records).
+func (r Record) Owner() (installation, host string) {
 	rest, ok := strings.CutPrefix(r.Comment, Marker+":")
 	if !ok {
 		return "", ""
 	}
-	instance, host, ok = strings.Cut(rest, ":")
-	if !ok || !validRef(instance) || !validRef(host) {
+	installation, host, ok = strings.Cut(rest, ":")
+	if !ok || !validRef(installation) || !validRef(host) {
 		return "", ""
 	}
-	return instance, host
+	return installation, host
 }
 
-// HostComment is the marker of a record npme keeps for a host.
-func HostComment(instance, hostID string) string { return Marker + ":" + instance + ":" + hostID }
+// HostComment is the marker of a record an installation keeps for a host.
+func HostComment(installation, hostID string) string {
+	return Marker + ":" + installation + ":" + hostID
+}
 
 // Provider manages the records of one credential.
 type Provider interface {
@@ -130,6 +144,8 @@ type Provider interface {
 	UpdateRecord(ctx context.Context, zoneID string, r Record, setComment bool) (Record, error)
 	DeleteRecord(ctx context.Context, zoneID, recordID string) error
 	SetProxied(ctx context.Context, zoneID, recordID string, proxied bool) (Record, error)
+	// SetComment changes only the comment of a record (a legacy marker rewritten to this installation's).
+	SetComment(ctx context.Context, zoneID, recordID, comment string) (Record, error)
 }
 
 // Credentials reads the DNS credentials (certs.Service).
@@ -152,8 +168,13 @@ type Options struct {
 	Audit *audit.Logger
 	// NewProvider builds the provider of a credential (nil = Cloudflare through internal/cfapi).
 	NewProvider func(provider string, values map[string]string) (Provider, error)
-	Now         func() time.Time
-	Log         *slog.Logger
+	// InstallationID names this installation in host markers ("" = read from Store, store.InstallationID).
+	InstallationID string
+	// HostIDs returns the IDs of this installation's hosts; read only when a legacy marker (npme:local:<host>) is
+	// seen, so such a record counts as this installation's only for one of its hosts (nil = no host is known).
+	HostIDs func(ctx context.Context) (map[string]bool, error)
+	Now     func() time.Time
+	Log     *slog.Logger
 }
 
 // Service is the DNS management.
@@ -164,6 +185,10 @@ type Service struct {
 	newProvider func(string, map[string]string) (Provider, error)
 	now         func() time.Time
 	log         *slog.Logger
+	hostIDs     func(context.Context) (map[string]bool, error)
+
+	installMu sync.Mutex
+	install   string
 
 	setMu sync.Mutex // kv dns.management read-modify-write
 
@@ -189,7 +214,7 @@ type recordEntry struct {
 // New returns the service.
 func New(o Options) *Service {
 	s := &Service{st: o.Store, creds: o.Creds, audit: o.Audit, newProvider: o.NewProvider, now: o.Now, log: o.Log,
-		zones: map[string]zoneEntry{}, records: map[string]recordEntry{}, writeGen: map[string]uint64{}, byUser: map[string][]time.Time{}}
+		hostIDs: o.HostIDs, install: o.InstallationID, zones: map[string]zoneEntry{}, records: map[string]recordEntry{}, writeGen: map[string]uint64{}, byUser: map[string][]time.Time{}}
 	if s.newProvider == nil {
 		s.newProvider = newCloudflare
 	}
@@ -200,6 +225,87 @@ func New(o Options) *Service {
 		s.log = slog.Default()
 	}
 	return s
+}
+
+// InstallationID is the ID this installation writes into its host markers.
+func (s *Service) InstallationID(ctx context.Context) (string, error) {
+	s.installMu.Lock()
+	defer s.installMu.Unlock()
+	if s.install == "" {
+		id, err := s.st.InstallationID(ctx)
+		if err != nil {
+			return "", fmt.Errorf("read the installation ID: %w", err)
+		}
+		s.install = id
+	}
+	return s.install, nil
+}
+
+// owners decides which host records are this installation's.
+type owners struct {
+	install string
+	hosts   map[string]bool // this installation's hosts; read only when a legacy marker is seen
+}
+
+// owners reads what the records need: the installation ID and, when one of them has a legacy marker, the host IDs.
+// extra count as hosts of this installation (a host the same request has just deleted).
+func (s *Service) owners(ctx context.Context, recs []Record, extra ...string) (owners, error) {
+	id, err := s.InstallationID(ctx)
+	if err != nil {
+		return owners{}, err
+	}
+	o := owners{install: id, hosts: map[string]bool{}}
+	for _, r := range recs {
+		if inst, _ := r.Owner(); inst != LegacyInstallation {
+			continue
+		}
+		if s.hostIDs != nil {
+			ids, err := s.hostIDs(ctx)
+			if err != nil {
+				return owners{}, fmt.Errorf("read the host IDs: %w", err)
+			}
+			for h := range ids {
+				o.hosts[h] = true
+			}
+		}
+		break
+	}
+	for _, h := range extra {
+		o.hosts[h] = true
+	}
+	return o, nil
+}
+
+// host is the host of this installation the record belongs to: its marker names this installation, or it is a legacy
+// marker of one of its hosts ("" otherwise).
+func (o owners) host(r Record) string {
+	inst, h := r.Owner()
+	if h != "" && (inst == o.install || inst == LegacyInstallation && o.hosts[h]) {
+		return h
+	}
+	return ""
+}
+
+// mark sets Mine and Host.
+func (o owners) mark(r *Record) {
+	r.Host = o.host(*r)
+	r.Mine = r.Comment == Marker || r.Host != ""
+}
+
+// markAll sets Mine and Host on every record.
+func (s *Service) markAll(ctx context.Context, recs []ZoneRecord, extra ...string) error {
+	plain := make([]Record, len(recs))
+	for i, r := range recs {
+		plain[i] = r.Record
+	}
+	o, err := s.owners(ctx, plain, extra...)
+	if err != nil {
+		return err
+	}
+	for i := range recs {
+		o.mark(&recs[i].Record)
+	}
+	return nil
 }
 
 // settings is kv hosts.dns_check, shared with the host DNS check (internal/api/dnscheck.go): one link per credential
@@ -580,7 +686,14 @@ func (s *Service) Records(ctx context.Context, zoneID string) ([]ZoneRecord, []Z
 		}
 		zones = []linkedZone{z}
 	}
-	return s.collect(ctx, zones)
+	recs, errs, err := s.collect(ctx, zones)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := s.markAll(ctx, recs); err != nil {
+		return nil, nil, err
+	}
+	return recs, errs, nil
 }
 
 // collect reads the records of zones, at most 4 zones at once.
