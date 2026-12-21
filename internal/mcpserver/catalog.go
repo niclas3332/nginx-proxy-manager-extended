@@ -336,6 +336,10 @@ var openWorld = map[string]bool{
 	"create-dns-credential": true,
 	"update-dns-credential": true,
 	"test-dns-credential":   true,
+	// host saves and deletes call the DNS provider with dns.manage / delete_dns_records
+	"create-host": true,
+	"update-host": true,
+	"delete-host": true,
 	// DNS management: every operation calls the DNS provider (Cloudflare API)
 	"set-dns-credential-management": true,
 	"list-dns-zones":                true,

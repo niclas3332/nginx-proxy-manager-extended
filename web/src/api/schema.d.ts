@@ -1701,7 +1701,7 @@ export interface paths {
         put?: never;
         /**
          * Keep the DNS records of a host
-         * @description Makes the records of a host match records: creates missing A/AAAA records (comment npme:<instance>:<host id>), updates the host's records (content, proxied) and with prune deletes the host's records that are no longer wanted. Never touches a tunnel record; a record npme did not create (or another host's) only with replace. Run it on the instance whose DNS credential reaches the zone; content is the public address of the instance that serves the host. dry_run=true only plans (the host form shows the plan). At most 30 record changes per minute on this instance (429 rate_limited).
+         * @description Makes the records of a host match records: creates missing A/AAAA records (comment npme:<instance>:<host id>), updates the host's records (content, proxied) and with prune deletes the host's records that are no longer wanted. Never touches a tunnel record; a record npme did not create (or another host's) only with replace. create-host and update-host run the same sync with their dns field after the save; use this operation for a plan or a sync without a host save. Run it on the instance whose DNS credential reaches the zone; content is the public address of the instance that serves the host. dry_run=true only plans (the host form shows the plan). At most 30 record changes per minute on this instance (429 rate_limited).
          */
         post: operations["sync-host-dns"];
         delete?: never;
@@ -2519,7 +2519,7 @@ export interface paths {
         put?: never;
         /**
          * Create a host
-         * @description Answers 201, or 200 with dry_run=true (nothing is saved). The response has the nginx config diff.
+         * @description Answers 201, or 200 with dry_run=true (nothing is saved). The response has the nginx config diff. With dns.manage=true (needs certs:write on all resources) npme also keeps the host's DNS records after the save: the same sync as sync-host-dns, on the zones of this instance's DNS credentials used for DNS management; the answer lists them in dns (dry_run: the planned changes, nothing written). A DNS failure does not undo the save: the answer has the warning dns_failed. Without dns (or manage false) nothing in DNS changes.
          */
         post: operations["create-host"];
         delete?: never;
@@ -2559,11 +2559,14 @@ export interface paths {
         get: operations["get-host"];
         /**
          * Replace a host
-         * @description The body replaces the whole host. The ID in the path wins; id and timestamps are not writable.
+         * @description The body replaces the whole host. The ID in the path wins; id and timestamps are not writable. With dns.manage=true (needs certs:write on all resources) npme also keeps the host's DNS records after the save: the same sync as sync-host-dns, on the zones of this instance's DNS credentials used for DNS management; the answer lists them in dns (dry_run: the planned changes, nothing written). A DNS failure does not undo the save: the answer has the warning dns_failed. Without dns (or manage false) nothing in DNS changes.
          */
         put: operations["update-host"];
         post?: never;
-        /** Delete a host */
+        /**
+         * Delete a host
+         * @description With delete_dns_records=true npme also deletes the DNS records it created for the host (dry_run: lists them in dns). A DNS failure does not undo the delete: the answer has the warning dns_failed.
+         */
         delete: operations["delete-host"];
         options?: never;
         head?: never;
@@ -7899,7 +7902,7 @@ export interface components {
             content?: string;
             /** @example www.example.com */
             domain: string;
-            /** @description Through Cloudflare's proxy */
+            /** @description Through Cloudflare's proxy. Omitted: keep the setting of the record that is there (a new record: off) */
             proxied?: boolean;
             /** @description Update a record npme did not create (or another host's) that is in the way; it becomes this host's record. Tunnel records are never replaced */
             replace?: boolean;
@@ -9367,10 +9370,33 @@ export interface components {
             readonly $schema?: string;
             /** @description Unified diff of the nginx config; empty if nothing changed */
             diff: string;
+            /** @description DNS record changes of the host (dns.manage on create/update, delete_dns_records on delete); with dry_run the planned ones */
+            dns?: components["schemas"]["DnsHostChangeBody"][] | null;
             dry_run: boolean;
             host: components["schemas"]["HostBody"];
-            /** @description Problems that do not stop the save (create and update only) */
+            /** @description Problems that do not stop the save or delete */
             warnings?: components["schemas"]["HostWarningBody"][] | null;
+        };
+        HostDNSBody: {
+            /**
+             * @description The address the records point to (IPv4 = A, IPv6 = AAAA). Omitted: the first public address of this instance (get-public-addresses, IPv4 first)
+             * @example 192.0.2.10
+             */
+            address?: string;
+            /** @description Settings of single domains (others use proxied above) */
+            domains?: components["schemas"]["HostDNSDomainBody"][] | null;
+            /** @description true: after the save, create or update an A/AAAA record for every domain in a zone used for DNS management (comment npme:<instance>:<host id>) and delete this host's records of domains it no longer has. false: no DNS change (same as leaving dns out) */
+            manage: boolean;
+            /** @description Cloudflare's proxy for every record. Omitted: keep the setting of the record that is there (a new record: off) */
+            proxied?: boolean;
+        };
+        HostDNSDomainBody: {
+            /** @example www.example.com */
+            domain: string;
+            /** @description Cloudflare's proxy for this domain's record. Omitted: dns.proxied */
+            proxied?: boolean;
+            /** @description Update a record npme did not create (or another host's) that is in the way; it becomes this host's record. Tunnel records are never replaced */
+            replace?: boolean;
         };
         HostDNSRecordsOutputBody: {
             /**
@@ -9410,6 +9436,8 @@ export interface components {
             crowdsec_appsec?: boolean;
             /** @description Accept deploys at https://<domain>/api/deploy (POST, Bearer token with sites:deploy or apps:deploy, HTTPS only) and git webhooks at https://<domain>/api/hooks/git/<webhook id> (POST, HTTPS only). Kinds proxy, site, app and dead; needs certificate_id; not allowed on a preview host. */
             deploy_endpoint?: boolean;
+            /** @description Keep the DNS records of the host's domains after the save (DNS management). Omitted: no DNS change. Not stored with the host: send it with every save that should sync. */
+            dns?: components["schemas"]["HostDNSBody"];
             /** @description Not allowed for stream hosts */
             domains?: string[] | null;
             /** @description Create: default true. Update: default is the stored value. */
@@ -9488,7 +9516,7 @@ export interface components {
         };
         HostWarningBody: {
             /**
-             * @description certificate_mismatch: the certificate does not cover every domain of the host
+             * @description certificate_mismatch: the certificate does not cover every domain of the host; dns_failed: the host is saved (or deleted), but its DNS records were not (all) changed
              * @example certificate_mismatch
              */
             code: string;
@@ -20755,6 +20783,8 @@ export interface operations {
             query?: {
                 /** @description Validate and render the change without saving it */
                 dry_run?: boolean;
+                /** @description Also delete the DNS records npme created for this host (comment npme:<instance>:<host id>) in the zones of this instance's DNS credentials used for DNS management; other records stay. Needs certs:delete on all resources. Default false */
+                delete_dns_records?: boolean;
             };
             header?: never;
             path: {

@@ -130,7 +130,8 @@ type HostFields struct {
 // hostInputBody is the body of create and update. ID and timestamps are not writable.
 type hostInputBody struct {
 	HostFields
-	Enabled *bool `json:"enabled,omitempty" doc:"Create: default true. Update: default is the stored value."`
+	Enabled *bool        `json:"enabled,omitempty" doc:"Create: default true. Update: default is the stored value."`
+	DNS     *hostDNSBody `json:"dns,omitempty" doc:"Keep the DNS records of the host's domains after the save (DNS management). Omitted: no DNS change. Not stored with the host: send it with every save that should sync."`
 }
 
 type hostBody struct {
@@ -143,14 +144,15 @@ type hostBody struct {
 }
 
 type hostChangeBody struct {
-	Host     hostBody          `json:"host"`
-	Diff     string            `json:"diff" doc:"Unified diff of the nginx config; empty if nothing changed"`
-	DryRun   bool              `json:"dry_run"`
-	Warnings []hostWarningBody `json:"warnings,omitempty" doc:"Problems that do not stop the save (create and update only)"`
+	Host     hostBody            `json:"host"`
+	Diff     string              `json:"diff" doc:"Unified diff of the nginx config; empty if nothing changed"`
+	DryRun   bool                `json:"dry_run"`
+	Warnings []hostWarningBody   `json:"warnings,omitempty" doc:"Problems that do not stop the save or delete"`
+	DNS      []dnsHostChangeBody `json:"dns,omitempty" doc:"DNS record changes of the host (dns.manage on create/update, delete_dns_records on delete); with dry_run the planned ones"`
 }
 
 type hostWarningBody struct {
-	Code    string `json:"code" example:"certificate_mismatch" doc:"certificate_mismatch: the certificate does not cover every domain of the host"`
+	Code    string `json:"code" example:"certificate_mismatch" doc:"certificate_mismatch: the certificate does not cover every domain of the host; dns_failed: the host is saved (or deleted), but its DNS records were not (all) changed"`
 	Message string `json:"message"`
 }
 
@@ -179,6 +181,13 @@ type mutateHostIDInput struct {
 	clientInfo
 	ID     string `path:"id" doc:"Host ID"`
 	DryRun bool   `query:"dry_run" doc:"Validate and render the change without saving it"`
+}
+
+type deleteHostInput struct {
+	clientInfo
+	ID               string `path:"id" doc:"Host ID"`
+	DryRun           bool   `query:"dry_run" doc:"Validate and render the change without saving it"`
+	DeleteDNSRecords bool   `query:"delete_dns_records" doc:"Also delete the DNS records npme created for this host (comment npme:<instance>:<host id>) in the zones of this instance's DNS credentials used for DNS management; other records stay. Needs certs:delete on all resources. Default false"`
 }
 
 type createHostInput struct {
@@ -622,7 +631,7 @@ func registerHosts(h huma.API, d Deps) {
 		Method:        http.MethodPost,
 		Path:          "/api/v1/hosts",
 		Summary:       "Create a host",
-		Description:   "Answers 201, or 200 with dry_run=true (nothing is saved). The response has the nginx config diff.",
+		Description:   "Answers 201, or 200 with dry_run=true (nothing is saved). The response has the nginx config diff." + hostDNSAbout,
 		Tags:          []string{"hosts"},
 		DefaultStatus: http.StatusCreated,
 	}, OpMeta{Scope: authz.ScopeHostsWrite}, func(ctx context.Context, in *createHostInput) (*hostChangeOutput, error) {
@@ -641,6 +650,9 @@ func registerHosts(h huma.API, d Deps) {
 		if len(snippetSet(model)) > 0 && !p.Can(authz.ScopeHostsSnippets, authz.KindHost, "*") {
 			return nil, missingScope(authz.ScopeHostsSnippets)
 		}
+		if err := hostDNSCheck(ctx, d, in.Body.DNS); err != nil {
+			return nil, err
+		}
 		res, err := d.Proxy.CreateHost(ctx, actorOf(ctx, in.ip), model, in.DryRun)
 		if in.DryRun {
 			auditSnippetDryRun(ctx, d, in.ip, res.Item.ID, snippetFields(hosts.Host{}, model))
@@ -654,6 +666,9 @@ func registerHosts(h huma.API, d Deps) {
 		}
 		body := hostChange(ctx, res)
 		body.Warnings = hostWarnings(ctx, d, res.Item)
+		var warn []hostWarningBody
+		body.DNS, warn = hostDNSSync(ctx, d, in.ip, res.Item, in.Body.DNS, in.DryRun)
+		body.Warnings = append(body.Warnings, warn...)
 		return &hostChangeOutput{Status: status, Body: body}, nil
 	})
 
@@ -662,7 +677,7 @@ func registerHosts(h huma.API, d Deps) {
 		Method:      http.MethodPut,
 		Path:        "/api/v1/hosts/{id}",
 		Summary:     "Replace a host",
-		Description: "The body replaces the whole host. The ID in the path wins; id and timestamps are not writable.",
+		Description: "The body replaces the whole host. The ID in the path wins; id and timestamps are not writable." + hostDNSAbout,
 		Tags:        []string{"hosts"},
 	}, OpMeta{Scope: authz.ScopeHostsWrite}, func(ctx context.Context, in *updateHostInput) (*hostChangeOutput, error) {
 		p, _ := authz.FromContext(ctx)
@@ -695,6 +710,9 @@ func registerHosts(h huma.API, d Deps) {
 		if !slices.Equal(snippetSet(stored), snippetSet(model)) && !p.Can(authz.ScopeHostsSnippets, authz.KindHost, in.ID) {
 			return nil, missingScope(authz.ScopeHostsSnippets)
 		}
+		if err := hostDNSCheck(ctx, d, in.Body.DNS); err != nil {
+			return nil, err
+		}
 		res, err := d.Proxy.UpdateHost(ctx, actorOf(ctx, in.ip), in.ID, model, in.DryRun)
 		if in.DryRun {
 			auditSnippetDryRun(ctx, d, in.ip, in.ID, snippetFields(stored, model))
@@ -704,6 +722,9 @@ func registerHosts(h huma.API, d Deps) {
 		}
 		body := hostChange(ctx, res)
 		body.Warnings = hostWarnings(ctx, d, res.Item)
+		var warn []hostWarningBody
+		body.DNS, warn = hostDNSSync(ctx, d, in.ip, res.Item, in.Body.DNS, in.DryRun)
+		body.Warnings = append(body.Warnings, warn...)
 		return &hostChangeOutput{Status: http.StatusOK, Body: body}, nil
 	})
 
@@ -712,8 +733,10 @@ func registerHosts(h huma.API, d Deps) {
 		Method:      http.MethodDelete,
 		Path:        "/api/v1/hosts/{id}",
 		Summary:     "Delete a host",
-		Tags:        []string{"hosts"},
-	}, OpMeta{Scope: authz.ScopeHostsDelete}, func(ctx context.Context, in *mutateHostIDInput) (*hostChangeOutput, error) {
+		Description: "With delete_dns_records=true npme also deletes the DNS records it created for the host (dry_run: lists them in dns). " +
+			"A DNS failure does not undo the delete: the answer has the warning dns_failed.",
+		Tags: []string{"hosts"},
+	}, OpMeta{Scope: authz.ScopeHostsDelete}, func(ctx context.Context, in *deleteHostInput) (*hostChangeOutput, error) {
 		p, _ := authz.FromContext(ctx)
 		if !p.Can(authz.ScopeHostsDelete, authz.KindHost, in.ID) {
 			return nil, missingScope(authz.ScopeHostsDelete)
@@ -730,11 +753,23 @@ func registerHosts(h huma.API, d Deps) {
 				return nil, err
 			}
 		}
+		if in.DeleteDNSRecords {
+			if err := requireGlobal(ctx, authz.ScopeCertsDelete); err != nil {
+				return nil, err
+			}
+			if d.DNS == nil {
+				return nil, dnsUnavailable()
+			}
+		}
 		res, err := d.Proxy.DeleteHost(ctx, actorOf(ctx, in.ip), in.ID, in.DryRun)
 		if err != nil {
 			return nil, proxyError(ctx, d.Log, err, "host_not_found")
 		}
-		return &hostChangeOutput{Status: http.StatusOK, Body: hostChange(ctx, res)}, nil
+		body := hostChange(ctx, res)
+		if in.DeleteDNSRecords {
+			body.DNS, body.Warnings = hostDNSDelete(ctx, d, in.ip, in.ID, in.DryRun)
+		}
+		return &hostChangeOutput{Status: http.StatusOK, Body: body}, nil
 	})
 
 	for _, op := range []struct {

@@ -79,14 +79,16 @@ func (c *Client) scrub(msg string) string {
 	return msg
 }
 
-// RecordInput is the body of a record create or update. Comment nil keeps the stored comment on an update.
+// RecordInput is the body of a record create or overwrite. An overwrite (PUT) replaces the whole record: a comment or
+// tags left out are cleared, so pass the stored ones to keep them.
 type RecordInput struct {
-	Type    string  `json:"type"`
-	Name    string  `json:"name"`
-	Content string  `json:"content"`
-	TTL     int     `json:"ttl"`
-	Proxied *bool   `json:"proxied,omitempty"`
-	Comment *string `json:"comment,omitempty"`
+	Type    string   `json:"type"`
+	Name    string   `json:"name"`
+	Content string   `json:"content"`
+	TTL     int      `json:"ttl"`
+	Proxied *bool    `json:"proxied,omitempty"`
+	Comment *string  `json:"comment,omitempty"`
+	Tags    []string `json:"tags,omitempty"`
 }
 
 // CreateRecord creates a record in the zone.
@@ -101,17 +103,25 @@ func (c *Client) CreateRecord(ctx context.Context, zoneID string, in RecordInput
 	return out, nil
 }
 
-// UpdateRecord changes a record (PATCH: fields left out stay as they are).
+// UpdateRecord overwrites a record (PUT with the whole record: type, name, content, TTL, proxied, comment, tags), so a
+// type change (CNAME → A) works too.
 func (c *Client) UpdateRecord(ctx context.Context, zoneID, recordID string, in RecordInput) (Record, error) {
-	return c.patch(ctx, zoneID, recordID, in)
+	if !validID(zoneID) || !validID(recordID) {
+		return Record{}, ErrNotFound
+	}
+	var out Record
+	if _, err := c.Do(ctx, http.MethodPut, "/zones/"+zoneID+"/dns_records/"+recordID, nil, in, false, &out); err != nil {
+		return Record{}, err
+	}
+	return out, nil
 }
 
-// SetProxied turns Cloudflare's proxy of a record on or off.
+// SetProxied turns Cloudflare's proxy of a record on or off (PATCH of the proxied field only).
 func (c *Client) SetProxied(ctx context.Context, zoneID, recordID string, proxied bool) (Record, error) {
 	return c.patch(ctx, zoneID, recordID, map[string]bool{"proxied": proxied})
 }
 
-func (c *Client) patch(ctx context.Context, zoneID, recordID string, body any) (Record, error) {
+func (c *Client) patch(ctx context.Context, zoneID, recordID string, body map[string]bool) (Record, error) {
 	if !validID(zoneID) || !validID(recordID) {
 		return Record{}, ErrNotFound
 	}

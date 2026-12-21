@@ -241,6 +241,7 @@ type Record struct {
 	Proxiable bool `json:"proxiable"`
 	// Comment is the record's note; npme marks the records it created there (see internal/dnsmgmt).
 	Comment    string    `json:"comment"`
+	Tags       []string  `json:"tags"`
 	ModifiedOn time.Time `json:"modified_on"`
 }
 

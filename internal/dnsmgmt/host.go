@@ -28,10 +28,12 @@ const (
 )
 
 // HostRecordInput is one wanted record of a host: the domain points at Content (an IPv4 address = A record, an IPv6
-// address = AAAA record). Replace lets the sync update a record npme did not create (it becomes npme's).
+// address = AAAA record). Replace lets the sync update a record npme did not create (it becomes npme's). KeepProxied
+// keeps Cloudflare's proxy setting of the record that is there (a new record gets Proxied).
 type HostRecordInput struct {
 	Domain, Content  string
 	Proxied, Replace bool
+	KeepProxied      bool
 }
 
 // HostSync is the wanted DNS state of a host. Instance is the fleet ID of the instance that serves the host
@@ -192,7 +194,9 @@ func (s *Service) SyncHost(ctx context.Context, a Actor, in HostSync, dryRun boo
 			if content != "" {
 				upd.Content = content
 			}
-			upd.Proxied = it.Proxied
+			if !it.KeepProxied {
+				upd.Proxied = it.Proxied
+			}
 			if upd.Content == own.Content && upd.Proxied == own.Proxied {
 				ch.Action, ch.Record = ActionUnchanged, *own
 			} else {
@@ -204,7 +208,10 @@ func (s *Service) SyncHost(ctx context.Context, a Actor, in HostSync, dryRun boo
 			steps = append(steps, step{ch: ch, z: z, next: next})
 		case it.Replace:
 			upd := blockers[0]
-			upd.Type, upd.Content, upd.Proxied, upd.TTL, upd.Comment = typ, content, it.Proxied, 1, next.Comment
+			upd.Type, upd.Content, upd.TTL, upd.Comment = typ, content, 1, next.Comment
+			if !it.KeepProxied {
+				upd.Proxied = it.Proxied
+			}
 			if upd.Content == "" {
 				upd.Content = blockers[0].Content
 			}

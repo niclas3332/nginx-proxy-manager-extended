@@ -25,7 +25,7 @@ type cloudflare struct{ c *cfapi.Client }
 
 func fromCF(r cfapi.Record) Record {
 	return Record{ID: r.ID, Type: r.Type, Name: r.Name, Content: r.Content, Proxied: r.Proxied, Proxiable: r.Proxiable,
-		TTL: r.TTL, Comment: r.Comment, ModifiedOn: r.ModifiedOn}
+		TTL: r.TTL, Comment: r.Comment, Tags: r.Tags, ModifiedOn: r.ModifiedOn}
 }
 
 func (p cloudflare) ListZones(ctx context.Context) ([]Zone, error) {
@@ -52,23 +52,20 @@ func (p cloudflare) ListRecords(ctx context.Context, zoneID string) ([]Record, e
 	return out, nil
 }
 
-func input(r Record, comment bool) cfapi.RecordInput {
-	proxied := r.Proxied
-	in := cfapi.RecordInput{Type: r.Type, Name: r.Name, Content: r.Content, TTL: r.TTL, Proxied: &proxied}
-	if comment {
-		c := r.Comment
-		in.Comment = &c
-	}
-	return in
+// input is the whole record as Cloudflare takes it (create, and the PUT of an update, which clears what is left out).
+func input(r Record) cfapi.RecordInput {
+	proxied, comment := r.Proxied, r.Comment
+	return cfapi.RecordInput{Type: r.Type, Name: r.Name, Content: r.Content, TTL: r.TTL, Proxied: &proxied, Comment: &comment, Tags: r.Tags}
 }
 
 func (p cloudflare) CreateRecord(ctx context.Context, zoneID string, r Record) (Record, error) {
-	out, err := p.c.CreateRecord(ctx, zoneID, input(r, true))
+	out, err := p.c.CreateRecord(ctx, zoneID, input(r))
 	return fromCF(out), err
 }
 
-func (p cloudflare) UpdateRecord(ctx context.Context, zoneID string, r Record, setComment bool) (Record, error) {
-	out, err := p.c.UpdateRecord(ctx, zoneID, r.ID, input(r, setComment))
+// UpdateRecord overwrites the record with r (PUT); r carries the comment and tags to keep (or the new marker).
+func (p cloudflare) UpdateRecord(ctx context.Context, zoneID string, r Record, _ bool) (Record, error) {
+	out, err := p.c.UpdateRecord(ctx, zoneID, r.ID, input(r))
 	return fromCF(out), err
 }
 

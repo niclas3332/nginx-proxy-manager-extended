@@ -32,6 +32,8 @@ func TestWrites(t *testing.T) {
 				return
 			}
 			_, _ = w.Write([]byte(`{"success":true,"result":{"id":"r9","type":"A","name":"www.example.com","content":"192.0.2.10","proxied":true,"comment":"npme"}}`))
+		case r.Method == http.MethodPut && r.URL.Path == "/zones/z1/dns_records/r9":
+			_, _ = w.Write([]byte(`{"success":true,"result":{"id":"r9","type":"A","name":"www.example.com","content":"192.0.2.20","proxied":false,"comment":"npme","tags":["team:web"]}}`))
 		case r.Method == http.MethodPatch && r.URL.Path == "/zones/z1/dns_records/r9":
 			_, _ = w.Write([]byte(`{"success":true,"result":{"id":"r9","type":"A","name":"www.example.com","content":"192.0.2.10","proxied":false}}`))
 		case r.Method == http.MethodDelete && r.URL.Path == "/zones/z1/dns_records/r9":
@@ -51,12 +53,21 @@ func TestWrites(t *testing.T) {
 	if err != nil || r.ID != "r9" || !r.Proxied || r.Comment != "npme" {
 		t.Fatalf("CreateRecord = %+v, %v", r, err)
 	}
+	off := false
+	r, err = c.UpdateRecord(ctx, "z1", "r9", RecordInput{Type: "A", Name: "www.example.com", Content: "192.0.2.20", TTL: 1, Proxied: &off, Comment: &note, Tags: []string{"team:web"}})
+	if err != nil || r.Content != "192.0.2.20" || len(r.Tags) != 1 {
+		t.Fatalf("UpdateRecord = %+v, %v", r, err)
+	}
+	// an update overwrites the whole record (PUT), so a type change works and the comment and tags are sent along
+	if !strings.HasPrefix(got[1], "PUT ") || !strings.Contains(got[1], `"type":"A"`) || !strings.Contains(got[1], `"comment":"npme"`) || !strings.Contains(got[1], `"tags":["team:web"]`) {
+		t.Fatalf("UpdateRecord sent %q", got[1])
+	}
 	r, err = c.SetProxied(ctx, "z1", "r9", false)
 	if err != nil || r.Proxied {
 		t.Fatalf("SetProxied = %+v, %v", r, err)
 	}
-	if !strings.Contains(got[1], `{"proxied":false}`) {
-		t.Fatalf("SetProxied sent %q", got[1])
+	if !strings.HasPrefix(got[2], "PATCH ") || !strings.Contains(got[2], `{"proxied":false}`) {
+		t.Fatalf("SetProxied sent %q", got[2])
 	}
 	if err := c.DeleteRecord(ctx, "z1", "r9"); err != nil {
 		t.Fatalf("DeleteRecord = %v", err)

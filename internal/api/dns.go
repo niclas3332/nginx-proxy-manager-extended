@@ -226,7 +226,7 @@ type setDNSRecordProxiedInput struct {
 type dnsHostRecordInputBody struct {
 	Domain  string `json:"domain" maxLength:"253" example:"www.example.com"`
 	Content string `json:"content,omitempty" maxLength:"64" example:"192.0.2.10" doc:"The public address of the instance that serves the host: IPv4 = A record, IPv6 = AAAA record. Required unless dry_run"`
-	Proxied bool   `json:"proxied,omitempty" doc:"Through Cloudflare's proxy"`
+	Proxied *bool  `json:"proxied,omitempty" doc:"Through Cloudflare's proxy. Omitted: keep the setting of the record that is there (a new record: off)"`
 	Replace bool   `json:"replace,omitempty" doc:"Update a record npme did not create (or another host's) that is in the way; it becomes this host's record. Tunnel records are never replaced"`
 }
 
@@ -460,7 +460,8 @@ func registerDNS(h huma.API, d Deps) {
 		Summary: "Keep the DNS records of a host", Tags: []string{dnsTag},
 		Description: "Makes the records of a host match records: creates missing A/AAAA records (comment npme:<instance>:<host id>), " +
 			"updates the host's records (content, proxied) and with prune deletes the host's records that are no longer wanted. " +
-			"Never touches a tunnel record; a record npme did not create (or another host's) only with replace. Run it on the instance " +
+			"Never touches a tunnel record; a record npme did not create (or another host's) only with replace. create-host and update-host " +
+			"run the same sync with their dns field after the save; use this operation for a plan or a sync without a host save. Run it on the instance " +
 			"whose DNS credential reaches the zone; content is the public address of the instance that serves the host. " +
 			"dry_run=true only plans (the host form shows the plan)." + dnsWriteLimit,
 	}, OpMeta{Scope: authz.ScopeCertsWrite}, func(ctx context.Context, in *syncHostDNSInput) (*syncHostDNSOutput, error) {
@@ -472,7 +473,8 @@ func registerDNS(h huma.API, d Deps) {
 		}
 		sync := dnsmgmt.HostSync{HostID: in.Body.HostID, Instance: in.Body.Instance, Prune: in.Body.Prune}
 		for _, r := range in.Body.Records {
-			sync.Records = append(sync.Records, dnsmgmt.HostRecordInput{Domain: r.Domain, Content: r.Content, Proxied: r.Proxied, Replace: r.Replace})
+			sync.Records = append(sync.Records, dnsmgmt.HostRecordInput{Domain: r.Domain, Content: r.Content,
+				Proxied: r.Proxied != nil && *r.Proxied, KeepProxied: r.Proxied == nil, Replace: r.Replace})
 		}
 		changes, err := d.DNS.SyncHost(ctx, dnsActor(ctx, in.ip), sync, in.DryRun)
 		if err != nil {

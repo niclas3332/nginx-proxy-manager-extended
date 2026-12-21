@@ -82,6 +82,7 @@ type Record struct {
 	Proxied, Proxiable      bool
 	TTL                     int
 	Comment                 string
+	Tags                    []string // kept on updates (an update overwrites the whole record)
 	ModifiedOn              time.Time
 }
 
@@ -116,7 +117,8 @@ type Provider interface {
 	ListZones(ctx context.Context) ([]Zone, error)
 	ListRecords(ctx context.Context, zoneID string) ([]Record, error)
 	CreateRecord(ctx context.Context, zoneID string, r Record) (Record, error)
-	// UpdateRecord sets type, name, content, TTL and proxied; comment only when setComment.
+	// UpdateRecord overwrites the record with r (type, name, content, TTL, proxied, comment, tags); setComment says
+	// the comment changes (r always carries the comment to keep).
 	UpdateRecord(ctx context.Context, zoneID string, r Record, setComment bool) (Record, error)
 	DeleteRecord(ctx context.Context, zoneID, recordID string) error
 	SetProxied(ctx context.Context, zoneID, recordID string, proxied bool) (Record, error)
