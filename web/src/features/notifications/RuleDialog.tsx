@@ -19,7 +19,9 @@ import { toast } from "../../components/ui/toast";
 import { toProblem } from "../../lib/problem";
 import { StaleNote, useStaleGuard } from "../../lib/useStaleGuard";
 import { useCan } from "../auth/useMe";
+import { CopiesScope, saveOnCopies, useCopies, type Copy } from "../fleet/copies";
 import { useInstance } from "../fleet/instance";
+import { useFleetInstances } from "../fleet/lists";
 import { fleetIdOf } from "../fleet/fleetPick";
 import { SharingProgress } from "../fleet/FleetPickNotes";
 import { useFleetOffers, useFleetResolve } from "../fleet/useFleetPick";
@@ -33,6 +35,7 @@ import {
   type NotifyChannel,
   type NotifyEventType,
   type NotifyRule,
+  type NotifyRuleInput,
 } from "./api";
 
 type Values = {
@@ -129,15 +132,19 @@ function RuleForm({
   events,
   channels,
   hosts,
+  copyBody,
   onDone,
 }: {
   rule?: NotifyRule;
   events: NotifyEventType[];
   channels: NotifyChannel[];
   hosts: Host[] | undefined;
+  copyBody?: CopyBody;
   onDone: () => void;
 }) {
   const inst = useInstance();
+  const copies = useCopies();
+  const fleetInstances = useFleetInstances();
   const form = useForm<Values>({ defaultValues: toValues(rule) });
   const [problem, setProblem] = useState<Problem | null>(null);
   const [pending, setPending] = useState(false);
@@ -186,20 +193,19 @@ function RuleForm({
       for (const c of v.channelIds) channelIds.push(await resolve("notify_channel", c, setSharing));
       setSharing(null);
       if (channelIds.some((c, i) => c !== v.channelIds[i])) form.setValue("channelIds", channelIds);
-      const saved = await saveRule(
-        {
-          name: v.name.trim(),
-          event_types: v.eventTypes,
-          host_ids: hostScoped ? v.hostIds : [],
-          channel_ids: channelIds,
-          repeat_minutes: Number(v.repeat),
-          quiet_start: v.quietStart,
-          quiet_end: v.quietEnd,
-          enabled: rule?.enabled ?? true,
-        },
-        rule?.id,
-        inst,
-      );
+      const body: NotifyRuleInput = {
+        name: v.name.trim(),
+        event_types: v.eventTypes,
+        host_ids: hostScoped ? v.hostIds : [],
+        channel_ids: channelIds,
+        repeat_minutes: Number(v.repeat),
+        quiet_start: v.quietStart,
+        quiet_end: v.quietEnd,
+        enabled: rule?.enabled ?? true,
+      };
+      const saved = await saveRule(body, rule?.id, inst);
+      // The other identical copies of a grouped row get the same change.
+      if (rule) await saveOnCopies(copies, async (c) => saveRule(copyBody ? copyBody(body, c) : body, c.id, c.ref), fleetInstances.nameOf(inst));
       toast({
         title: rule ? "Rule saved" : "Rule added",
         description: saved.name,
@@ -226,6 +232,7 @@ function RuleForm({
       }}
       className="space-y-5"
     >
+      <CopiesScope />
       {guard.stale && <StaleNote what="rule" onReload={guard.reload} />}
       <FormField
         label="Name"
@@ -475,7 +482,10 @@ function RuleForm({
 }
 
 /** The channels and hosts of the dialog's instance (InstanceProvider), then the form. */
-function RuleDialogBody({ rule, onDone }: { rule?: NotifyRule; onDone: () => void }) {
+/** The body for another copy of the rule (host and channel IDs differ per instance); absent = the same body. */
+type CopyBody = (body: NotifyRuleInput, copy: Copy) => NotifyRuleInput;
+
+function RuleDialogBody({ rule, copyBody, onDone }: { rule?: NotifyRule; copyBody?: CopyBody; onDone: () => void }) {
   const can = useCan();
   const events = useEventTypes();
   const channels = useChannels();
@@ -494,6 +504,7 @@ function RuleDialogBody({ rule, onDone }: { rule?: NotifyRule; onDone: () => voi
       events={events.data}
       channels={channels.data}
       hosts={hosts.data}
+      copyBody={copyBody}
       onDone={onDone}
     />
   );
@@ -507,10 +518,13 @@ export function RuleDialog({
   open,
   onOpenChange,
   rule,
+  copyBody,
 }: {
   open: boolean;
   onOpenChange: (o: boolean) => void;
   rule?: NotifyRule;
+  /** The body for the other identical copies a save also changes (useCopies). */
+  copyBody?: CopyBody;
 }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -521,7 +535,7 @@ export function RuleDialog({
       >
         {open && (
           <RunsOnBody create={!rule}>
-            <RuleDialogBody rule={rule} onDone={() => onOpenChange(false)} />
+            <RuleDialogBody rule={rule} copyBody={copyBody} onDone={() => onOpenChange(false)} />
           </RunsOnBody>
         )}
       </DialogContent>

@@ -17,7 +17,8 @@ import { InstanceBanners } from "../fleet/InstanceBanners";
 import { InstanceProvider, instancePath } from "../fleet/instance";
 import { useReadOnlyInstances } from "../fleet/listUtil";
 import { instanceNames, instancesLabel } from "../fleet/fleetGroup";
-import { EditPerInstanceButton, InstancesCell, PerInstanceToggle, useFleetGrouping } from "../fleet/FleetGrouping";
+import { InstancesCell, useFleetGrouping } from "../fleet/FleetGrouping";
+import { copiesOf, CopiesMenu, CopiesProvider, editTargets, type Copy } from "../fleet/copies";
 import { SharedBadge } from "../fleet/ShareCard";
 import { rowKey, useFleetInstances, useMergedList, useSelection, type Tagged } from "../fleet/lists";
 import { dnsCredentialsQuery, useDeleteDNSCredential, useDNSProviders, type DNSCredential } from "./api";
@@ -159,6 +160,12 @@ export function DNSCredentialsPage() {
   const showInstance = fleet.isController && selection.value === "all";
   // The dialogs sit outside the row providers, so they get the instance of the credential they act on.
   const [editing, setEditing] = useState<Row | "new" | null>(null);
+  // The other identical copies an edit also saves (one "Edit" of a grouped row).
+  const [copies, setCopies] = useState<Copy[]>([]);
+  const edit = (rows: Row[]) => {
+    setEditing(rows[0]);
+    setCopies(copiesOf(rows.slice(1)));
+  };
   const [deleting, setDeleting] = useState<Row | null>(null);
   const [testing, setTesting] = useState<Row | null>(null);
   const [moving, setMoving] = useState<Row | null>(null);
@@ -173,7 +180,10 @@ export function DNSCredentialsPage() {
   const movingCredentials = moving ? (creds.data ?? []).filter((x) => x._instance === moving._instance) : [];
 
   const addButton = write && (
-    <Button onClick={() => setEditing("new")}>
+    <Button onClick={() => {
+      setCopies([]);
+      setEditing("new");
+    }}>
       <Plus aria-hidden />
       Add DNS credential
     </Button>
@@ -226,9 +236,7 @@ export function DNSCredentialsPage() {
       >
         {() => (
           <>
-          <DataTableToolbar table={table} label="Search DNS credentials" placeholder="Search name, provider or certificate">
-            {showInstance && <PerInstanceToggle grouping={g} />}
-          </DataTableToolbar>
+          <DataTableToolbar table={table} label="Search DNS credentials" placeholder="Search name, provider or certificate" />
           {table.empty ? <NoMatch table={table} what="DNS credentials" /> : (
           <Table>
             <THead>
@@ -253,11 +261,19 @@ export function DNSCredentialsPage() {
                   const multi = e.rows.length > 1;
                   const readOnly = multi || readOnlyInstances.has(c._instance ?? "local");
                   const users = multi ? e.rows.flatMap((r) => usersOf(r) ?? []) : usersOf(c);
+                  // A grouped row: one Edit changes the original (shared copies follow) or every identical copy.
+                  const targets = multi && can("certs:write", "*") ? editTargets(e.rows, readOnlyInstances) : [];
                   return (
                     <TR key={multi ? `group:${e.key}` : rowKey(c)} className="relative">
                       <InstanceProvider value={c._instance}>
                         <TD className="max-w-48 sm:max-w-60">
-                          <NameCell credential={c} readOnly={readOnly} onEdit={() => setEditing(c)} />
+                          {targets.length > 0 ? (
+                            <button type="button" onClick={() => edit(targets)} className="block max-w-full truncate text-left font-medium after:absolute after:inset-0 hover:underline">
+                              {c.name}
+                            </button>
+                          ) : (
+                            <NameCell credential={c} readOnly={readOnly} onEdit={() => edit([c])} />
+                          )}
                           <span className="mt-0.5 block truncate text-xs text-muted sm:hidden">{providerName(c.provider)}</span>
                           {c.fleet_managed && <SharedBadge className="mt-1" />}
                         </TD>
@@ -285,11 +301,40 @@ export function DNSCredentialsPage() {
                           <UsedBy certs={users} />
                         </TD>
                         <TD className="w-10 pr-2 text-right">
-                          {multi ? <EditPerInstanceButton grouping={g} name={c.name} /> : <RowActions
+                          {multi ? (
+                            <CopiesMenu
+                              label={c.name}
+                              rows={editTargets(e.rows, readOnlyInstances)}
+                              onEdit={targets.length > 0 ? () => edit(targets) : undefined}
+                              onEditOne={can("certs:write", "*") ? (r) => edit([r]) : undefined}
+                              perCopy={(r) => (
+                                <>
+                                  {can("certs:write", "*") && (
+                                    <DropdownMenuItem onSelect={() => setTesting(r)}>
+                                      <FlaskConical aria-hidden />
+                                      Test on {r._instanceName}
+                                    </DropdownMenuItem>
+                                  )}
+                                  {can("certs:write", "*") && (usersOf(r)?.length ?? 0) > 0 && (
+                                    <DropdownMenuItem onSelect={() => setMoving(r)}>
+                                      <ArrowRightLeft aria-hidden />
+                                      Move certificates on {r._instanceName}…
+                                    </DropdownMenuItem>
+                                  )}
+                                  {can("certs:delete", "*") && (
+                                    <DropdownMenuItem destructive onSelect={() => setDeleting(r)}>
+                                      <Trash2 aria-hidden />
+                                      Delete on {r._instanceName}…
+                                    </DropdownMenuItem>
+                                  )}
+                                </>
+                              )}
+                            />
+                          ) : <RowActions
                             credential={c}
                             readOnly={readOnly}
                             canMove={(users?.length ?? 0) > 0}
-                            onEdit={() => setEditing(c)}
+                            onEdit={() => edit([c])}
                             onTest={() => setTesting(c)}
                             onMove={() => setMoving(c)}
                             onDelete={() => setDeleting(c)}
@@ -308,7 +353,9 @@ export function DNSCredentialsPage() {
       </QueryState>
 
       <InstanceProvider value={editing === null || editing === "new" ? null : editing._instance}>
-        <DNSCredentialDialog open={editing !== null} onOpenChange={(o) => !o && setEditing(null)} credential={editedCredential} pickInstance />
+        <CopiesProvider value={editing === "new" ? [] : copies}>
+          <DNSCredentialDialog open={editing !== null} onOpenChange={(o) => !o && setEditing(null)} credential={editedCredential} pickInstance />
+        </CopiesProvider>
       </InstanceProvider>
       <InstanceProvider value={testing ? testing._instance : null}>
         <TestCredentialDialog credential={testing} onOpenChange={(o) => !o && setTesting(null)} />

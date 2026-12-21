@@ -15,6 +15,9 @@ import { toast } from "../../components/ui/toast";
 import { fieldErrors } from "../../lib/problem";
 import { savedButNotLoaded, useDryRunSave } from "../../lib/useDryRunSave";
 import { StaleNote, useStaleGuard } from "../../lib/useStaleGuard";
+import { CopiesScope, saveOnCopies, useCopies } from "../fleet/copies";
+import { mergeChanged } from "../fleet/formModel";
+import { useFleetInstances } from "../fleet/lists";
 import { useInstance } from "../fleet/instance";
 import { RunsOnBody } from "../fleet/listUtil";
 import { saveProxyProfile, savedProfileNote, useProxyProfiles, type ProxyProfile, type ProxyProfileInput } from "./api";
@@ -61,6 +64,19 @@ const toValues = (p?: ProxyProfile): Values => ({
   auto_update: p?.auto_update ?? false,
 });
 
+/** The request body of the form values. */
+const bodyOf = (v: Values): ProxyProfileInput => ({
+  name: v.name.trim(),
+  kind: v.kind,
+  header: v.header,
+  cidrs: v.cidrs,
+  enabled: v.enabled,
+  auto_update: v.kind === "cloudflare" && v.auto_update,
+});
+
+/** The body that would store a profile unchanged. */
+const inputOf = (p?: ProxyProfile) => bodyOf(toValues(p));
+
 /** Field errors of a problem placed at the inputs; "cidrs.3" becomes an error at the list naming the value. */
 function placeErrors(p: Problem, v: Values): { fields: Partial<Record<Field, string>>; alert: Problem | null } {
   if (p.code === "name_taken") return { fields: { name: [p.detail, p.hint].filter(Boolean).join(" ") }, alert: null };
@@ -103,7 +119,20 @@ function ProfileForm({ profile, onDone }: { profile?: ProxyProfile; onDone: (sav
   const all = useProxyProfiles();
   const form = useForm<Values>({ defaultValues: toValues(profile) });
   const [kind, autoUpdate] = useWatch({ control: form.control, name: ["kind", "auto_update"] });
-  const send = useCallback((body: ProxyProfileInput, dryRun: boolean) => saveProxyProfile(body, id, dryRun, inst), [id, inst]);
+  const copies = useCopies();
+  const fleet = useFleetInstances();
+  const send = useCallback(
+    async (body: ProxyProfileInput, dryRun: boolean) => {
+      const r = await saveProxyProfile(body, id, dryRun, inst);
+      // The other identical copies of a grouped row get the same change.
+      // Only the changed fields: auto update is not part of the grouping and may differ per copy.
+      if (!dryRun && id) {
+        await saveOnCopies(copies, (c) => saveProxyProfile(mergeChanged(inputOf(profile), body, inputOf(c.row as ProxyProfile)), c.id, false, c.ref), fleet.nameOf(inst));
+      }
+      return r;
+    },
+    [id, inst, copies, fleet, profile],
+  );
   const save = useDryRunSave(send);
   const guard = useStaleGuard(form, profile?.updated_at, () => toValues(profile), save.pending);
   const placed = useMemo(() => (save.problem ? placeErrors(save.problem, form.getValues()) : null), [save.problem, form]);
@@ -123,15 +152,7 @@ function ProfileForm({ profile, onDone }: { profile?: ProxyProfile; onDone: (sav
     }
   };
 
-  const onSubmit = (v: Values) =>
-    save.preview({
-      name: v.name.trim(),
-      kind: v.kind,
-      header: v.header,
-      cidrs: v.cidrs,
-      enabled: v.enabled,
-      auto_update: v.kind === "cloudflare" && v.auto_update,
-    });
+  const onSubmit = (v: Values) => save.preview(bodyOf(v));
 
   return (
     <form
@@ -143,6 +164,7 @@ function ProfileForm({ profile, onDone }: { profile?: ProxyProfile; onDone: (sav
       }}
       className="space-y-5"
     >
+      <CopiesScope />
       {guard.stale && <StaleNote what="profile" onReload={guard.reload} />}
       <FormField label="Name" required help="Shown on hosts when you choose which profiles apply." error={err("name")}>
         <Input autoFocus placeholder="Office router" {...form.register("name", { validate: (v) => v.trim() !== "" || "Enter a name." })} />

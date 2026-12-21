@@ -1,7 +1,7 @@
 import { ArrowDown, ArrowLeft, ArrowUp, Plus, SearchX, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useId, useMemo, useRef, type ReactNode } from "react";
 import { Controller, useFieldArray, useForm, useWatch, type FieldPath } from "react-hook-form";
-import { Link, useNavigate, useParams } from "react-router";
+import { Link, useLocation, useNavigate, useParams } from "react-router";
 import { ApiError, type Problem } from "../../api/client";
 import { ChangePreviewDialog } from "../../components/ChangePreviewDialog";
 import { EmptyState } from "../../components/EmptyState";
@@ -22,6 +22,8 @@ import { cn } from "../../lib/cn";
 import { fieldErrors } from "../../lib/problem";
 import { savedButNotLoaded, useDryRunSave } from "../../lib/useDryRunSave";
 import { useCan } from "../auth/useMe";
+import { CopiesProvider, CopiesScope, saveOnCopies, useCopies, type Copy } from "../fleet/copies";
+import { useFleetInstances } from "../fleet/lists";
 import { useInstance, useListPath } from "../fleet/instance";
 import { ShareCard, SharedBadge, SharedNote } from "../fleet/ShareCard";
 import { saveAccessList, useAccessList, type AccessList, type AccessListInput } from "./api";
@@ -148,7 +150,17 @@ function AccessListForm({ list, readOnly, onDone, onCancel }: { list?: AccessLis
   const users = useFieldArray({ control: form.control, name: "users" });
   const rules = useFieldArray({ control: form.control, name: "rules" });
   const [userValues, ruleValues] = useWatch({ control: form.control, name: ["users", "rules"] });
-  const send = useCallback((body: AccessListInput, dryRun: boolean) => saveAccessList(body, id, dryRun, inst), [id, inst]);
+  const copies = useCopies();
+  const fleet = useFleetInstances();
+  const send = useCallback(
+    async (body: AccessListInput, dryRun: boolean) => {
+      const r = await saveAccessList(body, id, dryRun, inst);
+      // The other identical copies of a grouped row get the same change.
+      if (!dryRun && id) await saveOnCopies(copies, (c) => saveAccessList(body, c.id, false, c.ref), fleet.nameOf(inst));
+      return r;
+    },
+    [id, inst, copies, fleet],
+  );
   const save = useDryRunSave(send);
   const formRef = useRef<HTMLFormElement>(null);
   const alertRef = useRef<HTMLDivElement>(null);
@@ -186,6 +198,7 @@ function AccessListForm({ list, readOnly, onDone, onCancel }: { list?: AccessLis
       }}
       className="space-y-5"
     >
+      <CopiesScope />
       {guard.stale && <StaleNote what="access list" onReload={guard.reload} />}
       <fieldset disabled={readOnly} className="min-w-0 space-y-5">
         <Section title="General">
@@ -447,6 +460,9 @@ function EditAccessList({ id }: { id: string }) {
   const can = useCan();
   const listPath = useListPath();
   const list = useAccessList(id);
+  // "Edit" of a grouped row on the list page passes the other identical copies; a save changes them too.
+  const location = useLocation();
+  const copies = ((location.state as { copies?: Copy[] } | null)?.copies ?? []).filter((c) => c.id !== id);
   if (list.error instanceof ApiError && list.error.status === 404) {
     return (
       <>
@@ -472,7 +488,9 @@ function EditAccessList({ id }: { id: string }) {
           <>
             <PageHeader title={a.name} description={description} actions={a.fleet_managed && <SharedBadge />} />
             {a.fleet_managed && <SharedNote className="mb-4 text-[13px] text-muted" />}
-            <AccessListForm key={a.id} list={a} readOnly={!can("hosts:write") || Boolean(a.fleet_managed)} />
+            <CopiesProvider value={copies}>
+              <AccessListForm key={a.id} list={a} readOnly={!can("hosts:write") || Boolean(a.fleet_managed)} />
+            </CopiesProvider>
             {!a.fleet_managed && (
               <div className="mt-5">
                 <ShareCard kind="access_list" id={a.id} />

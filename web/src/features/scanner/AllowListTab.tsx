@@ -16,7 +16,7 @@ import { InstanceBanners } from "../fleet/InstanceBanners";
 import { InstanceProvider } from "../fleet/instance";
 import { useFleetInstances, useLiveFleet, useSelection, type ListInstance, type Tagged } from "../fleet/lists";
 import { instanceNames, instancesLabel } from "../fleet/fleetGroup";
-import { InstancesCell, PerInstanceToggle, useFleetGrouping, type FleetEntry } from "../fleet/FleetGrouping";
+import { InstancesCell, useFleetGrouping, type FleetEntry } from "../fleet/FleetGrouping";
 import { InstanceChooserButton, useInstanceSkip } from "../fleet/InstanceChooser";
 import { useReadOnlyInstances } from "../fleet/listUtil";
 import { ShareCard } from "../fleet/ShareCard";
@@ -162,9 +162,7 @@ function AllowTable({ rows, instances, showInstance, canWrite, readOnly }: { row
   });
   return (
     <div>
-      <DataTableToolbar table={table} label="Search the allow list" placeholder="Search address, range or host name">
-        {showInstance && <PerInstanceToggle grouping={g} />}
-      </DataTableToolbar>
+      <DataTableToolbar table={table} label="Search the allow list" placeholder="Search address, range or host name" />
       {table.empty ? (
         <NoMatch table={table} what="entries" />
       ) : (

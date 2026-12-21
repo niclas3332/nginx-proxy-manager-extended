@@ -22,22 +22,25 @@ import { useCan } from "../auth/useMe";
 import { InstanceBanners } from "../fleet/InstanceBanners";
 import { InstanceProvider, useInstance, type InstanceRef } from "../fleet/instance";
 import { useReadOnlyInstances } from "../fleet/listUtil";
-import { InstancesCell, PerInstanceToggle, useFleetGrouping, type FleetEntry } from "../fleet/FleetGrouping";
+import { InstancesCell, useFleetGrouping, type FleetEntry } from "../fleet/FleetGrouping";
 import { instanceNames } from "../fleet/fleetGroup";
-import { InstanceChooserButton, useInstanceSkip } from "../fleet/InstanceChooser";
+import { useInstanceSkip } from "../fleet/InstanceChooser";
+import { copiesOf, CopiesMenu, CopiesProvider, editTargets, type Copy } from "../fleet/copies";
+import { mergeChanged, same } from "../fleet/formModel";
 import { rowKey, useFleetInstances, useMergedList, useSelection, type Tagged } from "../fleet/lists";
 import { SharedBadge } from "../fleet/ShareCard";
 import { hostsQuery, type Host } from "../hosts/api";
 import {
   channelsQuery,
   pickChannels,
-  invalidateRules,
   pickRules,
+  ruleToInput,
   rulesQuery,
   useDeleteRule,
   useEventTypes,
   useToggleRule,
   type NotifyRule,
+  type NotifyRuleInput,
 } from "./api";
 import { repeatLabel, RuleDialog } from "./RuleDialog";
 
@@ -178,9 +181,9 @@ function primaryOf(e: FleetEntry<NotifyRule>): { row: Row; alone: boolean } {
 /**
  * The rules of the selected instance; with All on a controller those of every instance in one list: a rule that is
  * the same on several instances (same name, events, host and channel names, repeat, quiet hours and state) is one
- * row with "All instances" or "2 of 4"; "Show per instance" lists every copy. Search, filters, sorting and grouping
- * run in the browser. Add asks "Runs on" under All; edit and delete work on the row's instance (several independent
- * copies: the instance chooser).
+ * row with "All instances" or "2 of 4". Search, filters, sorting and grouping run in the browser. Add asks "Runs on"
+ * under All; Edit of a row changes the original (shared copies follow) or every independent copy together; "Edit only
+ * on <instance>…" and "Delete on <instance>…" sit in the row's menu.
  */
 export function RulesTab() {
   const can = useCan();
@@ -209,6 +212,12 @@ export function RulesTab() {
   const deleteSkip = useInstanceSkip("notifications:delete", readOnlyInstances);
   const showInstance = fleet.isController && selection.value === "all";
   const [editing, setEditing] = useState<Row | "new" | null>(null);
+  // The other identical copies an edit also saves (one "Edit" of a grouped row).
+  const [copies, setCopies] = useState<Copy[]>([]);
+  const edit = (rows: Row[]) => {
+    setEditing(rows[0]);
+    setCopies(copiesOf(rows.slice(1)));
+  };
   const [deleting, setDeleting] = useState<Row | null>(null);
   const del = useDeleteRule(deleting ? deleting._instance : null);
   const write = can("notifications:write");
@@ -272,8 +281,31 @@ export function RulesTab() {
       : (rules.data?.find((r) => rowKey(r) === rowKey(editing)) ?? editing);
   const columns = 8 + (showInstance ? 1 : 0);
 
+  // Host and channel IDs differ per instance: a copy gets the IDs of the same names on its instance.
+  const copyBody = (body: NotifyRuleInput, c: Copy): NotifyRuleInput => {
+    if (editing === null || editing === "new") return body;
+    const from = editing;
+    const orig = ruleToInput(from);
+    const out = mergeChanged(orig, body, ruleToInput(c.row as Row));
+    const move = (ids: string[], list: { _instance: InstanceRef; id: string; name: string }[], nameOf: (id: string) => string, what: string) =>
+      ids.map((id) => {
+        const name = nameOf(id);
+        const hit = list.find((x) => x._instance === c.ref && x.name === name);
+        if (!hit) throw new Error(`it has no ${what} named "${name}"`);
+        return hit.id;
+      });
+    if (!same(body.host_ids, orig.host_ids)) out.host_ids = move(body.host_ids ?? [], hosts.data ?? [], hostNameOf(from._instance), "host");
+    if (!same(body.channel_ids, orig.channel_ids)) out.channel_ids = move(body.channel_ids ?? [], channels.data ?? [], channelNameOf(from._instance), "channel");
+    return out;
+  };
+
   const addButton = write && (
-    <Button onClick={() => setEditing("new")}>
+    <Button
+      onClick={() => {
+        setCopies([]);
+        setEditing("new");
+      }}
+    >
       <Plus aria-hidden />
       Add rule
     </Button>
@@ -296,9 +328,7 @@ export function RulesTab() {
       >
         {() => (
           <>
-            <DataTableToolbar table={table} label="Search rules">
-              {showInstance && <PerInstanceToggle grouping={grouping} />}
-            </DataTableToolbar>
+            <DataTableToolbar table={table} label="Search rules" />
             {table.empty ? (
               <NoMatch table={table} what="rules" />
             ) : (
@@ -334,7 +364,8 @@ export function RulesTab() {
                     colSpan={columns}
                     row={(e) => {
                       const { row: r, alone } = primaryOf(e);
-                      const own = e.rows.filter((x) => !x.fleet_managed);
+                      // Several independent copies: one Edit changes all of them; per copy in the menu.
+                      const targets = write ? editTargets(e.rows, readOnlyInstances) : [];
                       return (
                         <InstanceProvider key={e.key} value={r._instance}>
                           <RuleRow
@@ -344,23 +375,23 @@ export function RulesTab() {
                             channelName={channelNameOf(r._instance)}
                             instanceCell={showInstance ? <InstancesCell entry={e} total={grouping.total} /> : undefined}
                             readOnly={readOnlyInstances.has(r._instance ?? "local")}
-                            onEdit={() => setEditing(r)}
+                            onEdit={() => edit([r])}
                             onDelete={() => setDeleting(r)}
                             actions={
                               alone ? undefined : (
-                                <InstanceChooserButton
-                                  label="Delete"
-                                  ariaLabel={`Delete ${r.name}`}
-                                  title={`Delete rule "${r.name}"`}
-                                  description="Events that only this rule sent are no longer sent anywhere on the picked instances. To edit one copy, turn on Show per instance."
-                                  actionLabel="Delete"
-                                  destructive
-                                  targets={own.map((x) => ({ ref: x._instance, name: x._instanceName, row: x, skip: deleteSkip(x._instance) }))}
-                                  run={async (x, client) => {
-                                    const res = await client.DELETE("/api/v1/notifications/rules/{id}", { params: { path: { id: x.id } } });
-                                    if (res.error) throw res.error;
-                                  }}
-                                  onFinished={() => own.forEach((x) => void invalidateRules(x._instance))}
+                                <CopiesMenu
+                                  label={r.name}
+                                  rows={editTargets(e.rows, readOnlyInstances)}
+                                  onEdit={targets.length > 0 ? () => edit(targets) : undefined}
+                                  onEditOne={write ? (x) => edit([x]) : undefined}
+                                  perCopy={(x) =>
+                                    !deleteSkip(x._instance) && (
+                                      <DropdownMenuItem destructive onSelect={() => setDeleting(x)}>
+                                        <Trash2 aria-hidden />
+                                        Delete on {x._instanceName}…
+                                      </DropdownMenuItem>
+                                    )
+                                  }
                                 />
                               )
                             }
@@ -377,7 +408,9 @@ export function RulesTab() {
       </QueryState>
 
       <InstanceProvider value={editing === null || editing === "new" ? null : editing._instance}>
-        <RuleDialog open={editing !== null} onOpenChange={(o) => !o && setEditing(null)} rule={edited} />
+        <CopiesProvider value={editing === "new" ? [] : copies}>
+          <RuleDialog open={editing !== null} onOpenChange={(o) => !o && setEditing(null)} rule={edited} copyBody={copyBody} />
+        </CopiesProvider>
       </InstanceProvider>
       <ConfirmDialog
         open={deleting !== null}

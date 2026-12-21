@@ -172,7 +172,7 @@ function FilterControl<T>({ table, def }: { table: DataTableModel<T>; def: Filte
 
 /**
  * Search box, filters, grouping select and "N of M" with Clear above a data table. label names the search box for
- * screen readers ("Search blocks"); children are extra controls (for example "Show per instance").
+ * screen readers ("Search blocks"); children are extra controls next to the filters.
  */
 export function DataTableToolbar<T>({
   table,

@@ -17,7 +17,8 @@ import { InstanceBanners } from "../fleet/InstanceBanners";
 import { InstanceProvider, instancePath } from "../fleet/instance";
 import { useReadOnlyInstances } from "../fleet/listUtil";
 import { instanceNames, instancesLabel } from "../fleet/fleetGroup";
-import { EditPerInstanceButton, InstancesCell, PerInstanceToggle, useFleetGrouping } from "../fleet/FleetGrouping";
+import { InstancesCell, useFleetGrouping } from "../fleet/FleetGrouping";
+import { copiesOf, CopiesMenu, CopiesProvider, editTargets, type Copy } from "../fleet/copies";
 import { rowKey, useFleetInstances, useMergedList, useSelection, type Tagged } from "../fleet/lists";
 import { hostsQuery, type Host } from "../hosts/api";
 import { networksQuery, useDeleteNetwork, type Network } from "./api";
@@ -159,13 +160,24 @@ export function NetworksPage() {
   const showInstance = fleet.isController && selection.value === "all";
   // Key of the opened network ("new" = create); the dialog gets the latest copy from the list. The dialogs sit outside the row providers.
   const [editing, setEditing] = useState<Row | "new" | null>(null);
+  // The other identical copies an edit also saves (one "Edit" of a grouped row).
+  const [copies, setCopies] = useState<Copy[]>([]);
+  const edit = (rows: Row[]) => {
+    setEditing(rows[0]);
+    setCopies(copiesOf(rows.slice(1)));
+  };
   const [deleting, setDeleting] = useState<Row | null>(null);
   const del = useDeleteNetwork(deleting ? deleting._instance : null);
   const write = can("hosts:write");
   const usersOf = (n: Row) => hosts.data?.filter((h) => h._instance === n._instance && h.network.network_ids?.includes(n.id));
 
   const addButton = write && (
-    <Button onClick={() => setEditing("new")}>
+    <Button
+      onClick={() => {
+        setCopies([]);
+        setEditing("new");
+      }}
+    >
       <Plus aria-hidden />
       Add network
     </Button>
@@ -215,9 +227,7 @@ export function NetworksPage() {
       >
         {() => (
           <>
-          <DataTableToolbar table={table} label="Search networks" placeholder="Search name, address range or host">
-            {showInstance && <PerInstanceToggle grouping={g} />}
-          </DataTableToolbar>
+          <DataTableToolbar table={table} label="Search networks" placeholder="Search name, address range or host" />
           {table.empty ? <NoMatch table={table} what="networks" /> : (
           <Table>
             <THead>
@@ -240,11 +250,13 @@ export function NetworksPage() {
                   const multi = e.rows.length > 1;
                   const readOnly = multi || readOnlyInstances.has(n._instance ?? "local");
                   const users = multi ? e.rows.flatMap((r) => usersOf(r) ?? []) : usersOf(n);
+                  // A grouped row: one Edit changes every identical copy.
+                  const targets = multi && write ? editTargets(e.rows, readOnlyInstances) : [];
                   return (
                     <TR key={multi ? `group:${e.key}` : rowKey(n)} className="relative">
                       <TD className="max-w-40 sm:max-w-56">
                         <InstanceProvider value={n._instance}>
-                          <RowControls network={n} readOnly={readOnly} part="name" onEdit={() => setEditing(n)} onDelete={() => setDeleting(n)} />
+                          <RowControls network={n} readOnly={readOnly} part="name" onEdit={() => edit(targets.length > 0 ? targets : [n])} onDelete={() => setDeleting(n)} />
                         </InstanceProvider>
                         <span className="mt-1 block text-xs text-muted sm:hidden">
                           {users ? (users.length === 0 ? "Not used" : `Used by ${users.length} ${users.length === 1 ? "host" : "hosts"}`) : null}
@@ -263,10 +275,23 @@ export function NetworksPage() {
                       </TD>
                       <TD className="w-10 pr-2 text-right">
                         {multi ? (
-                          <EditPerInstanceButton grouping={g} name={n.name} />
+                          <CopiesMenu
+                            label={n.name}
+                            rows={editTargets(e.rows, readOnlyInstances)}
+                            onEdit={targets.length > 0 ? () => edit(targets) : undefined}
+                            onEditOne={write ? (r) => edit([r]) : undefined}
+                            perCopy={(r) =>
+                              can("hosts:delete") && (
+                                <DropdownMenuItem destructive onSelect={() => setDeleting(r)}>
+                                  <Trash2 aria-hidden />
+                                  Delete on {r._instanceName}…
+                                </DropdownMenuItem>
+                              )
+                            }
+                          />
                         ) : (
                           <InstanceProvider value={n._instance}>
-                            <RowControls network={n} readOnly={readOnly} part="menu" onEdit={() => setEditing(n)} onDelete={() => setDeleting(n)} />
+                            <RowControls network={n} readOnly={readOnly} part="menu" onEdit={() => edit([n])} onDelete={() => setDeleting(n)} />
                           </InstanceProvider>
                         )}
                       </TD>
@@ -284,12 +309,14 @@ export function NetworksPage() {
       <InstanceProvider value={editing === null || editing === "new" ? null : editing._instance}>
         <DialogGate readOnlyInstance={opened ? readOnlyInstances.has(opened._instance ?? "local") : false}>
           {(readOnly) => (
+            <CopiesProvider value={editing === "new" ? [] : copies}>
             <NetworkDialog
               open={editing === "new" || opened !== undefined}
               onOpenChange={(o) => !o && setEditing(null)}
               network={opened}
               readOnly={editing === "new" ? false : readOnly}
             />
+            </CopiesProvider>
           )}
         </DialogGate>
       </InstanceProvider>
@@ -301,7 +328,7 @@ export function NetworksPage() {
             del.reset();
           }
         }}
-        title={`Delete network "${deleting?.name ?? ""}"?`}
+        title={`Delete network "${deleting?.name ?? ""}"${showInstance && deleting ? ` on ${deleting._instanceName}` : ""}?`}
         description={
           deletingUsers && deletingUsers.length > 0
             ? "Hosts still use this network. This cannot be undone."

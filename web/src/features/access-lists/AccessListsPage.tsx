@@ -17,7 +17,8 @@ import { InstanceBanners } from "../fleet/InstanceBanners";
 import { InstanceProvider, instancePath, useInstancePath } from "../fleet/instance";
 import { useReadOnlyInstances } from "../fleet/listUtil";
 import { instanceNames, instancesLabel } from "../fleet/fleetGroup";
-import { EditPerInstanceButton, InstancesCell, PerInstanceToggle, useFleetGrouping } from "../fleet/FleetGrouping";
+import { InstancesCell, useFleetGrouping } from "../fleet/FleetGrouping";
+import { CopiesMenu, editTargets } from "../fleet/copies";
 import { rowKey, useFleetInstances, useMergedList, useSelection, type Tagged } from "../fleet/lists";
 import { NewOnInstanceButton } from "../fleet/RunsOn";
 import { SharedBadge } from "../fleet/ShareCard";
@@ -91,6 +92,7 @@ const listKey = (a: AccessList) =>
 
 export function AccessListsPage() {
   const can = useCan();
+  const navigate = useNavigate();
   const fleet = useFleetInstances();
   const selection = useSelection();
   const { query: lists, instances } = useMergedList({
@@ -154,9 +156,7 @@ export function AccessListsPage() {
       >
         {() => (
           <>
-          <DataTableToolbar table={table} label="Search access lists" placeholder="Search name, login, rule or host">
-            {showInstance && <PerInstanceToggle grouping={g} />}
-          </DataTableToolbar>
+          <DataTableToolbar table={table} label="Search access lists" placeholder="Search name, login, rule or host" />
           {table.empty ? <NoMatch table={table} what="access lists" /> : (
           <Table>
             <THead>
@@ -180,11 +180,17 @@ export function AccessListsPage() {
                   const multi = e.rows.length > 1;
                   const users = a.users?.length ?? 0;
                   const rules = a.rules?.length ?? 0;
+                  // A grouped row: one Edit opens the original (shared copies follow) or the first copy, and a save
+                  // changes every identical copy.
+                  const targets = multi && can("hosts:write") ? editTargets(e.rows, readOnlyInstances) : [];
+                  const open = targets[0] ?? a;
+                  const state = targets.length > 1 ? { copies: targets.slice(1).map((r) => ({ ref: r._instance, id: r.id, name: r._instanceName })) } : undefined;
                   return (
                     <TR key={multi ? `group:${e.key}` : rowKey(a)} className="relative">
                       <TD className="max-w-40 sm:max-w-64">
                         <Link
-                          to={instancePath(a._instance, `/access-lists/${a.id}`)}
+                          to={instancePath(open._instance, `/access-lists/${open.id}`)}
+                          state={state}
                           className="block truncate font-medium text-ink after:absolute after:inset-0 hover:underline"
                         >
                           {a.name}
@@ -214,7 +220,20 @@ export function AccessListsPage() {
                       </TD>
                       <TD className="w-10 pr-2 text-right">
                         {multi ? (
-                          <EditPerInstanceButton grouping={g} name={a.name} />
+                          <CopiesMenu
+                            label={a.name}
+                            rows={can("hosts:write") ? editTargets(e.rows, readOnlyInstances) : []}
+                            onEdit={targets.length > 0 ? () => navigate(instancePath(open._instance, `/access-lists/${open.id}`), { state }) : undefined}
+                            onEditOne={(r) => navigate(instancePath(r._instance, `/access-lists/${r.id}`))}
+                            perCopy={(r) =>
+                              can("hosts:delete") && (
+                                <DropdownMenuItem destructive onSelect={() => setDeleting(r)}>
+                                  <Trash2 aria-hidden />
+                                  Delete on {r._instanceName}…
+                                </DropdownMenuItem>
+                              )
+                            }
+                          />
                         ) : (
                           <InstanceProvider value={a._instance}>
                             <RowMenu list={a} readOnly={readOnlyInstances.has(a._instance ?? "local")} onDelete={() => setDeleting(a)} />
@@ -239,7 +258,7 @@ export function AccessListsPage() {
             del.reset();
           }
         }}
-        title={`Delete access list "${deleting?.name ?? ""}"?`}
+        title={`Delete access list "${deleting?.name ?? ""}"${showInstance && deleting ? ` on ${deleting._instanceName}` : ""}?`}
         description={
           deletingUsers && deletingUsers.length > 0
             ? "Hosts still use this list. Its logins are deleted too. This cannot be undone."

@@ -25,13 +25,13 @@ import { InstanceProvider, useInstance } from "../fleet/instance";
 import { useReadOnlyInstances } from "../fleet/listUtil";
 import { rowKey, useFleetInstances, useMergedList, useSelection, type Tagged } from "../fleet/lists";
 import { SharedBadge } from "../fleet/ShareCard";
-import { InstancesCell, PerInstanceToggle, useFleetGrouping, type FleetEntry } from "../fleet/FleetGrouping";
+import { InstancesCell, useFleetGrouping, type FleetEntry } from "../fleet/FleetGrouping";
 import { instanceNames } from "../fleet/fleetGroup";
 import { InstanceChooserButton, useInstanceSkip } from "../fleet/InstanceChooser";
+import { copiesOf, CopiesMenu, CopiesProvider, editTargets, type Copy } from "../fleet/copies";
 import {
   channelsQuery,
   invalidateChannels,
-  invalidateRules,
   pickChannels,
   useChannelTypes,
   useDeleteChannel,
@@ -226,9 +226,9 @@ const sameChannel = (c: Row) => JSON.stringify([c.name, c.type, c.enabled, c.con
 /**
  * The channels of the selected instance; with All on a controller those of every instance in one list: a channel
  * that is the same on several instances (for example the controller's channel and its shared copies) is one row with
- * "All instances" or "2 of 4"; "Show per instance" lists every copy. Search, filters, sorting and grouping run in the
- * browser. Add asks "Runs on" under All; edit, test and delete work on the row's instance (several independent copies:
- * the instance chooser).
+ * "All instances" or "2 of 4". Search, filters, sorting and grouping run in the browser. Add asks "Runs on" under All;
+ * Edit of a row changes the original (shared copies follow) or every independent copy together; "Edit only on
+ * <instance>…" and "Delete on <instance>…" sit in the row's menu, Test asks which copies.
  */
 export function ChannelsTab() {
   const can = useCan();
@@ -243,6 +243,12 @@ export function ChannelsTab() {
   const showInstance = fleet.isController && selection.value === "all";
   const types = useChannelTypes();
   const [editing, setEditing] = useState<Row | "new" | null>(null);
+  // The other identical copies an edit also saves (one "Edit" of a grouped row).
+  const [copies, setCopies] = useState<Copy[]>([]);
+  const edit = (rows: Row[]) => {
+    setEditing(rows[0]);
+    setCopies(copiesOf(rows.slice(1)));
+  };
   const [deleting, setDeleting] = useState<Row | null>(null);
   const del = useDeleteChannel(deleting ? deleting._instance : null);
   const write = can("notifications:write");
@@ -276,13 +282,20 @@ export function ChannelsTab() {
   const columns = 5 + (showInstance ? 1 : 0);
 
   const addButton = write && (
-    <Button onClick={() => setEditing("new")}>
+    <Button
+      onClick={() => {
+        setCopies([]);
+        setEditing("new");
+      }}
+    >
       <Plus aria-hidden />
       Add channel
     </Button>
   );
 
-  /** Send test and Delete on picked copies of an entry on several independent instances. */
+  // Several independent copies: one Edit changes all of them.
+  const targets = (e: FleetEntry<NotifyChannel>) => editTargets(e.rows, readOnlyInstances);
+  /** Send test on picked copies, and the menu (Edit, per copy Edit only / Delete) of an entry on several independent instances. */
   const multiActions = (e: FleetEntry<NotifyChannel>) => {
     const own = e.rows.filter((r) => !r.fleet_managed);
     return (
@@ -300,23 +313,18 @@ export function ChannelsTab() {
           }}
           onFinished={() => own.forEach((r) => void invalidateChannels(r._instance))}
         />
-        <InstanceChooserButton
-          label="Delete"
-          ariaLabel={`Delete ${e.row.name}`}
-          title={`Delete channel "${e.row.name}"`}
-          description="The stored settings are deleted on the picked instances; this cannot be undone. A channel that a rule uses cannot be deleted."
-          actionLabel="Delete"
-          destructive
-          targets={own.map((r) => ({ ref: r._instance, name: r._instanceName, row: r, skip: deleteSkip(r._instance) }))}
-          run={async (r, client) => {
-            const res = await client.DELETE("/api/v1/notifications/channels/{id}", { params: { path: { id: r.id } } });
-            if (res.error) throw res.error;
-          }}
-          onFinished={() =>
-            own.forEach((r) => {
-              void invalidateChannels(r._instance);
-              void invalidateRules(r._instance);
-            })
+        <CopiesMenu
+          label={e.row.name}
+          rows={editTargets(e.rows, readOnlyInstances)}
+          onEdit={write && targets(e).length > 0 ? () => edit(targets(e)) : undefined}
+          onEditOne={write ? (r) => edit([r]) : undefined}
+          perCopy={(r) =>
+            !deleteSkip(r._instance) && (
+              <DropdownMenuItem destructive onSelect={() => setDeleting(r)}>
+                <Trash2 aria-hidden />
+                Delete on {r._instanceName}…
+              </DropdownMenuItem>
+            )
           }
         />
       </div>
@@ -340,9 +348,7 @@ export function ChannelsTab() {
       >
         {() => (
           <>
-            <DataTableToolbar table={table} label="Search channels">
-              {showInstance && <PerInstanceToggle grouping={grouping} />}
-            </DataTableToolbar>
+            <DataTableToolbar table={table} label="Search channels" />
             {table.empty ? (
               <NoMatch table={table} what="channels" />
             ) : (
@@ -384,7 +390,7 @@ export function ChannelsTab() {
                             typeName={typeName}
                             instanceCell={showInstance ? <InstancesCell entry={e} total={grouping.total} /> : undefined}
                             readOnly={readOnlyInstances.has(row._instance ?? "local")}
-                            onEdit={() => setEditing(row)}
+                            onEdit={() => edit([row])}
                             onDelete={() => setDeleting(row)}
                             actions={alone ? undefined : multiActions(e)}
                           />
@@ -400,11 +406,9 @@ export function ChannelsTab() {
       </QueryState>
 
       <InstanceProvider value={editing === null || editing === "new" ? null : editing._instance}>
-        <ChannelDialog
-          open={editing !== null}
-          onOpenChange={(o) => !o && setEditing(null)}
-          channel={edited}
-        />
+        <CopiesProvider value={editing === "new" ? [] : copies}>
+          <ChannelDialog open={editing !== null} onOpenChange={(o) => !o && setEditing(null)} channel={edited} />
+        </CopiesProvider>
       </InstanceProvider>
       <ConfirmDialog
         open={deleting !== null}

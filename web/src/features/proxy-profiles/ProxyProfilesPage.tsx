@@ -17,7 +17,8 @@ import { InstanceBanners } from "../fleet/InstanceBanners";
 import { InstanceProvider } from "../fleet/instance";
 import { useReadOnlyInstances } from "../fleet/listUtil";
 import { instanceNames, instancesLabel } from "../fleet/fleetGroup";
-import { EditPerInstanceButton, InstancesCell, PerInstanceToggle, useFleetGrouping } from "../fleet/FleetGrouping";
+import { InstancesCell, useFleetGrouping } from "../fleet/FleetGrouping";
+import { copiesOf, CopiesMenu, CopiesProvider, editTargets, type Copy } from "../fleet/copies";
 import { rowKey, useFleetInstances, useMergedList, useSelection, type Tagged } from "../fleet/lists";
 import { hostsQuery, type Host } from "../hosts/api";
 import { proxyProfilesQuery, useDeleteProxyProfile, type ProxyProfile } from "./api";
@@ -101,12 +102,23 @@ export function ProxyProfilesPage() {
   const showInstance = fleet.isController && selection.value === "all";
   // Key of the opened profile ("new" = create); the dialog gets the latest copy from the list. The dialogs sit outside the row providers.
   const [editing, setEditing] = useState<Row | "new" | null>(null);
+  // The other identical copies an edit also saves (one "Edit" of a grouped row).
+  const [copies, setCopies] = useState<Copy[]>([]);
+  const edit = (rows: Row[]) => {
+    setEditing(rows[0]);
+    setCopies(copiesOf(rows.slice(1)));
+  };
   const [deleting, setDeleting] = useState<Row | null>(null);
   const del = useDeleteProxyProfile(deleting ? deleting._instance : null);
   const write = can("settings:write", "*");
 
   const addButton = write && (
-    <Button onClick={() => setEditing("new")}>
+    <Button
+      onClick={() => {
+        setCopies([]);
+        setEditing("new");
+      }}
+    >
       <Plus aria-hidden />
       Add profile
     </Button>
@@ -158,9 +170,7 @@ export function ProxyProfilesPage() {
       >
         {() => (
           <>
-          <DataTableToolbar table={table} label="Search proxy profiles" placeholder="Search name, header or address range">
-            {showInstance && <PerInstanceToggle grouping={g} />}
-          </DataTableToolbar>
+          <DataTableToolbar table={table} label="Search proxy profiles" placeholder="Search name, header or address range" />
           {table.empty ? <NoMatch table={table} what="proxy profiles" /> : (
           <Table>
             <THead>
@@ -184,12 +194,14 @@ export function ProxyProfilesPage() {
                   const multi = e.rows.length > 1;
                   const n = p.cidrs?.length ?? 0;
                   const used = hosts.data ? e.rows.flatMap((r) => appliesTo(r, hosts.data)) : undefined;
-                  const readOnly = multi || readOnlyInstances.has(p._instance ?? "local");
+                  // A grouped row: one Edit changes every identical copy.
+                  const targets = multi && write ? editTargets(e.rows, readOnlyInstances) : [];
+                  const readOnly = (multi && targets.length === 0) || readOnlyInstances.has(p._instance ?? "local");
                   return (
                     <TR key={multi ? `group:${e.key}` : rowKey(p)} className={cn("relative", !p.enabled && "text-muted")}>
                       <TD className="max-w-40 sm:max-w-64">
                         <InstanceProvider value={p._instance}>
-                          <RowControls profile={p} readOnly={readOnly} part="name" onEdit={() => setEditing(p)} onDelete={() => setDeleting(p)} />
+                          <RowControls profile={p} readOnly={readOnly} part="name" onEdit={() => edit(targets.length > 0 ? targets : [p])} onDelete={() => setDeleting(p)} />
                         </InstanceProvider>
                         <span className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted">
                           {kindLabel(p.kind)}
@@ -231,10 +243,21 @@ export function ProxyProfilesPage() {
                       </TD>
                       <TD className="w-10 pr-2 text-right">
                         {multi ? (
-                          <EditPerInstanceButton grouping={g} name={p.name} />
+                          <CopiesMenu
+                            label={p.name}
+                            rows={write ? editTargets(e.rows, readOnlyInstances) : []}
+                            onEdit={targets.length > 0 ? () => edit(targets) : undefined}
+                            onEditOne={(r) => edit([r])}
+                            perCopy={(r) => (
+                              <DropdownMenuItem destructive onSelect={() => setDeleting(r)}>
+                                <Trash2 aria-hidden />
+                                Delete on {r._instanceName}…
+                              </DropdownMenuItem>
+                            )}
+                          />
                         ) : (
                           <InstanceProvider value={p._instance}>
-                            <RowControls profile={p} readOnly={readOnly} part="menu" onEdit={() => setEditing(p)} onDelete={() => setDeleting(p)} />
+                            <RowControls profile={p} readOnly={readOnly} part="menu" onEdit={() => edit([p])} onDelete={() => setDeleting(p)} />
                           </InstanceProvider>
                         )}
                       </TD>
@@ -253,7 +276,9 @@ export function ProxyProfilesPage() {
       )}
 
       <InstanceProvider value={editing === null || editing === "new" ? null : editing._instance}>
-        <ProxyProfileDialog open={editing === "new" || opened !== undefined} onOpenChange={(o) => !o && setEditing(null)} profile={opened} />
+        <CopiesProvider value={editing === "new" ? [] : copies}>
+          <ProxyProfileDialog open={editing === "new" || opened !== undefined} onOpenChange={(o) => !o && setEditing(null)} profile={opened} />
+        </CopiesProvider>
       </InstanceProvider>
       <ConfirmDialog
         open={deleting !== null}
@@ -263,7 +288,7 @@ export function ProxyProfilesPage() {
             del.reset();
           }
         }}
-        title={`Delete proxy profile "${deleting?.name ?? ""}"?`}
+        title={`Delete proxy profile "${deleting?.name ?? ""}"${showInstance && deleting ? ` on ${deleting._instanceName}` : ""}?`}
         description={
           picked.length > 0
             ? `${picked.map((h) => h.name).join(", ")} chose this profile. Remove it from these hosts first.`

@@ -211,3 +211,15 @@ export function failureFieldErrors(failures: SaveOutcome[], fieldsOf: (p: Proble
   }
   return Object.fromEntries(Object.entries(out).map(([k, v]) => [k, v.join(" · ")]));
 }
+
+/**
+ * The body for another copy of an entry: the copy's own values with only the fields the user changed (edited differs
+ * from original) taken over. Fields the user left alone keep each copy's value.
+ */
+export function mergeChanged<B extends object>(original: B, edited: B, copy: B): B {
+  const out = { ...copy };
+  for (const k of Object.keys(edited) as (keyof B)[]) {
+    if (!same(edited[k], original[k])) out[k] = edited[k];
+  }
+  return out;
+}

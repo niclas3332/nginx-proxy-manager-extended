@@ -23,7 +23,7 @@ import { InstanceProvider, ikey, invalidateFor, useInstance, useListPath, type I
 import { selectionRef, useFleetInstances, useLiveFleet, useLivePages, useLoadMore, useMergedList, useSelection, type ListInstance, type Tagged } from "../fleet/lists";
 import { useReadOnlyInstances } from "../fleet/listUtil";
 import { instanceNames, instancesLabel, sumOf } from "../fleet/fleetGroup";
-import { InstancesCell, PerInstanceToggle, useFleetGrouping, type FleetEntry } from "../fleet/FleetGrouping";
+import { InstancesCell, useFleetGrouping, type FleetEntry } from "../fleet/FleetGrouping";
 import { InstanceChooserButton, useInstanceSkip } from "../fleet/InstanceChooser";
 import { hostsQuery, type Host } from "../hosts/api";
 import { useCrowdSecStatus, type CrowdSecStatus } from "../settings/crowdsec";
@@ -497,9 +497,7 @@ function BlocksTable({
   };
   return (
     <>
-      <DataTableToolbar table={table} label="Search blocks" placeholder="Search address, reason, pattern, host or note">
-        {showInstance && <PerInstanceToggle grouping={g} />}
-      </DataTableToolbar>
+      <DataTableToolbar table={table} label="Search blocks" placeholder="Search address, reason, pattern, host or note" />
       {table.empty ? (
         <NoMatch table={table} what="blocks" />
       ) : (

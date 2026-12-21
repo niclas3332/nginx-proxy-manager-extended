@@ -13,6 +13,8 @@ import { describeCIDR } from "../../lib/cidr";
 import { fieldErrors } from "../../lib/problem";
 import { savedButNotLoaded, useDryRunSave } from "../../lib/useDryRunSave";
 import { StaleNote, useStaleGuard } from "../../lib/useStaleGuard";
+import { CopiesScope, saveOnCopies, useCopies } from "../fleet/copies";
+import { useFleetInstances } from "../fleet/lists";
 import { useInstance } from "../fleet/instance";
 import { RunsOnBody } from "../fleet/listUtil";
 import { saveNetwork, type Network, type NetworkInput } from "./api";
@@ -60,7 +62,17 @@ function NetworkForm({ network, readOnly, onDone }: { network?: Network; readOnl
   const inst = useInstance();
   const form = useForm<Values>({ defaultValues: toValues(network) });
   const cidrs = useWatch({ control: form.control, name: "cidrs" });
-  const send = useCallback((body: NetworkInput, dryRun: boolean) => saveNetwork(body, id, dryRun, inst), [id, inst]);
+  const copies = useCopies();
+  const fleet = useFleetInstances();
+  const send = useCallback(
+    async (body: NetworkInput, dryRun: boolean) => {
+      const r = await saveNetwork(body, id, dryRun, inst);
+      // The other identical copies of a grouped row get the same change.
+      if (!dryRun && id) await saveOnCopies(copies, (c) => saveNetwork(body, c.id, false, c.ref), fleet.nameOf(inst));
+      return r;
+    },
+    [id, inst, copies, fleet],
+  );
   const save = useDryRunSave(send);
   const guard = useStaleGuard(form, network?.updated_at, () => toValues(network), save.pending);
   const placed = useMemo(() => (save.problem ? placeErrors(save.problem, form.getValues()) : null), [save.problem, form]);
@@ -77,6 +89,7 @@ function NetworkForm({ network, readOnly, onDone }: { network?: Network; readOnl
       }}
       className="space-y-5"
     >
+      <CopiesScope />
       {guard.stale && <StaleNote what="network" onReload={guard.reload} />}
       <fieldset disabled={readOnly} className="min-w-0 space-y-5">
         <FormField label="Name" required help='A name you recognise when you pick it on a host, for example "Office" or "Home".' error={nameError}>

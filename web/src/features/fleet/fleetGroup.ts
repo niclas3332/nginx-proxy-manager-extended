@@ -26,22 +26,12 @@ const refKey = (ref: InstanceRef) => ref ?? "local";
  * Groups the rows of several instances by sameKey (what makes two entries "the same"). of = the instances of the list
  * (those that answered); instances that have rows but are not in of count too. Entries keep the order of their first
  * row. A second row with the same key on the same instance (two equal objects there) goes into a further entry, so an
- * entry never holds two rows of one instance. perInstance = no grouping: every row is its own entry (to edit one
- * instance's copy).
+ * entry never holds two rows of one instance.
  */
-export function groupByFleet<T>(rows: readonly Tagged<T>[], sameKey: (row: Tagged<T>) => string, of: readonly InstanceInfo[], perInstance = false): FleetEntry<T>[] {
+export function groupByFleet<T>(rows: readonly Tagged<T>[], sameKey: (row: Tagged<T>) => string, of: readonly InstanceInfo[]): FleetEntry<T>[] {
   const known = new Set(of.map((i) => refKey(i.ref)));
   for (const r of rows) known.add(refKey(r._instance));
   const total = known.size;
-  if (perInstance) {
-    return rows.map((r, i) => ({
-      key: `${refKey(r._instance)}\u0000${sameKey(r)}\u0000${i}`,
-      row: r,
-      rows: [r],
-      instances: [{ ref: r._instance, name: r._instanceName }],
-      all: false,
-    }));
-  }
   const byKey = new Map<string, FleetEntry<T>[]>();
   const out: FleetEntry<T>[] = [];
   for (const r of rows) {

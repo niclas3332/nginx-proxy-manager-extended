@@ -35,12 +35,6 @@ describe("groupByFleet", () => {
     const g = groupByFleet(rows, key, of);
     expect(g.map((e) => instancesLabel(e, 3))).toEqual(["All instances", "2 of 3", "web"]);
   });
-  test("per instance every row is its own entry with a unique key", () => {
-    const g = groupByFleet(rows, key, of, true);
-    expect(g).toHaveLength(6);
-    expect(new Set(g.map((e) => e.key)).size).toBe(6);
-    expect(g.every((e) => e.rows.length === 1 && !e.all)).toBe(true);
-  });
   test("two equal rows of one instance go into separate entries", () => {
     const twice = [rows[0], { ...rows[0], id: "9" }, rows[2]];
     const g = groupByFleet(twice, key, of);

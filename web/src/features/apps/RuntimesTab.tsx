@@ -20,7 +20,9 @@ import { InstanceProvider, useInstance, useInstancePath, type InstanceRef } from
 import { useReadOnlyInstances } from "../fleet/listUtil";
 import { useLiveFleet, type ListInstance, type Tagged } from "../fleet/lists";
 import { instanceNames, instancesLabel } from "../fleet/fleetGroup";
-import { EditPerInstanceButton, InstancesCell, PerInstanceToggle, useFleetGrouping } from "../fleet/FleetGrouping";
+import { InstancesCell, useFleetGrouping } from "../fleet/FleetGrouping";
+import { CopiesMenu } from "../fleet/copies";
+import { DropdownMenuItem } from "../../components/ui/dropdown-menu";
 import { RunsOnField } from "../fleet/RunsOn";
 import { runtimesLiveKey, useDeleteRuntime, useInstallRuntime, useRuntimes, type AvailableRuntime, type Runtime } from "./api";
 import { formatBytes, runtimeLabel } from "./model";
@@ -128,6 +130,7 @@ function InstalledTable({
   busy: (instance: InstanceRef) => boolean;
   install: Install;
 }) {
+  const can = useCan();
   const del = useDeleteRuntime();
   const [deleting, setDeleting] = useState<Row | null>(null);
   const used = deleting?.used_by ?? [];
@@ -158,9 +161,7 @@ function InstalledTable({
   return (
     <>
       {(list.length > 5 || showInstance) && (
-        <DataTableToolbar table={table} label="Search runtimes" placeholder="Search version or app">
-          {showInstance && <PerInstanceToggle grouping={g} />}
-        </DataTableToolbar>
+        <DataTableToolbar table={table} label="Search runtimes" placeholder="Search version or app" />
       )}
       {table.empty ? <NoMatch table={table} what="runtimes" /> : (
       <Table>
@@ -214,7 +215,28 @@ function InstalledTable({
                   <UsedBy names={usedBy} />
                 </TD>
                 <TD className="text-right whitespace-nowrap">
-                  {multi ? <EditPerInstanceButton grouping={g} name={runtimeLabel(r)} /> : <RowActions
+                  {multi ? (
+                    <CopiesMenu
+                      label={runtimeLabel(r)}
+                      rows={e.rows.filter((x) => !readOnly.has(x._instance ?? "local"))}
+                      perCopy={(x) => (
+                        <>
+                          {can("apps:write", "app", "*") && (x.status === "failed" || x.status === "wrong_arch") && (
+                            <DropdownMenuItem disabled={busy(x._instance)} onSelect={() => again(x)}>
+                              <Download aria-hidden />
+                              Install again on {x._instanceName}
+                            </DropdownMenuItem>
+                          )}
+                          {can("apps:delete", "app", "*") && x.status !== "installing" && (
+                            <DropdownMenuItem destructive onSelect={() => setDeleting(x)}>
+                              <Trash2 aria-hidden />
+                              Delete on {x._instanceName}…
+                            </DropdownMenuItem>
+                          )}
+                        </>
+                      )}
+                    />
+                  ) : <RowActions
                     r={r}
                     busy={busy(r._instance)}
                     readOnly={readOnly.has(r._instance ?? "local")}

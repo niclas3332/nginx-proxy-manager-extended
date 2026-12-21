@@ -24,7 +24,7 @@ import { InstanceBanners } from "../fleet/InstanceBanners";
 import { InstanceProvider, instancePath, invalidateFor, useSelection } from "../fleet/instance";
 import { useReadOnlyInstances } from "../fleet/listUtil";
 import { instanceNames, instancesLabel } from "../fleet/fleetGroup";
-import { InstancesCell, PerInstanceToggle, useFleetGrouping, type FleetEntry } from "../fleet/FleetGrouping";
+import { InstancesCell, useFleetGrouping, type FleetEntry } from "../fleet/FleetGrouping";
 import { InstanceChooserButton, useInstanceSkip } from "../fleet/InstanceChooser";
 import { rowKey, useFleetInstances, useMergedList, type Tagged } from "../fleet/lists";
 import { NewOnInstanceButton } from "../fleet/RunsOn";
@@ -204,9 +204,7 @@ export function CertificatesPage() {
       >
         {() => (
           <>
-          <DataTableToolbar table={table} label="Search certificates" placeholder="Search name, domain, issuer or error">
-            {showInstance && <PerInstanceToggle grouping={g} />}
-          </DataTableToolbar>
+          <DataTableToolbar table={table} label="Search certificates" placeholder="Search name, domain, issuer or error" />
           {table.empty ? <NoMatch table={table} what="certificates" /> : (
           <Table>
             <THead>

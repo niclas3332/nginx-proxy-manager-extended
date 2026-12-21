@@ -1,4 +1,4 @@
-import { ExternalLink, Globe, MoreHorizontal, Pencil, Power, PowerOff, Server, Trash2 } from "lucide-react";
+import { Globe, MoreHorizontal, Pencil, Power, PowerOff, Server, Trash2 } from "lucide-react";
 import { useMemo, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
@@ -12,7 +12,6 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "../../components/ui/dropdown-menu";
@@ -28,7 +27,8 @@ import { toProblem } from "../../lib/problem";
 import { appsQuery, type App } from "../apps/api";
 import { useCan, useMe } from "../auth/useMe";
 import { certificatesQuery } from "../certificates/api";
-import { InstancesCell, PerInstanceToggle, useFleetGrouping, type FleetEntry } from "../fleet/FleetGrouping";
+import { CopiesMenu } from "../fleet/copies";
+import { InstancesCell, useFleetGrouping, type FleetEntry } from "../fleet/FleetGrouping";
 import { InstanceBanners } from "../fleet/InstanceBanners";
 import { InstanceProvider, instancePath, useInstancePath, useSelection, type InstanceRef } from "../fleet/instance";
 import { InstanceTabs, inSelection, instancesInSelection } from "../fleet/InstanceTabs";
@@ -207,26 +207,10 @@ function RowMenu({
 }
 
 /** Menu of a host that is the same on several instances: open the copy of one instance (to edit it there). */
+/** Menu of a host on several instances: each copy is edited on its own instance (the copies keep their own certificates, lists and networks). */
 function GroupMenu({ entry }: { entry: Entry }) {
   const navigate = useNavigate();
-  return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <Button variant="ghost" size="icon" className="relative z-10 size-8" aria-label={`Actions for ${entry.row.name}`}>
-          <MoreHorizontal aria-hidden />
-        </Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end">
-        <DropdownMenuLabel>Open on</DropdownMenuLabel>
-        {entry.rows.map((r) => (
-          <DropdownMenuItem key={scoped(r._instance, r.id)} onSelect={() => navigate(instancePath(r._instance, `/hosts/${r.id}`))}>
-            <ExternalLink aria-hidden />
-            {r._instanceName}
-          </DropdownMenuItem>
-        ))}
-      </DropdownMenuContent>
-    </DropdownMenu>
-  );
+  return <CopiesMenu label={entry.row.name} rows={entry.rows} onEditOne={(r) => navigate(instancePath(r._instance, `/hosts/${r.id}`))} />;
 }
 
 function EnabledSwitch({ host, readOnly, onDisableAdmin }: { host: Host; readOnly: boolean; onDisableAdmin: () => void }) {
@@ -301,7 +285,7 @@ function initialState(params: URLSearchParams, groups: string[]): Partial<TableS
  * /hosts: tabs per registrable domain (?domain=), on a fleet controller tabs per instance (synced with the instance
  * selector), and a table with search, filters (kind, enabled, HTTPS, uptime), sortable columns and grouping. Under All
  * a host that is the same on several instances (kind, domains or port, target) is one row with "All instances" /
- * "N of M"; "Show per instance" lists every copy.
+ * "N of M"; its menu opens each copy ("Edit only on <instance>…").
  */
 export function HostsPage() {
   const can = useCan();
@@ -580,9 +564,7 @@ export function HostsPage() {
               />
             ) : (
               <>
-                <DataTableToolbar table={table} label="Search hosts" placeholder="Search name, domain, target or instance">
-                  {showInstance && <PerInstanceToggle grouping={grouping} />}
-                </DataTableToolbar>
+                <DataTableToolbar table={table} label="Search hosts" placeholder="Search name, domain, target or instance" />
                 {table.empty ? (
                   <NoMatch table={table} what="hosts" />
                 ) : (

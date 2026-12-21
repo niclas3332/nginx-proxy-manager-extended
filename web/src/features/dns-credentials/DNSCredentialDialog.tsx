@@ -12,7 +12,9 @@ import { Switch } from "../../components/ui/switch";
 import { toast } from "../../components/ui/toast";
 import { fieldErrors, toProblem } from "../../lib/problem";
 import { StaleNote, useStaleGuard } from "../../lib/useStaleGuard";
+import { CopiesScope, saveOnCopies, useCopies } from "../fleet/copies";
 import { useInstance } from "../fleet/instance";
+import { useFleetInstances } from "../fleet/lists";
 import { RunsOnBody } from "../fleet/listUtil";
 import { ShareCard } from "../fleet/ShareCard";
 import { saveDNSCredential, useDNSProviders, type DNSCredential, type DNSField, type DNSProvider } from "./api";
@@ -119,6 +121,8 @@ function CredentialForm({
 }) {
   const id = credential?.id;
   const inst = useInstance();
+  const fleet = useFleetInstances();
+  const copies = useCopies();
   const preset = !credential && providers.some((p) => p.code === presetProvider) ? presetProvider : undefined;
   const form = useForm<Values>({ defaultValues: preset ? { ...toValues(), provider: preset } : toValues(credential) });
   const [providerCode, replaceOn] = useWatch({ control: form.control, name: ["provider", "replace"] });
@@ -150,7 +154,10 @@ function CredentialForm({
     }
     setPending(true);
     try {
-      const r = await saveDNSCredential({ name: v.name.trim(), provider: v.provider, ...(replace ? { values } : {}) }, id, inst);
+      const body = { name: v.name.trim(), provider: v.provider, ...(replace ? { values } : {}) };
+      const r = await saveDNSCredential(body, id, inst);
+      // The other identical copies of a grouped row get the same change.
+      if (id) await saveOnCopies(copies, (c) => saveDNSCredential(body, c.id, c.ref), fleet.nameOf(inst));
       toast({ title: id ? "DNS credential saved" : "DNS credential added", description: r.dns_credential.name });
       onDone(r.dns_credential);
     } catch (e) {
@@ -170,6 +177,7 @@ function CredentialForm({
       }}
       className="space-y-5"
     >
+      <CopiesScope />
       {guard.stale && <StaleNote what="DNS credential" onReload={guard.reload} />}
       <FormField label="Name" required help='A name you recognise when you pick it for a certificate, for example "Cloudflare main".' error={err("name")}>
         <Input autoFocus={Boolean(credential || preset)} placeholder="Cloudflare main" {...form.register("name", { validate: (v) => v.trim() !== "" || "Enter a name." })} />

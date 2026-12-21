@@ -19,7 +19,7 @@ import { InstanceBanners } from "../fleet/InstanceBanners";
 import { InstanceProvider, useInstance, type InstanceRef } from "../fleet/instance";
 import { useFleetInstances, useLivePages, type ListInstance, type Tagged } from "../fleet/lists";
 import { instanceNames, instancesLabel } from "../fleet/fleetGroup";
-import { InstancesCell, PerInstanceToggle, useFleetGrouping, type FleetEntry } from "../fleet/FleetGrouping";
+import { InstancesCell, useFleetGrouping, type FleetEntry } from "../fleet/FleetGrouping";
 import { InstanceChooserButton, useInstanceSkip } from "../fleet/InstanceChooser";
 import { scenarioLabel } from "../rules/model";
 import { useReadOnlyInstances } from "../fleet/listUtil";
@@ -150,9 +150,7 @@ function DecisionsTable({ rows, showInstance, readOnly, instances }: { rows: Tag
   const cols = 7 + (showInstance ? 1 : 0) + (actions ? 1 : 0);
   return (
     <div>
-      <DataTableToolbar table={table} label="Search the loaded decisions" placeholder="Search value, scenario or origin">
-        {showInstance && <PerInstanceToggle grouping={g} />}
-      </DataTableToolbar>
+      <DataTableToolbar table={table} label="Search the loaded decisions" placeholder="Search value, scenario or origin" />
       {table.empty ? (
         <NoMatch table={table} what="decisions" />
       ) : (

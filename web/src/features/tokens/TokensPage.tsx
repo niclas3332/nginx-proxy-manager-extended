@@ -18,7 +18,7 @@ import { useCan, useMe } from "../auth/useMe";
 import { InstanceBanners } from "../fleet/InstanceBanners";
 import { InstanceProvider, useInstance, type InstanceRef } from "../fleet/instance";
 import { useReadOnlyInstances } from "../fleet/listUtil";
-import { InstancesCell, PerInstanceToggle, useFleetGrouping, type FleetEntry } from "../fleet/FleetGrouping";
+import { InstancesCell, useFleetGrouping, type FleetEntry } from "../fleet/FleetGrouping";
 import { instanceNames } from "../fleet/fleetGroup";
 import { InstanceChooserButton, useInstanceSkip } from "../fleet/InstanceChooser";
 import { selectionRef, useFleetInstances, useLiveFleet, useMergedList, useSelection, withData, type Tagged } from "../fleet/lists";
@@ -269,9 +269,7 @@ function TokensView() {
       >
         {() => (
           <>
-          <DataTableToolbar table={table} label="Search tokens">
-            {merged && <PerInstanceToggle grouping={grouping} />}
-          </DataTableToolbar>
+          <DataTableToolbar table={table} label="Search tokens" />
           {table.empty ? (
             <NoMatch table={table} what="tokens" />
           ) : (

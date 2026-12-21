@@ -1,5 +1,7 @@
 import { useMemo, useState } from "react";
+import { CopiesScope, saveOnCopies, useCopies } from "../fleet/copies";
 import { useInstance } from "../fleet/instance";
+import { useFleetInstances } from "../fleet/lists";
 import { RunsOnBody } from "../fleet/listUtil";
 import { ShareCard } from "../fleet/ShareCard";
 import { Controller, useForm, useWatch } from "react-hook-form";
@@ -193,6 +195,8 @@ function ChannelForm({
   onDone: (saved?: NotifyChannel) => void;
 }) {
   const inst = useInstance();
+  const copies = useCopies();
+  const fleet = useFleetInstances();
   const events = useEventTypes();
   const [typeId, setTypeId] = useState(channel?.type ?? "");
   const type = types.find((t) => t.id === typeId);
@@ -265,11 +269,10 @@ function ChannelForm({
     }
     setPending(true);
     try {
-      const saved = await saveChannel(
-        channelInput(type.id, visible, v) as NotifyChannelInput,
-        channel?.id,
-        inst,
-      );
+      const body = channelInput(type.id, visible, v) as NotifyChannelInput;
+      const saved = await saveChannel(body, channel?.id, inst);
+      // The other identical copies of a grouped row get the same change (same type and settings, so the same body).
+      if (channel) await saveOnCopies(copies, (c) => saveChannel(body, c.id, c.ref), fleet.nameOf(inst));
       toast({
         title: editing ? "Channel saved" : "Channel added",
         description: saved.name,
@@ -292,6 +295,7 @@ function ChannelForm({
       }}
       className="space-y-5"
     >
+      <CopiesScope />
       {guard.stale && <StaleNote what="channel" onReload={guard.reload} />}
       <FormField label="Channel type" required help={type?.description}>
         <Select

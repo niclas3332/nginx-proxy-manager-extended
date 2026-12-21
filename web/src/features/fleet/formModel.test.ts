@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, it, test } from "vitest";
 import {
   afterSave,
   beforeText,
@@ -6,6 +6,7 @@ import {
   failureFieldErrors,
   isDirty,
   isMixed,
+  mergeChanged,
   mixedText,
   nextValues,
   saveEach,
@@ -131,5 +132,14 @@ describe("saveEach", () => {
     const fields = (p: { detail?: string }): Record<string, string> => (p.detail?.startsWith("days: ") ? { days: p.detail.slice(6) } : {});
     expect(failureFieldErrors(failures, fields, true)).toEqual({ days: "Hetzner: too many · vicki: too many" });
     expect(failureFieldErrors(failures.slice(0, 1), fields, false)).toEqual({ days: "too many" });
+  });
+});
+
+describe("mergeChanged", () => {
+  it("takes over only the changed fields onto another copy", () => {
+    const original = { name: "cf", cidrs: ["1.1.1.0/24"], auto_update: true };
+    const edited = { name: "Cloudflare", cidrs: ["1.1.1.0/24"], auto_update: true };
+    const copy = { name: "cf", cidrs: ["1.1.1.0/24"], auto_update: false };
+    expect(mergeChanged(original, edited, copy)).toEqual({ name: "Cloudflare", cidrs: ["1.1.1.0/24"], auto_update: false });
   });
 });

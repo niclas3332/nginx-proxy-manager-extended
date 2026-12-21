@@ -1,15 +1,10 @@
-// Fleet grouping on a page: identical entries of several instances as one row ("All instances" / "2 of 4"), with a
-// "Show per instance" switch that lists every instance's copy on its own row (to edit or delete one of them).
+// Fleet grouping on a page: identical entries of several instances as one row ("All instances" / "2 of 4"). One copy
+// is reached through the row's menu ("Edit only on one instance…", see copies.tsx).
 //
 //   const g = useFleetGrouping(query.data, (r) => `${r.ip}|${r.reason}`, instances);
 //   const table = useDataTable(g.entries, { search: (e) => [e.row.ip, ...instanceNames(e)], filters: [g.instanceFilter], … });
-//   <DataTableToolbar table={table} label="Search blocks"><PerInstanceToggle grouping={g} /></DataTableToolbar>
 //   …<TD><InstancesCell entry={e} total={g.total} /></TD>
-import { useId, useState } from "react";
 import { Link } from "react-router";
-import { Badge } from "../../components/ui/badge";
-import { Button } from "../../components/ui/button";
-import { Switch } from "../../components/ui/switch";
 import type { FilterDef, GroupDef } from "../../lib/dataTable";
 import { answeredInstances, groupByFleet, instanceKeys, instancesLabel, instanceTotal, type FleetEntry } from "./fleetGroup";
 import type { InstanceRef } from "./context";
@@ -18,14 +13,12 @@ import { useFleetInstances, type ListInstance, type Tagged } from "./lists";
 export type { FleetEntry } from "./fleetGroup";
 
 export type FleetGrouping<T> = {
-  /** The rows to show: grouped entries, or one entry per row while perInstance is on. */
+  /** The rows to show: identical entries of several instances grouped. */
   entries: FleetEntry<T>[];
   /** Number of instances of the list (the M of "N of M"). */
   total: number;
-  /** The list has rows of more than one instance (else grouping changes nothing and the switch is hidden). */
+  /** The list has rows of more than one instance. */
   multi: boolean;
-  perInstance: boolean;
-  setPerInstance: (on: boolean) => void;
   /** An "Instance" filter over the entries (an entry matches every instance it is on). */
   instanceFilter: FilterDef<FleetEntry<T>>;
   /** A grouping by instance: "All instances", one group per instance for single entries, "Some instances" for the rest. */
@@ -38,18 +31,15 @@ export type FleetGrouping<T> = {
  */
 export function useFleetGrouping<T>(rows: readonly Tagged<T>[] | undefined, sameKey: (row: Tagged<T>) => string, instances: ListInstance[] | null): FleetGrouping<T> {
   const { localName } = useFleetInstances();
-  const [perInstance, setPerInstance] = useState(false);
   const of = answeredInstances(instances, localName);
   const list = rows ?? [];
   const total = instanceTotal(list, of);
   const names = new Map(of.map((i) => [i.ref ?? "local", i.name]));
   for (const r of list) names.set(r._instance ?? "local", r._instanceName);
   return {
-    entries: groupByFleet(list, sameKey, of, perInstance),
+    entries: groupByFleet(list, sameKey, of),
     total,
     multi: total > 1,
-    perInstance,
-    setPerInstance,
     instanceFilter: { key: "instance", label: "Instance", value: instanceKeys, labelOf: (k) => names.get(k) ?? k },
     instanceGroup: {
       key: "instance",
@@ -59,20 +49,6 @@ export function useFleetGrouping<T>(rows: readonly Tagged<T>[] | undefined, same
       last: ["Some instances", "All instances"],
     },
   };
-}
-
-/** "Show per instance" switch; hidden while the list has rows of one instance only. */
-export function PerInstanceToggle<T>({ grouping }: { grouping: FleetGrouping<T> }) {
-  const id = useId();
-  if (!grouping.multi) return null;
-  return (
-    <span className="inline-flex items-center gap-2 text-[13px]">
-      <Switch id={id} checked={grouping.perInstance} onCheckedChange={grouping.setPerInstance} />
-      <label htmlFor={id} title="Lists every instance's copy on its own row, to change or remove it on one instance only.">
-        Show per instance
-      </label>
-    </span>
-  );
 }
 
 /**
@@ -91,9 +67,7 @@ export function InstancesCell({ entry, total, href }: { entry: Pick<FleetEntry<u
   }
   return (
     <span className="block text-[13px]">
-      <Badge tone={entry.all ? "accent" : "neutral"} title={names}>
-        {label}
-      </Badge>
+      <span title={names}>{label}</span>
       <span className="mt-0.5 block text-xs text-muted">
         {href
           ? entry.instances.map((i, n) => (
@@ -107,18 +81,6 @@ export function InstancesCell({ entry, total, href }: { entry: Pick<FleetEntry<u
           : names}
       </span>
     </span>
-  );
-}
-
-/**
- * Action cell of an entry on several instances: switches the list to "Show per instance", where every copy has its
- * own row with its edit and delete actions.
- */
-export function EditPerInstanceButton<T>({ grouping, name }: { grouping: FleetGrouping<T>; name: string }) {
-  return (
-    <Button variant="ghost" size="sm" className="relative z-10" aria-label={`Edit ${name} per instance`} title="Lists every instance's copy on its own row" onClick={() => grouping.setPerInstance(true)}>
-      Edit per instance
-    </Button>
   );
 }
 
