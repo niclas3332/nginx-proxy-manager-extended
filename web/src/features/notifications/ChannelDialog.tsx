@@ -190,7 +190,7 @@ function ChannelForm({
 }: {
   channel?: NotifyChannel;
   types: NotifyChannelType[];
-  onDone: () => void;
+  onDone: (saved?: NotifyChannel) => void;
 }) {
   const inst = useInstance();
   const events = useEventTypes();
@@ -274,7 +274,7 @@ function ChannelForm({
         title: editing ? "Channel saved" : "Channel added",
         description: saved.name,
       });
-      onDone();
+      onDone(saved);
     } catch (e) {
       setProblem(toProblem(e));
     } finally {
@@ -378,10 +378,13 @@ export function ChannelDialog({
   open,
   onOpenChange,
   channel,
+  onCreated,
 }: {
   open: boolean;
   onOpenChange: (o: boolean) => void;
   channel?: NotifyChannel;
+  /** Inline add (rule dialog): the channel is added on the surrounding instance (no "Runs on") and handed over. */
+  onCreated?: (c: NotifyChannel) => void;
 }) {
   const types = useChannelTypes();
   return (
@@ -399,12 +402,15 @@ export function ChannelDialog({
           ) : (
             <>
               {/* Add asks "Runs on" under All on a controller; edit works on the instance of the surrounding provider. */}
-              <RunsOnBody create={!channel}>
+              <RunsOnBody create={!channel && !onCreated}>
                 <ChannelForm
                   key={channel?.id ?? "new"}
                   channel={channel}
                   types={types.data}
-                  onDone={() => onOpenChange(false)}
+                  onDone={(c) => {
+                    if (c && !channel) onCreated?.(c);
+                    onOpenChange(false);
+                  }}
                 />
               </RunsOnBody>
               {channel && !channel.fleet_managed && (

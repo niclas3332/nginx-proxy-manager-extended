@@ -166,6 +166,15 @@ const toBody = (r: Rules, neverBlockPrivate: boolean, saved: ScannerSettings): S
   allow_cidrs: saved.allow_cidrs ?? [],
 });
 
+/**
+ * The stored settings with the scanner blocker turned on ("Turn it on" where the blocker is off); null while the
+ * instance uses the rules the fleet controller shares (then the controller decides).
+ */
+export function scannerOnBody(saved: ScannerSettings): ScannerSettingsInput | null {
+  if (saved.fleet_rules) return null;
+  return toBody({ ...ownRules(saved), enabled: true }, saved.never_block_private, saved);
+}
+
 function intIn(min: number, max: number) {
   return (v: number) => (Number.isInteger(v) && v >= min && v <= max) || `Enter a whole number from ${min.toLocaleString("en-GB")} to ${max.toLocaleString("en-GB")}.`;
 }

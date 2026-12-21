@@ -2,7 +2,7 @@ import { useIsFetching, useQueryClient } from "@tanstack/react-query";
 import { ChevronDown, ChevronRight, Plus, RotateCw, ShieldBan, ShieldCheck, TriangleAlert } from "lucide-react";
 import { Fragment, useMemo, useState, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router";
-import { unwrap } from "../../api/client";
+import { clientFor, unwrap } from "../../api/client";
 import { qk } from "../../api/keys";
 import { EmptyState } from "../../components/EmptyState";
 import { PageHeader } from "../../components/PageHeader";
@@ -20,7 +20,6 @@ import { toProblem } from "../../lib/problem";
 import { useCan } from "../auth/useMe";
 import { InstanceBanners } from "../fleet/InstanceBanners";
 import { InstanceProvider, ikey, invalidateFor, useInstance, useListPath, type InstanceRef } from "../fleet/instance";
-import { listPath as listPathOf } from "../fleet/instance";
 import { selectionRef, useFleetInstances, useLiveFleet, useLivePages, useLoadMore, useMergedList, useSelection, type ListInstance, type Tagged } from "../fleet/lists";
 import { useReadOnlyInstances } from "../fleet/listUtil";
 import { instanceNames, instancesLabel, sumOf } from "../fleet/fleetGroup";
@@ -33,6 +32,7 @@ import {
   blockOrigin,
   blocksPageSize,
   pickBlocksPage,
+  saveScannerSettings,
   scannerBlocksPageQuery,
   useForgetSuspect,
   useScannerBlocks,
@@ -52,6 +52,7 @@ import { IPCheck } from "./IPCheck";
 import { useFleetRules, useScannerRules, type RulesView } from "../rules/api";
 import { HoneypotList } from "../rules/HoneypotCard";
 import { reasonLabel } from "../rules/model";
+import { scannerOnBody } from "../rules/RulesPage";
 import { ShareCard } from "../fleet/ShareCard";
 import { ProfileLink } from "../threats/ProfileLink";
 import { BlockEvidence } from "../threats/BlockEvidence";
@@ -91,25 +92,53 @@ function Tiles({ status }: { status: Counts | undefined }) {
  * Shown while the blocker does not block automatically (turned off, or stored settings unreadable). off = the
  * instances whose blocker is off (a controller with All selected); absent = the current instance.
  */
+/**
+ * "Turn it on" of the scanner blocker of one instance, in place: keeps every rule and switches the blocker on
+ * (settings:write). An instance that uses the fleet's rules gets a note instead: the controller decides there.
+ */
+function TurnOnScanner({ instance, name }: { instance: InstanceRef; name?: string }) {
+  const can = useCan();
+  const [pending, setPending] = useState(false);
+  if (!can("settings:write", "*")) return null;
+  const run = async () => {
+    setPending(true);
+    try {
+      const saved = unwrap(await clientFor(instance).GET("/api/v1/settings/scanner"));
+      const body = scannerOnBody(saved);
+      if (!body) {
+        toast({ title: "The fleet's rules apply here", description: "Turn the scanner blocker on under Rules on the controller.", tone: "danger" });
+        return;
+      }
+      await saveScannerSettings(body, instance);
+      toast({ title: "Scanner blocker turned on", description: name });
+    } catch (e) {
+      toast({ title: "Could not turn the scanner blocker on", description: toProblem(e).detail, tone: "danger" });
+    } finally {
+      setPending(false);
+    }
+  };
+  return (
+    <Button size="sm" variant="secondary" pending={pending} onClick={run}>
+      {name ? `Turn it on for ${name}` : "Turn it on"}
+    </Button>
+  );
+}
+
 function OffBanner({ storedInvalid, off }: { storedInvalid: boolean; off?: { ref: InstanceRef; name: string }[] }) {
   const listPath = useListPath();
+  const panel = useInstance();
   if (off) {
     return (
       <div role="status" className="flex gap-3 rounded-lg border border-warn/40 bg-warn-soft px-3.5 py-3 text-sm">
         <TriangleAlert className="mt-0.5 size-4 shrink-0 text-warn" aria-hidden />
         <div className="min-w-0">
           <p className="font-medium">Scanner blocker is off on {off.map((i) => i.name).join(", ")}</p>
-          <p className="mt-0.5 text-[13px] text-muted">
-            No address is blocked automatically there. Blocks you add by hand still work.{" "}
-            {off.map((i, n) => (
-              <span key={i.ref ?? "local"}>
-                {n > 0 && " · "}
-                <Link to={listPathOf(i.ref, "/settings#scanner")} className="font-medium text-accent hover:underline">
-                  {off.length > 1 ? `Settings of ${i.name}` : "Open Settings"}
-                </Link>
-              </span>
+          <p className="mt-0.5 text-[13px] text-muted">No address is blocked automatically there. Blocks you add by hand still work.</p>
+          <div className="mt-2 flex flex-wrap gap-2">
+            {off.map((i) => (
+              <TurnOnScanner key={i.ref ?? "local"} instance={i.ref} name={off.length > 1 ? i.name : undefined} />
             ))}
-          </p>
+          </div>
         </div>
       </div>
     );
@@ -123,10 +152,17 @@ function OffBanner({ storedInvalid, off }: { storedInvalid: boolean; off?: { ref
           {storedInvalid
             ? "The stored scanner settings could not be read, so no address is blocked automatically until valid settings are saved."
             : "No address is blocked automatically. Blocks you add by hand still work."}{" "}
-          <Link to={listPath("/settings#scanner")} className="font-medium text-accent hover:underline">
-            Open Settings
-          </Link>
+          {storedInvalid && (
+            <Link to={listPath("/rules")} className="font-medium text-accent hover:underline">
+              Check and save the rules
+            </Link>
+          )}
         </p>
+        {!storedInvalid && (
+          <div className="mt-2">
+            <TurnOnScanner instance={panel} />
+          </div>
+        )}
       </div>
     </div>
   );
@@ -222,6 +258,10 @@ const addrWord = (n: number) => (n === 1 ? "address" : "addresses");
  * perInstance = the counts per instance while the Local APIs are not known yet (then nothing is added up).
  */
 function CrowdSecNote({ addresses, groups, perInstance }: { addresses?: number; groups?: LapiGroup[] | null; perInstance?: { name: string; addresses: number }[] }) {
+  // The CrowdSec tab of this page, keeping the instance selection.
+  const [sp] = useSearchParams();
+  const crowdsecTab = new URLSearchParams(sp);
+  crowdsecTab.set("state", "crowdsec");
   let text: string;
   if (groups && groups.length > 0) {
     const total = groups.reduce((n, g) => n + g.addresses, 0);
@@ -240,7 +280,10 @@ function CrowdSecNote({ addresses, groups, perInstance }: { addresses?: number; 
   }
   return (
     <p role="note" className="text-[13px] text-muted">
-      {text}, separately from the scanner blocks. See the CrowdSec tab.
+      {text}, separately from the scanner blocks.{" "}
+      <Link to={{ search: crowdsecTab.toString() }} className="font-medium text-accent hover:underline">
+        Show them
+      </Link>
     </p>
   );
 }

@@ -23,6 +23,7 @@ import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Card, CardContent, CardHeader } from "../../components/ui/card";
 import { Skeleton } from "../../components/ui/skeleton";
+import { toast } from "../../components/ui/toast";
 import { Tooltip as Hint } from "../../components/ui/tooltip";
 import { certState, type Certificate } from "../../lib/certs";
 import { cn } from "../../lib/cn";
@@ -33,11 +34,11 @@ import { AppsCard } from "../apps/AppsCard";
 import { useCan } from "../auth/useMe";
 import { analyticsOff, bodies, useAnalyticsLive } from "../analytics/api";
 import { useSegments } from "../analytics/segments/api";
-import { certificatesQuery } from "../certificates/api";
+import { certificatesQuery, useRenewCertificate } from "../certificates/api";
 import { openErrorIncidentsQuery } from "../errors/api";
 import { formatRate, hostKey, type ErrorIncident } from "../errors/model";
 import { InstanceBanners } from "../fleet/InstanceBanners";
-import { instancePath, listPath } from "../fleet/instance";
+import { InstanceProvider, instancePath, listPath } from "../fleet/instance";
 import { rowKey, useFleetInstances, useLiveFleet, useMergedList, useSelection, type Tagged } from "../fleet/lists";
 import { sumSeries, sumSummary, sumTop } from "../fleet/merge";
 import { healthProblems, stateLabel, stateTone } from "../fleet/model";
@@ -359,8 +360,10 @@ function certItems(certs: Tagged<Certificate>[], hosts: Tagged<Host>[] | undefin
     const usedBy = users.length > 0 ? ` Used by ${hostList(users)}.` : "";
     const to = instancePath(c._instance, `/certificates/${c.id}`);
     const at = onName(c, several);
+    // An ACME certificate of this instance (not a fleet copy) can be ordered again right here.
+    const fix = c.source === "acme" && !c.fleet_managed ? <RenewNow cert={c} /> : undefined;
     if (s === "failed") {
-      out.push({ key: `cert-${c._instance ?? "local"}-${c.id}`, tone: "danger", icon: ShieldX, title: `Certificate “${c.name}” could not be issued${at}`, detail: usedBy.trim() || undefined, code: c.last_error, to, action: "Open certificate" });
+      out.push({ key: `cert-${c._instance ?? "local"}-${c.id}`, tone: "danger", icon: ShieldX, title: `Certificate “${c.name}” could not be issued${at}`, detail: usedBy.trim() || undefined, code: c.last_error, to, action: "Open certificate", fix });
     } else if (s === "expired") {
       out.push({
         key: `cert-${c._instance ?? "local"}-${c.id}`,
@@ -370,6 +373,7 @@ function certItems(certs: Tagged<Certificate>[], hosts: Tagged<Host>[] | undefin
         detail: `Browsers show a warning for its domains.${usedBy}`,
         to,
         action: "Open certificate",
+        fix,
       });
     } else if (s === "expiring") {
       const what = c.source === "acme" ? "npme renews it about 30 days before the end, so the last renewal did not work." : "Upload a renewed certificate before then.";
@@ -382,6 +386,7 @@ function certItems(certs: Tagged<Certificate>[], hosts: Tagged<Host>[] | undefin
         code: c.last_error,
         to,
         action: "Open certificate",
+        fix,
       });
     } else if (s === "pending" && users.length > 0) {
       out.push({
@@ -447,6 +452,34 @@ function spikeItems(list: Tagged<ErrorIncident>[], hosts: Tagged<Host>[] | undef
   }));
 }
 
+/** "Renew now" of a certificate in the attention list: orders it again on its instance, at once. */
+function RenewNow({ cert }: { cert: Tagged<Certificate> }) {
+  return (
+    <InstanceProvider value={cert._instance}>
+      <RenewNowButton id={cert.id} name={cert.name} />
+    </InstanceProvider>
+  );
+}
+
+function RenewNowButton({ id, name }: { id: string; name: string }) {
+  const can = useCan();
+  const renew = useRenewCertificate();
+  if (!can("certs:write")) return null;
+  return (
+    <>
+      <Button
+        size="sm"
+        variant="secondary"
+        pending={renew.isPending}
+        onClick={() => renew.mutate(id, { onSuccess: () => toast({ title: "Renewal started", description: name }) })}
+      >
+        Renew now
+      </Button>
+      {renew.error && <span className="basis-full text-[13px] text-danger">{toProblem(renew.error).detail}</span>}
+    </>
+  );
+}
+
 function AttentionRow({ item }: { item: Attention }) {
   const Icon = item.icon;
   return (
@@ -458,9 +491,12 @@ function AttentionRow({ item }: { item: Attention }) {
         <p className="text-sm font-medium">{item.title}</p>
         {item.detail && <p className="mt-0.5 text-[13px] text-muted">{item.detail}</p>}
         {item.code && <p className="mt-1.5 line-clamp-3 rounded-md bg-raised px-2 py-1 font-mono text-xs break-words">{item.code}</p>}
-        <Link to={item.to} className="mt-1 inline-block text-[13px] font-medium text-accent hover:underline">
-          {item.action}
-        </Link>
+        <span className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
+          {item.fix}
+          <Link to={item.to} className="inline-block text-[13px] font-medium text-accent hover:underline">
+            {item.action}
+          </Link>
+        </span>
       </div>
     </li>
   );

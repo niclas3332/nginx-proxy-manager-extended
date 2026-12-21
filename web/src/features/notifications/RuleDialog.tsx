@@ -1,3 +1,4 @@
+import { Plus } from "lucide-react";
 import { useMemo, useState } from "react";
 import { Controller, useForm, useWatch } from "react-hook-form";
 import type { Problem } from "../../api/client";
@@ -24,6 +25,7 @@ import { SharingProgress } from "../fleet/FleetPickNotes";
 import { useFleetOffers, useFleetResolve } from "../fleet/useFleetPick";
 import { RunsOnBody } from "../fleet/listUtil";
 import { useHosts, type Host } from "../hosts/api";
+import { ChannelDialog } from "./ChannelDialog";
 import {
   saveRule,
   useChannels,
@@ -143,6 +145,8 @@ function RuleForm({
   const fleet = useFleetOffers<NotifyChannel>("notify_channel", channels);
   const resolve = useFleetResolve();
   const [sharing, setSharing] = useState<string | null>(null);
+  const [addingChannel, setAddingChannel] = useState(false);
+  const canAddChannel = useCan()("notifications:write");
   const guard = useStaleGuard(
     form,
     rule?.updated_at,
@@ -350,7 +354,7 @@ function RuleForm({
               className="max-h-40 space-y-2.5 overflow-y-auto rounded-lg border border-line p-3"
             >
               {channels.length === 0 && fleet.offers.length === 0 && (
-                <p className="text-sm text-muted">Add a channel first.</p>
+                <p className="text-sm text-muted">No channel yet: add one here.</p>
               )}
               {channels.map((c) => (
                 <CheckRow
@@ -386,6 +390,17 @@ function RuleForm({
                   }
                 />
               ))}
+              {canAddChannel && (
+                <Button variant="ghost" size="sm" onClick={() => setAddingChannel(true)}>
+                  <Plus aria-hidden />
+                  New channel
+                </Button>
+              )}
+              <ChannelDialog
+                open={addingChannel}
+                onOpenChange={setAddingChannel}
+                onCreated={(c) => field.onChange(toggle(field.value, c.id, true))}
+              />
             </div>
           </FormField>
         )}

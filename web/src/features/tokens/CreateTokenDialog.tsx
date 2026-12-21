@@ -1,4 +1,4 @@
-import { ShieldAlert } from "lucide-react";
+import { Plus, ShieldAlert } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import type { Problem } from "../../api/client";
 import { FormField } from "../../components/FormField";
@@ -15,6 +15,8 @@ import { formatDateTime } from "../../lib/format";
 import { can, type Grant, type ResourceKind } from "../../lib/grants";
 import { fieldErrors, toProblem } from "../../lib/problem";
 import { useApps } from "../apps/api";
+import { NewAppDialog } from "../apps/NewAppDialog";
+import { NewSiteDialog } from "../sites/NewSiteDialog";
 import { useMe } from "../auth/useMe";
 import { useHosts } from "../hosts/api";
 import { useSites } from "../sites/api";
@@ -104,6 +106,7 @@ function CreateTokenForm({ onCreated }: { onCreated: (t: CreatedToken) => void }
   const [mode, setMode] = useState<"preset" | "custom">("preset");
   const [preset, setPreset] = useState<string>("");
   const [resourceId, setResourceId] = useState("");
+  const [creatingTarget, setCreatingTarget] = useState(false);
   const [choices, setChoices] = useState<GrantChoices>({});
   const [errors, setErrors] = useState<{ name?: string; expiry?: string; resource?: string; grants?: string }>({});
   const [problem, setProblem] = useState<Problem | null>(null);
@@ -248,8 +251,8 @@ function CreateTokenForm({ onCreated }: { onCreated: (t: CreatedToken) => void }
                           ? `Could not load the ${forApp ? "apps" : "sites"}: ${toProblem(targets.error).detail}`
                           : targets.data?.length === 0
                             ? forApp
-                              ? "There are no apps you may see. Create an app on the Apps page first."
-                              : "There are no sites you may see. Create a site on the Sites page first."
+                              ? "There are no apps you may see yet. Create one with New app."
+                              : "There are no sites you may see yet. Create one with New site."
                             : forApp
                               ? "The app this token may deploy. Add the token to GitHub as repository secret NPME_DEPLOY_TOKEN or use it with npme deploy --app."
                               : "The static site this token may deploy. Add the token to GitHub as repository secret NPME_DEPLOY_TOKEN or use it with npme deploy."
@@ -269,6 +272,19 @@ function CreateTokenForm({ onCreated }: { onCreated: (t: CreatedToken) => void }
                           }))}
                       />
                     </FormField>
+                  )}
+                  {picked && resourceKind && can(own, forApp ? "apps:write" : "sites:write", resourceKind as ResourceKind, "*") && (
+                    <div className="-mt-2">
+                      <Button variant="ghost" size="sm" onClick={() => setCreatingTarget(true)}>
+                        <Plus aria-hidden />
+                        {forApp ? "New app" : "New site"}
+                      </Button>
+                      {forApp ? (
+                        <NewAppDialog open={creatingTarget} onOpenChange={setCreatingTarget} onCreated={(a) => setResourceId(a.id)} />
+                      ) : (
+                        <NewSiteDialog open={creatingTarget} onOpenChange={setCreatingTarget} onCreated={(x) => setResourceId(x.id)} />
+                      )}
+                    </div>
                   )}
                 </>
               )}
