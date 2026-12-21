@@ -2,15 +2,17 @@ import { Controller, useForm } from "react-hook-form";
 import { FormField } from "../../components/FormField";
 import { ProblemAlert } from "../../components/ProblemAlert";
 import { Button } from "../../components/ui/button";
+import { Checkbox } from "../../components/ui/checkbox";
 import { Dialog, DialogClose, DialogContent, DialogFooter } from "../../components/ui/dialog";
 import { Input } from "../../components/ui/input";
 import { Select } from "../../components/ui/select";
 import { toast } from "../../components/ui/toast";
 import { fieldErrors, toProblem } from "../../lib/problem";
+import { useFleetInstances } from "../fleet/lists";
 import { RunsOnBody } from "../fleet/listUtil";
 import { useBlockIP } from "./api";
 
-type Values = { ip: string; duration: string; note: string };
+type Values = { ip: string; duration: string; note: string; all: boolean };
 
 /** Block durations in minutes; "0" = until unblocked. */
 const durations = [
@@ -22,15 +24,16 @@ const durations = [
 ];
 
 function BlockForm({ ip, onDone }: { ip: string; onDone: () => void }) {
-  const form = useForm<Values>({ defaultValues: { ip, duration: "1440", note: "" } });
+  const form = useForm<Values>({ defaultValues: { ip, duration: "1440", note: "", all: false } });
   const block = useBlockIP();
+  const controller = useFleetInstances().isController;
   const problem = block.error ? toProblem(block.error) : null;
   const serverErrors = problem ? fieldErrors(problem) : {};
   const errors = form.formState.errors;
 
   const submit = form.handleSubmit((v) =>
     block.mutate(
-      { ip: v.ip.trim(), duration_minutes: Number(v.duration), note: v.note.trim() },
+      { ip: v.ip.trim(), duration_minutes: Number(v.duration), note: v.note.trim(), ...(controller && v.all ? { fleet: true } : {}) },
       {
         onSuccess: (r) => {
           toast({ title: r.replaced ? "Block updated" : "Address blocked", description: r.block.ip });
@@ -68,7 +71,22 @@ function BlockForm({ ip, onDone }: { ip: string; onDone: () => void }) {
       <FormField label="Note" error={errors.note?.message ?? serverErrors.note} help="Why the address is blocked (optional, up to 200 characters).">
         <Input maxLength={200} {...form.register("note", { validate: (v) => [...v].length <= 200 || "Use at most 200 characters." })} />
       </FormField>
-      <ProblemAlert problem={problem} fields={["ip", "duration_minutes", "note"]} />
+      {controller && (
+        <Controller
+          control={form.control}
+          name="all"
+          render={({ field }) => (
+            <label className="flex items-start gap-2.5 text-sm">
+              <Checkbox className="mt-0.5" checked={field.value} onCheckedChange={(c) => field.onChange(c === true)} />
+              <span>
+                All instances
+                <span className="block text-[13px] text-muted">A fleet block: every instance of the fleet blocks the address, each with its own never-block list.</span>
+              </span>
+            </label>
+          )}
+        />
+      )}
+      <ProblemAlert problem={problem} fields={["ip", "duration_minutes", "note", "fleet"]} />
       <DialogFooter>
         <DialogClose asChild>
           <Button variant="secondary">Cancel</Button>
@@ -83,9 +101,10 @@ function BlockForm({ ip, onDone }: { ip: string; onDone: () => void }) {
 
 /**
  * Blocks an address by hand. nginx closes its connections on every host except the admin host from the next request
- * on. ip prefills the address ("Block now" in the watch list).
+ * on. ip prefills the address ("Block now" in the watch list). fixed: block on the surrounding instance (a row's), without
+ * "Runs on".
  */
-export function BlockDialog({ open, onOpenChange, ip = "" }: { open: boolean; onOpenChange: (o: boolean) => void; ip?: string }) {
+export function BlockDialog({ open, onOpenChange, ip = "", fixed = false }: { open: boolean; onOpenChange: (o: boolean) => void; ip?: string; fixed?: boolean }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
@@ -94,7 +113,7 @@ export function BlockDialog({ open, onOpenChange, ip = "" }: { open: boolean; on
       >
         {/* Mounted per opening, so the form starts empty (or with the picked address) every time. */}
         {open && (
-          <RunsOnBody key={ip} create>
+          <RunsOnBody key={ip} create={!fixed}>
             <BlockForm ip={ip} onDone={() => onOpenChange(false)} />
           </RunsOnBody>
         )}

@@ -1,50 +1,139 @@
-import { X } from "lucide-react";
+import { EyeOff } from "lucide-react";
 import { useHostName } from "../api";
-import { filterNames, filterValueLabel } from "../labels";
-import { FILTER_KEYS, withoutFilter, type AnalyticsState } from "../state";
+import { condText } from "../labels";
+import { clearFilters, withoutCond, withoutFilter, type AnalyticsState } from "../state";
+import { FilterBuilder } from "./FilterBuilder";
+import { FilterChip } from "./FilterChip";
 
 const botNames = { exclude: "Without bots", only: "Bots only" };
 
 /**
- * The active filters as removable chips; renders nothing without filters.
- * <FilterBar state={s} onChange={set} />
+ * "Own traffic hidden — Show": a muted line when an answer left out a traffic class (hidden), with a toggle to
+ * traffic=all and back. Renders nothing otherwise (and for the Live segments remote / local).
  */
-export function FilterBar({ state, onChange }: { state: AnalyticsState; onChange: (next: AnalyticsState) => void }) {
-  const hostName = useHostName();
-  const keys = FILTER_KEYS.filter((k) => state.filters[k]);
-  const bots = state.bots !== "include" ? botNames[state.bots] : null;
-  if (keys.length === 0 && !bots) return null;
-  const chip = "inline-flex max-w-full items-center gap-1 rounded-full border border-line bg-surface py-0.5 pr-1 pl-2.5 text-[13px]";
-  const remove = "grid size-5 shrink-0 place-items-center rounded-full text-muted hover:bg-raised hover:text-ink";
-  return (
-    <div className="flex flex-wrap items-center gap-2" aria-label="Active filters" role="group">
-      {keys.map((k) => {
-        const value = filterValueLabel(k, state.filters[k]!, hostName);
-        return (
-          <span key={k} className={chip}>
-            <span className="text-muted">{filterNames[k]}</span>
-            <span className="min-w-0 truncate font-medium" title={value}>
-              {value}
-            </span>
-            <button type="button" className={remove} aria-label={`Remove filter ${filterNames[k]} ${value}`} onClick={() => onChange(withoutFilter(state, k))}>
-              <X className="size-3.5" aria-hidden />
-            </button>
-          </span>
-        );
-      })}
-      {bots && (
-        <span className={chip}>
-          <span className="font-medium">{bots}</span>
-          <button type="button" className={remove} aria-label={`Remove filter ${bots}`} onClick={() => onChange({ ...state, bots: "include" })}>
-            <X className="size-3.5" aria-hidden />
-          </button>
-        </span>
-      )}
-      {keys.length + (bots ? 1 : 0) > 1 && (
-        <button type="button" className="px-1 text-[13px] font-medium text-accent hover:underline" onClick={() => onChange({ ...state, bots: "include", filters: {} })}>
-          Clear all
+export function HiddenTraffic({ state, hidden, onChange }: { state: AnalyticsState; hidden: boolean; onChange: (next: AnalyticsState) => void }) {
+  const link = "font-medium text-accent hover:underline";
+  if (state.traffic === "all") {
+    return (
+      <p className="flex flex-wrap items-center gap-1.5 text-xs text-muted">
+        Own traffic shown (own addresses, private networks and npme's checks) —
+        <button type="button" className={link} onClick={() => onChange({ ...state, traffic: "" })}>
+          Hide
         </button>
-      )}
+      </p>
+    );
+  }
+  if (state.traffic === "remote" || state.traffic === "local") {
+    return (
+      <p className="flex flex-wrap items-center gap-1.5 text-xs text-muted">
+        {state.traffic === "remote" ? "Only remote traffic (requests from other addresses)" : "Only local traffic (own addresses, private networks and npme's checks)"} —
+        <button type="button" className={link} onClick={() => onChange({ ...state, traffic: "" })}>
+          Reset
+        </button>
+      </p>
+    );
+  }
+  if (!hidden) return null;
+  return (
+    <p className="flex flex-wrap items-center gap-1.5 text-xs text-muted">
+      <EyeOff className="size-3.5" aria-hidden />
+      <span title="Settings → Analytics → Hide from analytics: own addresses, special addresses (private networks) and npme's own checks">Own traffic hidden</span> —
+      <button type="button" className={link} onClick={() => onChange({ ...state, traffic: "all" })}>
+        Show
+      </button>
+    </p>
+  );
+}
+
+/**
+ * The filters of an analytics view: "+ Filter" (field, condition, values), the active filters as chips (a click
+ * edits, × removes), "Clear all", and the hidden-traffic line.
+ * <FilterBar state={s} now={now} onChange={set} hidden={summary.data?.hidden} />
+ */
+export function FilterBar({
+  state,
+  now,
+  onChange,
+  hidden = false,
+  rawNote,
+  trafficLine = true,
+}: {
+  state: AnalyticsState;
+  now: number;
+  onChange: (next: AnalyticsState) => void;
+  /** Some answer of the view says hidden: true. */
+  hidden?: boolean;
+  /** Note under raw-only conditions in the editor ("which are kept for 7 days"). */
+  rawNote?: string;
+  /** false: no hidden-traffic line (the live view has its own traffic control). */
+  trafficLine?: boolean;
+}) {
+  const hostName = useHostName();
+  const host = state.filters.host;
+  const bots = state.bots !== "include" ? botNames[state.bots] : null;
+  const count = (host ? 1 : 0) + state.conds.length + (bots ? 1 : 0);
+  return (
+    <div className="space-y-2">
+      <div className="flex flex-wrap items-center gap-2" aria-label="Active filters" role="group">
+        <FilterBuilder state={state} now={now} onChange={onChange} rawNote={rawNote} />
+        {host && (
+          <FilterChip
+            state={state}
+            now={now}
+            index={null}
+            editable={false}
+            title={`Host ${hostName(host)}`}
+            label={
+              <>
+                <span className="text-muted">Host</span>
+                <span className="min-w-0 truncate font-medium">{hostName(host)}</span>
+              </>
+            }
+            onChange={onChange}
+            onRemove={() => onChange(withoutFilter(state, "host"))}
+          />
+        )}
+        {state.conds.map((c, i) => {
+          const t = condText(c);
+          return (
+            <FilterChip
+              key={`${i}:${c.field}:${c.op}:${c.values.join("\u0000")}`}
+              state={state}
+              now={now}
+              index={i}
+              rawNote={rawNote}
+              title={`${t.field} ${t.op} ${t.values}`}
+              label={
+                <>
+                  <span className="text-muted">{t.field}</span>
+                  <span className={c.op === "not" ? "text-danger" : "text-muted"}>{t.op}</span>
+                  <span className="min-w-0 truncate font-medium">{t.values}</span>
+                </>
+              }
+              onChange={onChange}
+              onRemove={() => onChange(withoutCond(state, i))}
+            />
+          );
+        })}
+        {bots && (
+          <FilterChip
+            state={state}
+            now={now}
+            index={null}
+            bots
+            title={bots}
+            label={<span className="font-medium">{bots}</span>}
+            onChange={onChange}
+            onRemove={() => onChange({ ...state, bots: "include" })}
+          />
+        )}
+        {count > 1 && (
+          <button type="button" className="px-1 text-[13px] font-medium text-accent hover:underline" onClick={() => onChange(clearFilters(state))}>
+            Clear all
+          </button>
+        )}
+      </div>
+      {trafficLine && <HiddenTraffic state={state} hidden={hidden} onChange={onChange} />}
     </div>
   );
 }

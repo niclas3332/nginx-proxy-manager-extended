@@ -1,6 +1,7 @@
 import { formatMs } from "../../lib/format";
 import { countryName } from "./isoNumeric";
-import type { FilterKey, RangeKey } from "./state";
+import { fieldNames, opNames, type Cond, type CondField } from "./conds";
+import type { RangeKey } from "./state";
 
 /** Name of the key "_" (domains and hosts): the nginx default server, which answers requests for domains no host has. */
 export const DEFAULT_SERVER = "Default server (unknown domain)";
@@ -15,27 +16,9 @@ export function deviceLabel(key: string): string {
   return deviceNames[key] ?? key;
 }
 
-/** Name of a filter in chips and tooltips. */
-export const filterNames: Record<FilterKey, string> = {
-  host: "Host",
-  domain: "Domain",
-  country: "Country",
-  status_class: "Status",
-  status: "Status code",
-  path: "Path",
-  referrer_domain: "Referrer",
-  browser: "Browser",
-  os: "OS",
-  device: "Device",
-  asn: "Network",
-  ip: "IP",
-};
-
-/** Display value of a filter; hostName resolves host IDs. */
-export function filterValueLabel(k: FilterKey, v: string, hostName?: (id: string) => string): string {
-  switch (k) {
-    case "host":
-      return hostName ? hostName(v) : v;
+/** Display value of a condition value of field. */
+export function condValueLabel(field: CondField, v: string): string {
+  switch (field) {
     case "domain":
       return domainLabel(v);
     case "country":
@@ -46,9 +29,17 @@ export function filterValueLabel(k: FilterKey, v: string, hostName?: (id: string
       return deviceLabel(v);
     case "asn":
       return `AS${v}`;
+    case "bot":
+      return v === "true" ? "yes" : "no";
     default:
       return v;
   }
+}
+
+/** Chip text of a condition: "Path starts with /api", "Country is not Germany or France". */
+export function condText(c: Cond): { field: string; op: string; values: string } {
+  const vals = c.values.map((v) => condValueLabel(c.field, v));
+  return { field: fieldNames[c.field], op: opNames[c.op], values: c.op === "between" ? vals.join(" and ") : vals.join(" or ") };
 }
 
 export const rangeNames: Record<RangeKey, string> = { "1h": "1 hour", "24h": "24 hours", "7d": "7 days", "30d": "30 days", custom: "Custom" };

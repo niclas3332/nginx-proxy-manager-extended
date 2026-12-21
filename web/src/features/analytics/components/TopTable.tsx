@@ -1,17 +1,21 @@
-import type { ReactNode } from "react";
+import { MinusCircle } from "lucide-react";
+import { useMemo, type ReactNode } from "react";
 import { Tooltip } from "../../../components/ui/tooltip";
 import { cn } from "../../../lib/cn";
 import { formatNumber } from "../../../lib/format";
 import { useTop, type Dimension, type TopItem } from "../api";
+import { useBlockState, type BlockIndex } from "../blockState";
+import { fieldNames, rawOnlyCond, type CondField } from "../conds";
 import { countryName } from "../isoNumeric";
-import { deviceLabel, domainLabel, filterNames, fineMs } from "../labels";
-import { withFilter, withoutFilter, type AnalyticsState, type FilterKey } from "../state";
+import { deviceLabel, domainLabel, fineMs } from "../labels";
+import { excludeValue, isValue, toggleIs, withFilter, withoutFilter, type AnalyticsState } from "../state";
 import { AnalyticsCard } from "./AnalyticsCard";
+import { AddressBadge, UABadge } from "./BlockBadges";
 
 /** What a click on a row does. */
 export type RowAction = {
-  /** The filter it sets (for the tooltip of disabled rows). */
-  key: FilterKey | "bots";
+  /** The field it filters (for the tooltip of disabled rows). */
+  key: CondField | "bots" | "host";
   /** Needs single stored requests (raw-only filter). */
   rawOnly: boolean;
   /** The row is the active filter: a click removes it. */
@@ -19,12 +23,31 @@ export type RowAction = {
   /** Tooltip of the row button; default "Show only this" / "Remove this filter". */
   hint?: string;
   apply: (s: AnalyticsState) => AnalyticsState;
+  /** "Exclude this value": adds the value to an "is not" condition. */
+  exclude?: (s: AnalyticsState) => AnalyticsState;
 };
 
-/** Toggle of one filter value: sets it, or removes it when it is already set. */
-export function filterAction(s: AnalyticsState, key: FilterKey, value: string, rawOnly: boolean): RowAction {
-  const active = s.filters[key] === value;
-  return { key, rawOnly, active, apply: (st) => (active ? withoutFilter(st, key) : withFilter(st, key, value)) };
+/** Click on a value: shows only it (an "is" condition), or removes that condition when it is the one shown. */
+export function condAction(s: AnalyticsState, field: CondField, value: string): RowAction {
+  const active = isValue(s, field) === value;
+  return {
+    key: field,
+    rawOnly: rawOnlyCond({ field, op: "is", values: [value] }),
+    active,
+    apply: (st) => toggleIs(st, field, value),
+    exclude: (st) => excludeValue(st, field, value),
+  };
+}
+
+/** Click on a host (series of the chart): sets the host filter, or removes it. */
+export function hostAction(s: AnalyticsState, value: string): RowAction {
+  const active = s.filters.host === value;
+  return { key: "host", rawOnly: false, active, apply: (st) => (active ? withoutFilter(st, "host") : withFilter(st, "host", value)) };
+}
+
+/** Name of the field of an action (tooltips). */
+function actionName(key: RowAction["key"]): string {
+  return key === "bots" ? "bots" : key === "host" ? "host" : fieldNames[key];
 }
 
 // Heuristic: a bot top-list key is the browser name the user-agent parser gave the bot ("Googlebot", "curl"), or the
@@ -37,7 +60,7 @@ function looksLikeBrowserName(key: string): boolean {
 
 function botAction(s: AnalyticsState, key: string): RowAction {
   const browser = looksLikeBrowserName(key);
-  const active = s.bots === "only" && (!browser || s.filters.browser === key);
+  const active = s.bots === "only" && (!browser || isValue(s, "browser") === key);
   return {
     key: "bots",
     rawOnly: browser,
@@ -48,9 +71,9 @@ function botAction(s: AnalyticsState, key: string): RowAction {
         ? `Show only bot requests from “${key}” (bots only + browser filter)`
         : "Show only bot requests (this is a user agent, not a bot name, so it cannot be filtered by itself)",
     apply: (st) => {
-      if (active) return { ...withoutFilter(st, "browser"), bots: "include" };
+      if (active) return { ...(browser ? toggleIs(st, "browser", key) : st), bots: "include" };
       const next = { ...st, bots: "only" as const };
-      return browser ? withFilter(next, "browser", key) : next;
+      return browser ? toggleIs(next, "browser", key) : next;
     },
   };
 }
@@ -61,6 +84,8 @@ type Spec = {
   empty: string;
   action: (s: AnalyticsState, item: TopItem, source: string) => RowAction | null;
   label?: (item: TopItem) => ReactNode;
+  /** Block-state badge of a row (addresses, user agents). */
+  badge?: (item: TopItem, blocks: BlockIndex) => ReactNode;
   mono?: boolean;
   /** Slowest paths: the bar and the main number are the average response time. */
   byTime?: boolean;
@@ -71,7 +96,7 @@ export const topSpecs: Partial<Record<Dimension, Spec>> = {
     title: "Domains",
     description: "Requested domains.",
     empty: "No requests in this range.",
-    action: (s, i) => filterAction(s, "domain", i.key, false),
+    action: (s, i) => condAction(s, "domain", i.key),
     label: (i) => (i.key === "_" ? <span className="text-muted italic">{domainLabel(i.key)}</span> : i.key),
     mono: true,
   },
@@ -79,33 +104,33 @@ export const topSpecs: Partial<Record<Dimension, Spec>> = {
     title: "Pages",
     description: "Requested paths, without the query string.",
     empty: "No requests in this range.",
-    action: (s, i) => filterAction(s, "path", i.key, true),
+    action: (s, i) => condAction(s, "path", i.key),
     mono: true,
   },
   referrers: {
     title: "Referrers",
     description: "Websites that linked to yours.",
     empty: "No request came with a referrer from another site.",
-    action: (s, i) => filterAction(s, "referrer_domain", i.key, true),
+    action: (s, i) => condAction(s, "referrer_domain", i.key),
     mono: true,
   },
   browsers: {
     title: "Browsers",
     description: "From the user agent.",
     empty: "No browsers recognized in this range.",
-    action: (s, i) => filterAction(s, "browser", i.key, true),
+    action: (s, i) => condAction(s, "browser", i.key),
   },
   os: {
     title: "Operating systems",
     description: "From the user agent.",
     empty: "No operating systems recognized in this range.",
-    action: (s, i) => filterAction(s, "os", i.key, true),
+    action: (s, i) => condAction(s, "os", i.key),
   },
   devices: {
     title: "Devices",
     description: "Desktop, mobile, tablet, bot or other.",
     empty: "No requests in this range.",
-    action: (s, i) => filterAction(s, "device", i.key, true),
+    action: (s, i) => condAction(s, "device", i.key),
     label: (i) => deviceLabel(i.key),
   },
   status: {
@@ -113,9 +138,9 @@ export const topSpecs: Partial<Record<Dimension, Spec>> = {
     description: "HTTP answers; codes from single requests, classes (2xx) from daily data.",
     empty: "No requests in this range.",
     action: (s, i, source) => {
-      if (source === "raw") return filterAction(s, "status", i.key, true);
+      if (source === "raw") return condAction(s, "status", i.key);
       const m = /^([1-5])xx$/.exec(i.key);
-      return m ? filterAction(s, "status_class", m[1], false) : null;
+      return m ? condAction(s, "status_class", m[1]) : null;
     },
     mono: true,
   },
@@ -123,7 +148,7 @@ export const topSpecs: Partial<Record<Dimension, Spec>> = {
     title: "Slowest pages",
     description: "Paths by average response time.",
     empty: "No requests in this range.",
-    action: (s, i) => filterAction(s, "path", i.key, true),
+    action: (s, i) => condAction(s, "path", i.key),
     mono: true,
     byTime: true,
   },
@@ -131,14 +156,15 @@ export const topSpecs: Partial<Record<Dimension, Spec>> = {
     title: "IP addresses",
     description: "Shortened addresses show as a network range (CIDR).",
     empty: "No stored IP addresses in this range (the privacy level may store none).",
-    action: (s, i) => filterAction(s, "ip", i.key, true),
+    action: (s, i) => condAction(s, "ip", i.key),
+    badge: (i, b) => <AddressBadge ip={i.key} info={b.ip({ ip: i.key })} />,
     mono: true,
   },
   asns: {
     title: "Networks",
     description: "Autonomous systems (internet providers, hosting companies).",
     empty: "No networks recognized in this range (needs a GeoIP database).",
-    action: (s, i) => filterAction(s, "asn", i.key, true),
+    action: (s, i) => condAction(s, "asn", i.key),
     label: (i) => (
       <>
         {i.label !== i.key && i.label ? i.label : `AS${i.key}`}
@@ -151,6 +177,7 @@ export const topSpecs: Partial<Record<Dimension, Spec>> = {
     description: "Crawlers and scripts, by name or user agent.",
     empty: "No bot requests in this range.",
     action: (s, i) => botAction(s, i.key),
+    badge: (i, b) => (looksLikeBrowserName(i.key) ? null : <UABadge match={b.ua({ user_agent: i.key })} />),
   },
 };
 
@@ -158,7 +185,7 @@ export const countrySpec: Spec = {
   title: "Countries",
   description: "",
   empty: "No requests with a known country in this range.",
-  action: (s, i) => filterAction(s, "country", i.key, false),
+  action: (s, i) => condAction(s, "country", i.key),
   label: (i) => (
     <>
       {countryName(i.key)}
@@ -178,6 +205,7 @@ export function TopRows({
   state,
   onChange,
   rawBlocked,
+  blocks,
 }: {
   spec: Spec;
   items: TopItem[];
@@ -185,6 +213,7 @@ export function TopRows({
   state: AnalyticsState;
   onChange: (next: AnalyticsState) => void;
   rawBlocked: string | null;
+  blocks?: BlockIndex;
 }) {
   const value = (i: TopItem) => (spec.byTime ? (i.avg_response_ms ?? 0) : i.requests);
   const max = Math.max(...items.map(value), 1);
@@ -207,13 +236,17 @@ export function TopRows({
     <ul className="-mx-2 space-y-px">
       {items.map((i) => {
         const action = spec.action(state, i, source);
-        const blocked = action?.rawOnly && rawBlocked ? rawBlocked.replace("{filter}", filterNames[action.key as FilterKey] ?? "this") : null;
+        const blocked = action?.rawOnly && rawBlocked ? rawBlocked.replace("{filter}", actionName(action.key)) : null;
         const text = typeof spec.label === "function" ? spec.label(i) : i.key;
+        const badge = blocks && spec.badge ? spec.badge(i, blocks) : null;
         const content = (
           <>
             <span className="flex items-baseline justify-between gap-3 text-sm">
-              <span className={cn("min-w-0 truncate", spec.mono && "font-mono text-[13px]")} title={i.key}>
-                {text}
+              <span className="flex min-w-0 items-center gap-1.5">
+                <span className={cn("min-w-0 truncate", spec.mono && "font-mono text-[13px]")} title={i.key}>
+                  {text}
+                </span>
+                {badge}
               </span>
               <span className="flex shrink-0 items-baseline tabular-nums">
                 {spec.byTime ? (
@@ -253,17 +286,29 @@ export function TopRows({
             </li>
           );
         }
+        const exclude = action.exclude;
         return (
-          <li key={i.key}>
+          <li key={i.key} className="group flex items-stretch">
             <button
               type="button"
               aria-pressed={action.active}
               title={action.hint ?? (action.active ? "Remove this filter" : "Show only this")}
-              className={cn(cls, "hover:bg-raised")}
+              className={cn(cls, "min-w-0 flex-1 hover:bg-raised")}
               onClick={() => onChange(action.apply(state))}
             >
               {content}
             </button>
+            {exclude && (
+              <button
+                type="button"
+                title={`Exclude this value (${i.key})`}
+                aria-label="Exclude this value"
+                className="grid w-6 shrink-0 place-items-center rounded-md text-muted opacity-0 group-hover:opacity-100 hover:bg-raised hover:text-ink focus-visible:opacity-100"
+                onClick={() => onChange(exclude(state))}
+              >
+                <MinusCircle className="size-3.5" aria-hidden />
+              </button>
+            )}
           </li>
         );
       })}
@@ -290,6 +335,13 @@ export function TopTable({
   const spec = topSpecs[dimension]!;
   const query = useTop(state, now, dimension);
   const source = query.data?.source ?? "raw";
+  // Block state of the shown addresses (IP table) or user agents (bots without a name); one call per table.
+  const items = query.data?.items;
+  const lookupRows = useMemo(
+    () => (dimension === "ips" ? (items ?? []).map((i) => ({ ip: i.key })) : dimension === "bots" ? (items ?? []).filter((i) => !looksLikeBrowserName(i.key)).map((i) => ({ user_agent: i.key })) : []),
+    [dimension, items],
+  );
+  const blocks = useBlockState(lookupRows);
   return (
     <AnalyticsCard
       title={spec.title}
@@ -299,7 +351,7 @@ export function TopTable({
       isEmpty={(d) => (d.items ?? []).length === 0}
       empty={spec.empty}
     >
-      {(d) => <TopRows spec={spec} items={d.items ?? []} source={source} state={state} onChange={onChange} rawBlocked={rawBlocked(source)} />}
+      {(d) => <TopRows spec={spec} items={d.items ?? []} source={source} state={state} onChange={onChange} rawBlocked={rawBlocked(source)} blocks={blocks} />}
     </AnalyticsCard>
   );
 }

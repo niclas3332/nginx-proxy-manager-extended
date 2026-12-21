@@ -10,8 +10,8 @@ import { Skeleton } from "../../../components/ui/skeleton";
 import { formatNumber } from "../../../lib/format";
 import type { TopItem } from "../api";
 import { countryName, ISO_ALPHA2 } from "../isoNumeric";
-import { filterAction } from "./TopTable";
-import type { AnalyticsState } from "../state";
+import { condAction } from "./TopTable";
+import { isValue, type AnalyticsState } from "../state";
 
 type Country = { code: string | undefined; name: string; d: string; cx: number; cy: number };
 type Shapes = { width: number; height: number; countries: Country[] };
@@ -71,7 +71,7 @@ export function WorldMap({ items, state, onChange }: { items: TopItem[]; state: 
   const { width, height, countries } = shapes.data;
 
   const show = (c: Country, x: number, y: number) => setHover({ name: c.code ? countryName(c.code) : c.name, requests: (c.code && counts.get(c.code)) || 0, x, y });
-  const pick = (code: string) => onChange(filterAction(state, "country", code, false).apply(state));
+  const pick = (code: string) => onChange(condAction(state, "country", code).apply(state));
 
   function onPointer(c: Country, e: PointerEvent<SVGPathElement>) {
     const r = box.current?.getBoundingClientRect();
@@ -94,7 +94,7 @@ export function WorldMap({ items, state, onChange }: { items: TopItem[]; state: 
         <svg viewBox={`0 0 ${width} ${height}`} className="block h-auto w-full" role="group" aria-label="Requests per country on a world map">
           {countries.map((c, idx) => {
             const n = c.code ? (counts.get(c.code) ?? 0) : 0;
-            const active = !!c.code && state.filters.country === c.code;
+            const active = !!c.code && isValue(state, "country") === c.code;
             const clickable = !!c.code && (n > 0 || active);
             return (
               <path

@@ -150,3 +150,14 @@ export function AllowButton({ cidr }: { cidr: string }) {
     </Dialog>
   );
 }
+
+/** "Allow" of an address from another page (analytics row menu), opened by the caller: allows cidr on the surrounding instance. */
+export function AllowAddressDialog({ cidr, open, onOpenChange }: { cidr: string; open: boolean; onOpenChange: (o: boolean) => void }) {
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent title={`Allow ${cidr}?`} description={description}>
+        {open && <AllowForm cidr={cidr} create={false} onDone={() => onOpenChange(false)} />}
+      </DialogContent>
+    </Dialog>
+  );
+}

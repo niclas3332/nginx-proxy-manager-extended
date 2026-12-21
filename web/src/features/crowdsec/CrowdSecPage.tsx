@@ -16,7 +16,7 @@ import { problemCode, toProblem } from "../../lib/problem";
 import type { TopItem } from "../analytics/api";
 import { WorldMap } from "../analytics/components/WorldMap";
 import { countryName } from "../analytics/isoNumeric";
-import { DEFAULT_STATE } from "../analytics/state";
+import { DEFAULT_STATE, isValue } from "../analytics/state";
 import { useCan } from "../auth/useMe";
 import { InstanceBanners } from "../fleet/InstanceBanners";
 import { listPath } from "../fleet/instance";
@@ -345,9 +345,9 @@ function CrowdSecContent() {
                   items={mapItems}
                   state={{
                     ...DEFAULT_STATE,
-                    filters: filter.country ? { country: filter.country } : {},
+                    conds: filter.country ? [{ field: "country", op: "is", values: [filter.country] }] : [],
                   }}
-                  onChange={(s) => setF({ country: s.filters.country ?? "" })}
+                  onChange={(s) => setF({ country: isValue(s, "country") ?? "" })}
                 />
                 <Table>
                   <TBody>

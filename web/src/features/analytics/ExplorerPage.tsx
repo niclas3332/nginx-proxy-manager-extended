@@ -15,19 +15,22 @@ import { InstanceBanners } from "../fleet/InstanceBanners";
 import { useFleetInstances, useSelection, rowKey } from "../fleet/lists";
 import { AnalyticsOff } from "../settings/AnalyticsSettingsForm";
 import { analyticsOff, noAnswer, useRawDays, useRequests, type FleetRequest } from "./api";
+import { useBlockState, type BlockIndex } from "./blockState";
 import { AnalyticsViews, BotsSelect, CsvLink } from "./components/AnalyticsNav";
+import { AddressBadge, RefusedBadge, RowBlockMenu, UABadge } from "./components/BlockBadges";
 import { FilterBar } from "./components/FilterBar";
 import { RangePicker } from "./components/RangePicker";
+import { fieldNames, type CondField } from "./conds";
 import { countryName } from "./isoNumeric";
-import { deviceLabel, domainLabel, durationText, filterNames, filterValueLabel, longLivedKind } from "./labels";
+import { condValueLabel, deviceLabel, domainLabel, durationText, longLivedKind } from "./labels";
 import { requestTime, requestTimeFull, RequestDetail, statusTone } from "./RequestDetail";
-import { cleanFilter, DAY_MS, resolveRange, useAnalyticsNow, useAnalyticsState, withFilter, withoutFilter, type AnalyticsState, type FilterKey } from "./state";
+import { cleanFilter, clearFilters, DAY_MS, filterSelection, hasFilters, isValue, resolveRange, toggleIs, useAnalyticsNow, useAnalyticsState, type AnalyticsState } from "./state";
 
 type Change = (next: AnalyticsState) => void;
 
 /**
- * A value of a row that filters by itself on click (a second click removes the filter). Values the filter cannot
- * take (empty, too long) are plain text.
+ * A value of a row that filters by itself on click (an "is" condition; a second click removes it). Values the
+ * filter cannot take (empty, too long) are plain text.
  */
 export function FilterValue({
   k,
@@ -37,7 +40,7 @@ export function FilterValue({
   children,
   className,
 }: {
-  k: FilterKey;
+  k: CondField;
   value: string;
   state: AnalyticsState;
   onChange: Change;
@@ -47,14 +50,14 @@ export function FilterValue({
   const v = cleanFilter(k, value);
   const content = children ?? (value || "–");
   if (v === undefined) return <span className={cn("block truncate", className)}>{content}</span>;
-  const active = state.filters[k] === v;
-  const label = filterValueLabel(k, v);
+  const active = isValue(state, k) === v;
+  const label = condValueLabel(k, v);
   return (
     <button
       type="button"
       aria-pressed={active}
-      title={active ? `Remove filter ${filterNames[k]} ${label}` : `Show only ${filterNames[k]}: ${label}`}
-      onClick={() => onChange(active ? withoutFilter(state, k) : withFilter(state, k, v))}
+      title={active ? `Remove filter ${fieldNames[k]} ${label}` : `Show only ${fieldNames[k]}: ${label}`}
+      onClick={() => onChange(toggleIs(state, k, v))}
       className={cn(
         "-mx-1 block max-w-full truncate rounded px-1 text-left decoration-accent/60 underline-offset-2 hover:bg-raised hover:underline",
         active && "bg-accent-soft/70",
@@ -68,7 +71,23 @@ export function FilterValue({
 
 type Row = FleetRequest;
 
-function Rows({ rows, state, onChange, now, onOpen, showInstance }: { rows: Row[]; state: AnalyticsState; onChange: Change; now: number; onOpen: (r: Row) => void; showInstance: boolean }) {
+function Rows({
+  rows,
+  state,
+  onChange,
+  now,
+  onOpen,
+  showInstance,
+  blocks,
+}: {
+  rows: Row[];
+  state: AnalyticsState;
+  onChange: Change;
+  now: number;
+  onOpen: (r: Row) => void;
+  showInstance: boolean;
+  blocks: BlockIndex;
+}) {
   return (
     <Table>
       <THead>
@@ -84,6 +103,9 @@ function Rows({ rows, state, onChange, now, onOpen, showInstance }: { rows: Row[
           <TH>Country</TH>
           <TH className="hidden md:table-cell">Browser, OS, device</TH>
           <TH className="hidden xl:table-cell">Referrer</TH>
+          <TH className="w-9">
+            <span className="sr-only">Actions</span>
+          </TH>
         </tr>
       </THead>
       <TBody>
@@ -115,11 +137,14 @@ function Rows({ rows, state, onChange, now, onOpen, showInstance }: { rows: Row[
               </span>
             </TD>
             <TD>
-              <FilterValue k="status" value={String(r.status)} state={state} onChange={onChange} className="mx-0 w-fit px-0 hover:bg-transparent">
-                <Badge tone={statusTone(r.status)} className="font-mono">
-                  {r.status}
-                </Badge>
-              </FilterValue>
+              <span className="flex items-center gap-1.5 whitespace-nowrap">
+                <FilterValue k="status" value={String(r.status)} state={state} onChange={onChange} className="mx-0 w-fit px-0 hover:bg-transparent">
+                  <Badge tone={statusTone(r.status)} className="font-mono">
+                    {r.status}
+                  </Badge>
+                </FilterValue>
+                <RefusedBadge blocked={r.blocked} />
+              </span>
             </TD>
             <TD
               className={cn("text-right text-[13px] whitespace-nowrap tabular-nums", r.long_lived && "text-muted")}
@@ -132,7 +157,10 @@ function Rows({ rows, state, onChange, now, onOpen, showInstance }: { rows: Row[
             </TD>
             <TD className="max-w-60 font-mono text-[13px] whitespace-nowrap">
               {r.ip ? (
-                <FilterValue k="ip" value={r.ip} state={state} onChange={onChange} />
+                <span className="flex min-w-0 items-center gap-1.5">
+                  <FilterValue k="ip" value={r.ip} state={state} onChange={onChange} className="min-w-0" />
+                  <AddressBadge ip={r.ip} info={blocks.ip(r)} />
+                </span>
               ) : (
                 <span className="text-muted" title="Not stored (privacy level of the host)">
                   –
@@ -152,11 +180,13 @@ function Rows({ rows, state, onChange, now, onOpen, showInstance }: { rows: Row[
               <span className="flex min-w-0 items-baseline gap-1.5">
                 {r.browser ? <FilterValue k="browser" value={r.browser} state={state} onChange={onChange} className="min-w-0 shrink" /> : <span className="text-muted">–</span>}
                 <span className="truncate text-xs text-muted">{[r.os, r.device && deviceLabel(r.device)].filter(Boolean).join(", ")}</span>
+                <UABadge match={blocks.ua(r)} />
               </span>
             </TD>
             <TD className="hidden max-w-48 font-mono text-[13px] whitespace-nowrap xl:table-cell">
               {r.referrer_domain ? <FilterValue k="referrer_domain" value={r.referrer_domain} state={state} onChange={onChange} /> : <span className="text-muted">–</span>}
             </TD>
+            <TD className="w-9 py-0">{r.ip && <RowBlockMenu ip={r.ip} instance={r._instance} info={blocks.ip(r)} />}</TD>
           </TR>
         ))}
       </TBody>
@@ -178,6 +208,8 @@ export function ExplorerPage() {
   const requests = result.query;
   const days = useRawDays(state);
   const showInstance = fleet.isController && sel.value === "all";
+  // Block state of the addresses and user agents of the loaded rows (one lookup per page of rows).
+  const blocks = useBlockState(result.items, { selection: filterSelection(state.filters) });
   // A controller whose instances all failed has no query error; a problem from the instances stands in for it.
   const error = requests.error ?? (result.items.length === 0 && !requests.isPending ? noAnswer(result.instances) : null);
 
@@ -210,7 +242,7 @@ export function ExplorerPage() {
   }
 
   const rows: Row[] = result.items;
-  const filtered = Object.keys(state.filters).length > 0 || state.bots !== "include";
+  const filtered = hasFilters(state);
   const { from } = resolveRange(state, now);
   const oldest = days !== undefined ? now - days * DAY_MS : undefined;
   const reloading = requests.isPlaceholderData;
@@ -235,7 +267,7 @@ export function ExplorerPage() {
         title="No requests match these filters"
         description="Try a longer range or remove a filter."
         action={
-          <Button variant="secondary" onClick={() => change({ ...state, bots: "include", filters: {} })}>
+          <Button variant="secondary" onClick={() => change(clearFilters(state))}>
             Clear filters
           </Button>
         }
@@ -252,7 +284,7 @@ export function ExplorerPage() {
       <>
         {requests.isError && !requests.isFetchNextPageError && <ProblemAlert className="mb-3" problem={toProblem(requests.error)} />}
         <div aria-busy={reloading || undefined} className={cn("transition-opacity", reloading && "opacity-60")}>
-          <Rows rows={rows} state={state} onChange={change} now={now} onOpen={setOpen} showInstance={showInstance} />
+          <Rows rows={rows} state={state} onChange={change} now={now} onOpen={setOpen} showInstance={showInstance} blocks={blocks} />
         </div>
         <div className="mt-4 flex flex-wrap items-center gap-3 text-[13px] text-muted">
           <span>
@@ -287,7 +319,7 @@ export function ExplorerPage() {
               </Button>
             </div>
           </div>
-          <FilterBar state={state} onChange={change} />
+          <FilterBar state={state} now={now} onChange={change} hidden={result.hidden} rawNote={days !== undefined ? `which are kept for ${days} days` : undefined} />
           {oldest !== undefined && from < oldest && (
             <p className="text-xs text-muted">
               Single requests are kept for {days} days, so this list goes back to {formatDateTime(oldest)} only.
@@ -296,7 +328,7 @@ export function ExplorerPage() {
         </div>
         {body}
       </div>
-      <RequestDetail request={open} now={now} onClose={() => setOpen(null)} />
+      <RequestDetail request={open} now={now} onClose={() => setOpen(null)} blocks={blocks} />
     </>
   );
 }

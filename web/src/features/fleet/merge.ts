@@ -181,6 +181,22 @@ export function sumTop(lists: (TopItem[] | null | undefined)[]): TopItem[] {
     .sort((a, b) => b.requests - a.requests);
 }
 
+/** One suggestion of get-analytics-values. */
+export type ValueItem = components["schemas"]["AnalyticsValueItemBody"];
+
+/** The value suggestions of several instances: requests summed per key, the first label kept, most requests first. */
+export function sumValues(lists: (ValueItem[] | null | undefined)[]): ValueItem[] {
+  const byKey = new Map<string, ValueItem>();
+  for (const list of lists) {
+    for (const x of list ?? []) {
+      const e = byKey.get(x.key);
+      if (e) e.requests += x.requests;
+      else byKey.set(x.key, { key: x.key, label: x.label, requests: x.requests });
+    }
+  }
+  return [...byKey.values()].sort((a, b) => b.requests - a.requests || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+}
+
 /** The instance of an entry ID of the fleet operations ("local" = this instance). */
 export function refOf(id: string): InstanceRef {
   return id === "local" ? null : id;
@@ -196,6 +212,8 @@ export type PageEntry<T> = {
   items: T[];
   /** next_cursor of the instance's answer; empty = no more pages. */
   next: string;
+  /** The answer says hidden: true (analytics: some traffic class was left out). */
+  hidden?: boolean;
 };
 
 /** A paged source: every row loaded so far of one instance and where its next page starts. */

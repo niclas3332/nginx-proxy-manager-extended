@@ -1,5 +1,6 @@
 import { useIsFetching } from "@tanstack/react-query";
 import { useState } from "react";
+import { useSearchParams } from "react-router";
 import { qk } from "../../api/keys";
 import { ProblemAlert } from "../../components/ProblemAlert";
 import { Badge } from "../../components/ui/badge";
@@ -89,11 +90,14 @@ function InstanceResult({ ip }: { ip: string }) {
 
 /**
  * Field "Check an address": whether the scanner blocker or CrowdSec blocks it, and why. all (a controller with All
- * selected): the answer of every instance.
+ * selected): the answer of every instance. ?ip= in the page URL checks that address at once (badge links of the
+ * analytics views).
  */
 export function IPCheck({ all }: { all: boolean }) {
-  const [input, setInput] = useState("");
-  const [ip, setIp] = useState("");
+  const [sp] = useSearchParams();
+  const start = (sp.get("ip") ?? "").trim().slice(0, 64);
+  const [input, setInput] = useState(start);
+  const [ip, setIp] = useState(start);
   // The check of ip on this instance (["scanner", "check", ip]), another one (["i", id, …]) or every one (… "fleet").
   const pending =
     useIsFetching({

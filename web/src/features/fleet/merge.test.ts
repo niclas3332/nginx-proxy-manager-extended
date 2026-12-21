@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { mergeTagged, nextCursors, pageSources, rowKey, sumErrorSeries, sumSeries, sumSummary, sumTop, visibleMerged } from "./merge";
+import { mergeTagged, nextCursors, pageSources, rowKey, sumErrorSeries, sumSeries, sumSummary, sumTop, sumValues, visibleMerged } from "./merge";
 
 describe("visibleMerged", () => {
   test("holds items older than a source that has more", () => {
@@ -140,5 +140,26 @@ describe("paging", () => {
     ]);
     expect(nextCursors(sources, (x) => x.t)).toEqual({ local: "c1" });
     expect(nextCursors(pageSources([[entry("b", [1], "")]]), (x) => x.t)).toBeUndefined();
+  });
+});
+
+describe("sumValues", () => {
+  test("sums requests per key over the instances, most first", () => {
+    const out = sumValues([
+      [
+        { key: "/a", label: "/a", requests: 3 },
+        { key: "/b", label: "/b", requests: 2 },
+      ],
+      null,
+      [
+        { key: "/b", label: "/b", requests: 5 },
+        { key: "/c", label: "/c", requests: 1 },
+      ],
+    ]);
+    expect(out).toEqual([
+      { key: "/b", label: "/b", requests: 7 },
+      { key: "/a", label: "/a", requests: 3 },
+      { key: "/c", label: "/c", requests: 1 },
+    ]);
   });
 });

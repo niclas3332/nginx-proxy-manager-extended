@@ -6,6 +6,7 @@ import { qk } from "../../api/keys";
 import { instanceUrl, type InstanceRef } from "../fleet/instance";
 import type { FleetRequest } from "./api";
 import { pushNewestMany } from "./ring";
+import { queryString, type AnalyticsParams } from "./state";
 
 /** Rows the live view keeps in memory; older rows are dropped. */
 export const LIVE_MAX_ROWS = 200;
@@ -85,16 +86,17 @@ async function readProblem(res: Response): Promise<Problem> {
 }
 
 /**
- * Requests as they are stored, over Server-Sent Events (GET /api/v1/analytics/live with the filters in params), one
+ * Requests as they are stored, over Server-Sent Events (GET /api/v1/analytics/live with the filters in params: the
+ * conditions as repeated filter=, the traffic classes as traffic=), one
  * stream per source (at most 10; another instance's stream goes through the fleet proxy). With several sources the
  * rows carry their instance and are merged by time; the status is open when one stream is, closed when all are.
  * EventSource reconnects by itself after network errors. When the server answers with an error status the browser
  * closes the stream without telling the status, so a plain fetch of the same URL reads it: 401 → the session ended
  * (refetching "me" leads to the login), 429 → too many live views, 5xx → try again in 5 s.
  */
-export function useLiveStream(params: Record<string, string>, sources: LiveSource[] = [{ ref: null, name: "" }]): LiveStream {
+export function useLiveStream(params: AnalyticsParams, sources: LiveSource[] = [{ ref: null, name: "" }]): LiveStream {
   const qc = useQueryClient();
-  const search = new URLSearchParams(params).toString();
+  const search = queryString(params);
   const sourcesKey = JSON.stringify(sources.slice(0, MAX_SOURCES));
   const [rows, setRows] = useState<FleetRequest[]>([]);
   const [conn, setConn] = useState<Conn>("connecting");

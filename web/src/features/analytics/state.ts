@@ -4,15 +4,19 @@ import { useSearchParams } from "react-router";
 import { qk } from "../../api/keys";
 import type { InstanceRef } from "../fleet/context";
 import type { Selection } from "../fleet/lists";
+import { decodeCond, encodeCond, MAX_CONDS, MAX_COND_VALUES, normalizeValue, rawOnlyCond, sameCond, valueError, type Cond, type CondField } from "./conds";
 
 // The analytics page state lives in the URL only (shareable, bookmarkable, back button). Bad or stale values fall
 // back to the default of that part, so a hand-edited URL never crashes the page or sends a request the API rejects.
 
 export type RangeKey = "1h" | "24h" | "7d" | "30d" | "custom";
-export type FilterKey = "host" | "domain" | "country" | "status_class" | "status" | "path" | "referrer_domain" | "browser" | "os" | "device" | "asn" | "ip";
+/** The single-value filter that stays a URL parameter of its own: the host (it may name its instance). */
+export type FilterKey = "host";
 export type Bots = "include" | "exclude" | "only";
 export type GroupBy = "none" | "domain" | "host" | "country" | "status_class";
 export type Metric = "requests" | "bytes_out" | "errors" | "avg_response_ms";
+/** Traffic classes: "" = what the analytics settings do not hide, all, remote, or local (own, special, checks). */
+export type Traffic = "" | "all" | "remote" | "local";
 
 export type AnalyticsState = {
   range: RangeKey;
@@ -24,18 +28,22 @@ export type AnalyticsState = {
   group: GroupBy;
   metric: Metric;
   filters: Partial<Record<FilterKey, string>>;
+  /** Filter conditions (URL and API parameter filter, repeated). */
+  conds: Cond[];
+  traffic: Traffic;
 };
 
 export const RANGE_KEYS: RangeKey[] = ["1h", "24h", "7d", "30d", "custom"];
 export const BOTS: Bots[] = ["include", "exclude", "only"];
 export const GROUPS: GroupBy[] = ["none", "domain", "host", "country", "status_class"];
 export const METRICS: Metric[] = ["requests", "bytes_out", "errors", "avg_response_ms"];
+export const TRAFFIC: Traffic[] = ["all", "remote", "local"];
 
-/** Every filter in URL and API order. */
-export const FILTER_KEYS: FilterKey[] = ["host", "domain", "country", "status_class", "status", "path", "referrer_domain", "browser", "os", "device", "asn", "ip"];
-
-/** Filters only single (raw) requests can apply: they need a range inside the raw retention. */
-export const RAW_ONLY: FilterKey[] = ["status", "path", "referrer_domain", "browser", "os", "device", "asn", "ip"];
+/**
+ * The single filters of older URLs. They are read as "is" conditions, and the URL is rewritten to filter= (host and
+ * bots stay parameters of their own).
+ */
+export const LEGACY_KEYS: CondField[] = ["domain", "country", "status_class", "status", "path", "referrer_domain", "browser", "os", "device", "asn", "ip"];
 
 export const MINUTE_MS = 60_000;
 export const DAY_MS = 86_400_000;
@@ -53,10 +61,9 @@ export const RANGE_MS: Record<Exclude<RangeKey, "custom">, number> = {
 /** Longest custom range: the API answers at most 5000 day buckets. */
 export const MAX_CUSTOM_MS = 4999 * DAY_MS;
 
-export const DEFAULT_STATE: AnalyticsState = { range: "24h", compare: false, bots: "include", group: "none", metric: "requests", filters: {} };
+export const DEFAULT_STATE: AnalyticsState = { range: "24h", compare: false, bots: "include", group: "none", metric: "requests", filters: {}, conds: [], traffic: "" };
 
-// Text filters: any text without control characters (the API rejects NUL and invalid UTF-8), at most 512 characters
-// (top list keys are cut there).
+// Host filter: any text without control characters, at most 512 characters.
 function text(v: string): boolean {
   if (v.length > 512) return false;
   for (let i = 0; i < v.length; i++) {
@@ -64,49 +71,6 @@ function text(v: string): boolean {
     if (c < 0x20 || c === 0x7f) return false;
   }
   return true;
-}
-
-const ipv4 = /^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/;
-
-/** IPv6 address syntax as the URL parser checks it (rejects "1:2", ":::", "1::2::3"). */
-function ipv6(addr: string): boolean {
-  if (!addr.includes(":") || !/^[0-9a-fA-F:.]+$/.test(addr) || addr.length > 45) return false;
-  try {
-    new URL(`http://[${addr}]/`);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-/** The address as a number (valid IPv4 or IPv6 syntax only): to check that no bit after the prefix is set. */
-function addrValue(addr: string, v6: boolean): bigint {
-  if (!v6) return addr.split(".").reduce((n, p) => (n << 8n) | BigInt(p), 0n);
-  let a = addr;
-  const tail = a.match(/(\d+\.\d+\.\d+\.\d+)$/);
-  if (tail) {
-    const [b0, b1, b2, b3] = tail[1].split(".").map(Number);
-    a = a.slice(0, -tail[1].length) + ((b0 << 8) | b1).toString(16) + ":" + ((b2 << 8) | b3).toString(16);
-  }
-  const [head, rest] = a.split("::");
-  const h = head ? head.split(":") : [];
-  const t = rest === undefined ? [] : rest ? rest.split(":") : [];
-  const groups = rest === undefined ? h : [...h, ...Array<string>(8 - h.length - t.length).fill("0"), ...t];
-  return groups.reduce((n, g) => (n << 16n) | BigInt(`0x${g}`), 0n);
-}
-
-/** An IPv4 or IPv6 address, optionally with a CIDR prefix length (0..32 or 0..128) and no host bits set after it. */
-function validIP(v: string): boolean {
-  const [addr, bits, ...rest] = v.split("/");
-  if (rest.length > 0) return false;
-  let max: number;
-  if (ipv4.test(addr)) max = 32;
-  else if (ipv6(addr)) max = 128;
-  else return false;
-  if (bits === undefined) return true;
-  if (!/^\d{1,3}$/.test(bits) || Number(bits) > max) return false;
-  const hostBits = BigInt(max - Number(bits));
-  return (addrValue(addr, max === 128) & ((1n << hostBits) - 1n)) === 0n;
 }
 
 /**
@@ -131,26 +95,15 @@ export function filterSelection(filters: AnalyticsState["filters"]): Selection |
   return instance === null ? "local" : instance;
 }
 
-const filterRules: Record<FilterKey, (v: string) => boolean> = {
-  host: text,
-  domain: text,
-  country: (v) => /^[A-Z]{2}$/.test(v),
-  status_class: (v) => /^[1-5]$/.test(v),
-  status: (v) => /^[1-5]\d\d$/.test(v),
-  path: text,
-  referrer_domain: text,
-  browser: text,
-  os: text,
-  device: text,
-  asn: (v) => /^[1-9]\d{0,17}$/.test(v),
-  ip: validIP,
-};
-
-/** Normalizes a filter value as the API does (country upper case, domains lower case); undefined when it is not valid. */
-export function cleanFilter(k: FilterKey, v: string | null | undefined): string | undefined {
+/**
+ * Normalizes a single value of a field as the API does (country upper case, domains lower case); undefined when it
+ * is not valid. "host" is the host filter.
+ */
+export function cleanFilter(k: CondField | FilterKey, v: string | null | undefined): string | undefined {
   if (v === null || v === undefined || v === "") return undefined;
-  const n = k === "country" ? v.toUpperCase() : k === "domain" || k === "referrer_domain" ? v.toLowerCase() : v;
-  return filterRules[k](n) ? n : undefined;
+  if (k === "host") return text(v) ? v : undefined;
+  const n = normalizeValue(k, v);
+  return valueError(k, n) === null ? n : undefined;
 }
 
 function oneOf<T extends string>(list: readonly T[], v: string | null, def: T): T {
@@ -170,6 +123,8 @@ export function parseState(sp: URLSearchParams): AnalyticsState {
     group: oneOf(GROUPS, sp.get("group"), "none"),
     metric: oneOf(METRICS, sp.get("metric"), "requests"),
     filters: {},
+    conds: [],
+    traffic: oneOf<Traffic>(TRAFFIC, sp.get("traffic"), ""),
   };
   if (s.range === "custom") {
     const from = ms(sp.get("from"));
@@ -181,9 +136,20 @@ export function parseState(sp: URLSearchParams): AnalyticsState {
       s.range = "24h";
     }
   }
-  for (const k of FILTER_KEYS) {
-    const v = cleanFilter(k, sp.get(k));
-    if (v !== undefined) s.filters[k] = v;
+  const host = cleanFilter("host", sp.get("host"));
+  if (host !== undefined) s.filters.host = host;
+  // Conditions in URL order: legacy single filters (the first of each key) and filter=; bad ones are dropped.
+  const seen = new Set<string>();
+  for (const [k, v] of sp) {
+    let c: Cond | null = null;
+    if (k === "filter") {
+      c = decodeCond(v);
+    } else if ((LEGACY_KEYS as string[]).includes(k) && !seen.has(k)) {
+      seen.add(k);
+      const value = cleanFilter(k as CondField, v);
+      if (value !== undefined) c = { field: k as CondField, op: "is", values: [value] };
+    }
+    if (c && s.conds.length < MAX_CONDS && !s.conds.some((x) => sameCond(x, c))) s.conds.push(c);
   }
   return s;
 }
@@ -200,10 +166,9 @@ export function toSearch(s: AnalyticsState): URLSearchParams {
   if (s.bots !== "include") sp.set("bots", s.bots);
   if (s.group !== "none") sp.set("group", s.group);
   if (s.metric !== "requests") sp.set("metric", s.metric);
-  for (const k of FILTER_KEYS) {
-    const v = s.filters[k];
-    if (v) sp.set(k, v);
-  }
+  if (s.filters.host) sp.set("host", s.filters.host);
+  for (const c of s.conds) sp.append("filter", encodeCond(c));
+  if (s.traffic) sp.set("traffic", s.traffic);
   return sp;
 }
 
@@ -218,16 +183,31 @@ export function resolveRange(s: AnalyticsState, now: number): { from: number; to
   return { from: to - len, to };
 }
 
-/** Query parameters every analytics endpoint takes: from, to, bots and the filters (never empty values). */
-export function apiParams(s: AnalyticsState, now: number): Record<string, string> {
+/** Query parameters of an analytics request; filter is repeated. */
+export type AnalyticsParams = Record<string, string | string[]>;
+
+/**
+ * Query parameters every analytics endpoint takes: from, to, bots, host, the conditions (filter, repeated) and the
+ * traffic classes (never empty values).
+ */
+export function apiParams(s: AnalyticsState, now: number): AnalyticsParams {
   const { from, to } = resolveRange(s, now);
-  const p: Record<string, string> = { from: String(from), to: String(to), bots: s.bots };
-  for (const k of FILTER_KEYS) {
-    const v = s.filters[k];
-    // The host filter may carry its instance ("<instance>:<id>"); the instance gets the plain ID.
-    if (v) p[k] = k === "host" ? parseScopedId(v).id : v;
-  }
+  const p: AnalyticsParams = { from: String(from), to: String(to), bots: s.bots };
+  // The host filter may carry its instance ("<instance>:<id>"); the instance gets the plain ID.
+  if (s.filters.host) p.host = parseScopedId(s.filters.host).id;
+  if (s.conds.length > 0) p.filter = s.conds.map(encodeCond);
+  if (s.traffic) p.traffic = s.traffic;
   return p;
+}
+
+/** The query string of params (filter repeated). */
+export function queryString(p: AnalyticsParams): string {
+  const sp = new URLSearchParams();
+  for (const [k, v] of Object.entries(p)) {
+    if (Array.isArray(v)) v.forEach((x) => sp.append(k, x));
+    else sp.set(k, v);
+  }
+  return sp.toString();
 }
 
 export function withFilter(s: AnalyticsState, k: FilterKey, v: string): AnalyticsState {
@@ -240,9 +220,63 @@ export function withoutFilter(s: AnalyticsState, k: FilterKey): AnalyticsState {
   return { ...s, filters };
 }
 
-/** True when a raw-only filter is set: every answer then comes from single requests. */
+/** Adds c; an "is" condition replaces the "is" condition of its field. */
+export function withCond(s: AnalyticsState, c: Cond): AnalyticsState {
+  const rest = c.op === "is" ? s.conds.filter((x) => !(x.field === c.field && x.op === "is")) : s.conds;
+  if (rest.some((x) => sameCond(x, c))) return { ...s, conds: rest };
+  return { ...s, conds: [...rest, c].slice(-MAX_CONDS) };
+}
+
+/** Replaces the condition at index i (null removes it). */
+export function replaceCond(s: AnalyticsState, i: number, c: Cond | null): AnalyticsState {
+  const conds = s.conds.slice();
+  if (c) conds[i] = c;
+  else conds.splice(i, 1);
+  return { ...s, conds };
+}
+
+export function withoutCond(s: AnalyticsState, i: number): AnalyticsState {
+  return replaceCond(s, i, null);
+}
+
+/** The value of the "is" condition of field with exactly one value, else undefined. */
+export function isValue(s: AnalyticsState, field: CondField): string | undefined {
+  const c = s.conds.find((x) => x.field === field && x.op === "is");
+  return c && c.values.length === 1 ? c.values[0] : undefined;
+}
+
+/** Click on a table value: shows only it ("is"), or removes that condition when it is already the one shown. */
+export function toggleIs(s: AnalyticsState, field: CondField, value: string): AnalyticsState {
+  if (isValue(s, field) === value) return { ...s, conds: s.conds.filter((x) => !(x.field === field && x.op === "is")) };
+  return withCond(s, { field, op: "is", values: [value] });
+}
+
+/** "Exclude this value": adds value to the "not" condition of field (a new one when there is none or it is full). */
+export function excludeValue(s: AnalyticsState, field: CondField, value: string): AnalyticsState {
+  // An "is" condition of exactly this value would leave nothing: it goes.
+  const conds = s.conds.filter((x) => !(x.field === field && x.op === "is" && x.values.length === 1 && x.values[0] === value));
+  const i = conds.findIndex((x) => x.field === field && x.op === "not" && x.values.length < MAX_COND_VALUES);
+  if (i >= 0) {
+    if (conds[i].values.includes(value)) return { ...s, conds };
+    conds[i] = { ...conds[i], values: [...conds[i].values, value] };
+    return { ...s, conds };
+  }
+  return { ...s, conds: [...conds, { field, op: "not" as const, values: [value] }].slice(-MAX_CONDS) };
+}
+
+/** True when a condition needs single (raw) requests: every answer then comes from single requests. */
 export function hasRawFilter(s: AnalyticsState): boolean {
-  return RAW_ONLY.some((k) => s.filters[k]);
+  return s.conds.some(rawOnlyCond);
+}
+
+/** True when any filter narrows the answer (host, conditions or bots). */
+export function hasFilters(s: AnalyticsState): boolean {
+  return !!s.filters.host || s.conds.length > 0 || s.bots !== "include";
+}
+
+/** The state without host, conditions and bots filter ("Clear all"). */
+export function clearFilters(s: AnalyticsState): AnalyticsState {
+  return { ...s, filters: {}, conds: [], bots: "include" };
 }
 
 /**

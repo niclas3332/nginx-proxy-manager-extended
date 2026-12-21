@@ -147,10 +147,16 @@ export function AnalyticsPage() {
                 </Button>
               </div>
             </div>
-            <FilterBar state={state} onChange={change} />
+            <FilterBar
+              state={state}
+              now={now}
+              onChange={change}
+              hidden={summary.data?.hidden === true}
+              rawNote={days !== undefined ? `which are kept for ${days} days` : undefined}
+            />
             {hasRawFilter(state) && (
               <p className="text-xs text-muted">
-                Path, referrer, browser, OS, device, network, IP and status code filters read single stored requests
+                Filters on other fields than domain, country, status class and bots read single stored requests
                 {days !== undefined ? `, which are kept for ${days} days` : ""}.
               </p>
             )}

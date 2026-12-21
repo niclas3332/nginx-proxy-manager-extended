@@ -7,10 +7,10 @@ import { analyticsRetry } from "../../lib/problem";
 import { useCan } from "../auth/useMe";
 import { instanceUrl, selectionRef, type InstanceRef } from "../fleet/instance";
 import { useFleetInstances, useLiveFleet, useLivePages, useMergedList, useSelection, withData, type ListInstance, type LiveOpId, type Selection, type Tagged } from "../fleet/lists";
-import { sumSeries, sumSummary, sumTop } from "../fleet/merge";
+import { sumSeries, sumSummary, sumTop, sumValues, type ValueItem } from "../fleet/merge";
 import { analyticsSettingsQuery, hostsQuery, type Host } from "../hosts/api";
 import { DEFAULT_SERVER } from "./labels";
-import { apiParams, DAY_MS, filterSelection, parseScopedId, resolveRange, type AnalyticsState } from "./state";
+import { apiParams, DAY_MS, filterSelection, parseScopedId, queryString, resolveRange, type AnalyticsParams, type AnalyticsState } from "./state";
 
 export type Summary = components["schemas"]["AnalyticsSummaryBody"];
 export type Totals = components["schemas"]["AnalyticsTotalsBody"];
@@ -19,6 +19,7 @@ export type Series = components["schemas"]["AnalyticsSeriesBody"];
 export type Point = components["schemas"]["AnalyticsPointBody"];
 export type Top = components["schemas"]["AnalyticsTopBody"];
 export type TopItem = components["schemas"]["AnalyticsTopItemBody"];
+export type Values = components["schemas"]["AnalyticsValuesBody"];
 /** One stored request (request list, CSV and live stream). */
 export type AnalyticsRequest = components["schemas"]["AnalyticsRequestBody"];
 /** A request that may come from another instance (rows of a fleet carry the instance). */
@@ -61,11 +62,11 @@ export function analyticsOff(error: unknown, instances: ListInstance[] | null): 
 export function useAnalyticsLive<T, M>(
   op: LiveOpId,
   key: readonly unknown[],
-  query: Record<string, string>,
+  query: AnalyticsParams,
   selection: Selection | undefined,
   pick: (body: unknown) => T[],
   merge: (items: Tagged<T>[], several: boolean) => M,
-  opts: { refetchInterval?: number | false | ((q: { state: { error: Error | null } }) => number | false) } = {},
+  opts: { refetchInterval?: number | false | ((q: { state: { error: Error | null } }) => number | false); enabled?: boolean } = {},
 ): AnalyticsResult<M> {
   const remote = useFleetInstances().isController;
   const { query: q, instances } = useLiveFleet(op, query, pick, { key, selection, ...common, ...opts });
@@ -82,7 +83,10 @@ export const sameSource = (list: string[]) => (new Set(list).size > 1 ? "mixed" 
 
 export function useSummary(s: AnalyticsState, now: number) {
   const query = { ...apiParams(s, now), ...(s.compare ? { compare: "previous" } : {}) };
-  return useAnalyticsLive("get-analytics-summary", qk.analyticsQuery("summary", query), query, filterSelection(s.filters), bodies<Summary>, (items) => (items.length === 1 ? items[0] : sumSummary(items)) as Summary);
+  // hidden: some traffic class was left out on any instance.
+  return useAnalyticsLive("get-analytics-summary", qk.analyticsQuery("summary", query), query, filterSelection(s.filters), bodies<Summary>, (items) =>
+    items.length === 1 ? items[0] : ({ ...sumSummary(items), hidden: items.some((b) => b.hidden) || undefined } as Summary),
+  );
 }
 
 export function useTimeseries(s: AnalyticsState, now: number) {
@@ -148,6 +152,29 @@ export function useTop(s: AnalyticsState, now: number, dimension: Dimension, lim
         items: sumTop(items.map((b) => b.items)).slice(0, limit),
       };
     },
+  );
+}
+
+/** Most suggestions the filter builder shows. */
+export const VALUES_LIMIT = 20;
+
+/**
+ * Value suggestions of a condition field (get-analytics-values of dimension, keys containing q) within the range and
+ * the filters of s; every selected instance summed per key. enabled false asks nothing.
+ */
+export function useValues(s: AnalyticsState, now: number, dimension: string, q: string, enabled: boolean) {
+  const query: AnalyticsParams = { ...apiParams(s, now), limit: String(VALUES_LIMIT), ...(q ? { q } : {}) };
+  return useAnalyticsLive(
+    "get-analytics-values",
+    qk.analyticsQuery(`values/${dimension}`, query),
+    { ...query, dimension },
+    filterSelection(s.filters),
+    bodies<Values>,
+    (items): { items: ValueItem[]; source: string } =>
+      items.length === 1
+        ? { items: items[0].items ?? [], source: items[0].source }
+        : { items: sumValues(items.map((b) => b.items)).slice(0, VALUES_LIMIT), source: sameSource(items.map((b) => b.source)) },
+    { enabled },
   );
 }
 
@@ -218,13 +245,13 @@ export const CSV_MAX_ROWS = 100_000;
  * export: the rows of every instance in one file, with the instance as last column.
  */
 export function requestsCsvUrl(s: AnalyticsState, now: number, instance: ExportInstance = null): string {
-  const query = new URLSearchParams(apiParams(s, now)).toString();
+  const query = queryString(apiParams(s, now));
   if (instance === "all") return `/api/v1/fleet/analytics/requests.csv?${query}`;
   return instanceUrl(instance, `/api/v1/analytics/requests.csv?${query}`);
 }
 
-/** Parameters of the live stream: the filters and bots of s (the host filter as the plain ID); the range does not apply. */
-export function liveParams(s: AnalyticsState): Record<string, string> {
+/** Parameters of the live stream: the filters, bots and traffic of s (the host filter as the plain ID); the range does not apply. */
+export function liveParams(s: AnalyticsState): AnalyticsParams {
   const p = apiParams(s, 0);
   delete p.from;
   delete p.to;

@@ -46,6 +46,7 @@ const livePaths = {
   "get-analytics-summary": "/api/v1/analytics/summary",
   "get-analytics-timeseries": "/api/v1/analytics/timeseries",
   "get-analytics-top": "/api/v1/analytics/top/{dimension}",
+  "get-analytics-values": "/api/v1/analytics/values/{dimension}",
   "list-analytics-requests": "/api/v1/analytics/requests",
   "list-audit": "/api/v1/audit",
   "list-errors": "/api/v1/errors",
@@ -77,6 +78,9 @@ const livePaths = {
 } as const;
 
 export type LiveOpId = keyof typeof livePaths;
+
+/** Query parameters of a live operation; a list is a repeated parameter (analytics filter=). */
+export type LiveQuery = Record<string, string | string[]>;
 
 export type SelectorInstance = components["schemas"]["FleetSelectorInstance"];
 type FleetEntries = components["schemas"]["FleetEntriesOutputBody"];
@@ -240,19 +244,19 @@ export function useMergedList<T, K extends QueryKey = QueryKey>(o: {
 
 type GetFn = (
   path: string,
-  init: { params: { query: Record<string, string>; path?: Record<string, string> }; signal?: AbortSignal },
+  init: { params: { query: LiveQuery; path?: Record<string, string> }; signal?: AbortSignal },
 ) => Promise<{ data?: unknown; error?: unknown; response: Response }>;
 
 /** GET of a live operation on this instance (the path the page would call without a fleet). */
-async function getLocal(op: LiveOpId, query: Record<string, string>, signal: AbortSignal): Promise<unknown> {
+async function getLocal(op: LiveOpId, query: LiveQuery, signal: AbortSignal): Promise<unknown> {
   const { dimension, ...rest } = query;
   const get = api.GET as unknown as GetFn;
-  const params = op === "get-analytics-top" ? { query: rest, path: { dimension: dimension ?? "" } } : { query };
+  const params = livePaths[op].includes("{dimension}") ? { query: rest, path: { dimension: typeof dimension === "string" ? dimension : "" } } : { query };
   return unwrap(await get(livePaths[op], { params, signal }));
 }
 
-async function getLive(op: LiveOpId, sel: Selection, query: Record<string, string>, signal: AbortSignal, cursors?: Record<string, string>) {
-  const q: Record<string, string> = { ...query };
+async function getLive(op: LiveOpId, sel: Selection, query: LiveQuery, signal: AbortSignal, cursors?: Record<string, string>) {
+  const q: LiveQuery = { ...query };
   if (sel !== "all") q.instance = sel;
   if (cursors) q.cursors = JSON.stringify(cursors);
   const get = api.GET as unknown as GetFn;
@@ -263,11 +267,11 @@ async function getLive(op: LiveOpId, sel: Selection, query: Record<string, strin
  * A live read of every instance, one page (summary, timeseries, top lists, overviews, findings). pick turns one
  * instance's answer into items (for a summary: [body]). Not a controller: the operation's own path on this instance
  * under key opts.key (default ["fleet-live", op, query]), so a page keeps its cache key; controller: get-fleet-live of
- * the selection (opts.selection narrows it) under [...key, "fleet", selection]. get-analytics-top takes its dimension as query.dimension.
+ * the selection (opts.selection narrows it) under [...key, "fleet", selection]. get-analytics-top and get-analytics-values take their dimension as query.dimension.
  */
 export function useLiveFleet<T>(
   op: LiveOpId,
-  query: Record<string, string>,
+  query: LiveQuery,
   pick: (body: unknown) => T[],
   opts: { key?: readonly unknown[]; enabled?: boolean; refetchInterval?: number | false | ((q: { state: { error: Error | null } }) => number | false); selection?: Selection; retry?: (failureCount: number, error: Error) => boolean; keepPrevious?: boolean } = {},
 ): ListResult<T> {
@@ -319,7 +323,7 @@ type LivePage<T> = { entries: PageEntry<T>[] };
 async function fetchLivePage<T>(
   op: LiveOpId,
   selection: Selection | null,
-  query: Record<string, string>,
+  query: LiveQuery,
   cursors: Record<string, string> | null,
   signal: AbortSignal,
   pick: (body: unknown) => T[],
@@ -330,7 +334,8 @@ async function fetchLivePage<T>(
     if (cursors && !cursor) return { entries: [] };
     const body = await getLocal(op, cursor ? { ...query, cursor } : query, signal);
     const next = (body as { next_cursor?: string } | null)?.next_cursor ?? "";
-    return { entries: [{ id: "local", name: localName, state: "online", ok: true, items: pick(body) ?? [], next }] };
+    const hidden = (body as { hidden?: boolean } | null)?.hidden === true;
+    return { entries: [{ id: "local", name: localName, state: "online", ok: true, items: pick(body) ?? [], next, hidden }] };
   }
   const body = await getLive(op, selection, query, signal, cursors ?? undefined);
   return {
@@ -346,7 +351,8 @@ async function fetchLivePage<T>(
         }
       }
       const next = ok ? ((e.body as { next_cursor?: string }).next_cursor ?? "") : "";
-      return { id: e.id, name: e.name, state: e.state, error, ok: ok && error === e.error, items, next };
+      const hidden = ok && (e.body as { hidden?: boolean }).hidden === true;
+      return { id: e.id, name: e.name, state: e.state, error, ok: ok && error === e.error, items, next, hidden };
     }),
   };
 }
@@ -359,7 +365,7 @@ async function fetchLivePage<T>(
  */
 export function useLivePages<T>(
   op: LiveOpId,
-  query: Record<string, string>,
+  query: LiveQuery,
   pick: (body: unknown) => T[],
   time: (x: T) => number,
   opts: {
@@ -377,6 +383,8 @@ export function useLivePages<T>(
   hasMore: boolean;
   loadMore: () => void;
   loadingMore: boolean;
+  /** Some answer says hidden: true (analytics: a traffic class was left out). */
+  hidden: boolean;
 } {
   const fleet = useFleetInstances();
   const sel = useSelection();
@@ -413,6 +421,7 @@ export function useLivePages<T>(
     hasMore: result.hasNextPage,
     loadMore,
     loadingMore: result.isFetchingNextPage,
+    hidden: (pages ?? []).some((p) => p.entries.some((e) => e.hidden)),
   };
 }
 

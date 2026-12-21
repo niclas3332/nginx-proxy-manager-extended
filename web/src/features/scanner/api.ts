@@ -76,12 +76,15 @@ export function useScannerBlocks(state: "active" | "released", enabled = true) {
 
 const invalidateScanner = (inst: InstanceRef) => invalidateFor(inst, qk.scanner);
 
-/** Blocks an address (or gives its active block the new duration and note) on the current instance. */
+/**
+ * Blocks an address (or gives its active block the new duration and note) on the current instance; fleet true = a
+ * fleet block of this controller for every instance.
+ */
 export function useBlockIP() {
   const inst = useInstance();
   return useMutation({
-    mutationFn: async (body: BlockInput) => unwrap(await clientFor(inst).POST("/api/v1/scanner/blocks", { body })),
-    onSettled: () => invalidateScanner(inst),
+    mutationFn: async (body: BlockInput) => unwrap(await clientFor(body.fleet ? null : inst).POST("/api/v1/scanner/blocks", { body })),
+    onSettled: (_d, _e, body) => Promise.all([invalidateScanner(inst), body.fleet && inst !== null ? invalidateScanner(null) : undefined]),
   });
 }
 

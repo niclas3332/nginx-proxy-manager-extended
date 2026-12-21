@@ -7,9 +7,10 @@ import { formatBytes, formatNumber } from "../../../lib/format";
 import { useHostName, useTimeseries, type Point, type Series } from "../api";
 import { countryName } from "../isoNumeric";
 import { domainLabel, fineMs } from "../labels";
-import { DAY_MS, type AnalyticsState, type FilterKey, type GroupBy, type Metric } from "../state";
+import type { CondField } from "../conds";
+import { DAY_MS, type AnalyticsState, type GroupBy, type Metric } from "../state";
 import { AnalyticsCard } from "./AnalyticsCard";
-import { filterAction } from "./TopTable";
+import { condAction, hostAction } from "./TopTable";
 
 // Categorical series colors (dataviz reference palette, validated on this app's surfaces: light #ffffff,
 // dark #172024). Slots are given in this fixed order; a series keeps its slot while it stays on screen.
@@ -52,7 +53,7 @@ const groupOptions: { value: GroupBy; label: string }[] = [
 
 const STEP_MS: Record<string, number> = { minute: 60_000, hour: 3_600_000, day: DAY_MS };
 
-type SeriesLine = { key: string; name: string; color: string; total: number; filter: { key: FilterKey; value: string } | null };
+type SeriesLine = { key: string; name: string; color: string; total: number; filter: { key: CondField | "host"; value: string } | null };
 type Row = { t: number } & Record<string, number | null>;
 
 /** Folds series into one: sums, and the average response time weighted by the timed requests. */
@@ -91,7 +92,7 @@ function seriesName(group: GroupBy, key: string, hostName: (id: string) => strin
   }
 }
 
-function seriesFilter(group: GroupBy, key: string): { key: FilterKey; value: string } | null {
+function seriesFilter(group: GroupBy, key: string): { key: CondField | "host"; value: string } | null {
   if (key === "other") return null;
   switch (group) {
     case "domain":
@@ -466,7 +467,7 @@ function Legend({ lines, metric, state, onChange }: { lines: SeriesLine[]; metri
   return (
     <ul className="mt-3 flex flex-wrap gap-x-1 gap-y-1 text-[13px]" aria-label={metric === "avg_response_ms" ? "Series and their average" : "Series and their totals"}>
       {lines.map((l) => {
-        const action = l.filter ? filterAction(state, l.filter.key, l.filter.value, false) : null;
+        const action = l.filter ? (l.filter.key === "host" ? hostAction(state, l.filter.value) : condAction(state, l.filter.key, l.filter.value)) : null;
         const inner = (
           <>
             <span className={cn("size-2.5 shrink-0", metric === "avg_response_ms" ? "h-0.5 w-3 rounded-full" : "rounded-[2px]")} style={{ background: l.color }} aria-hidden />

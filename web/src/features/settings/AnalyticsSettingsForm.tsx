@@ -11,8 +11,10 @@ import { ProblemAlert } from "../../components/ProblemAlert";
 import { QueryState } from "../../components/QueryState";
 import { Button } from "../../components/ui/button";
 import { Card, CardContent, CardHeader } from "../../components/ui/card";
+import { Checkbox } from "../../components/ui/checkbox";
 import { Input } from "../../components/ui/input";
 import { RadioCards } from "../../components/ui/radio-cards";
+import { Textarea } from "../../components/ui/textarea";
 import { toast } from "../../components/ui/toast";
 import { privacyLevels } from "../../lib/privacy";
 import { fieldErrors, problemCode, toProblem } from "../../lib/problem";
@@ -32,7 +34,54 @@ const botOptions = [
   { value: "drop", title: "Do not store bot requests", description: "Saves space. Bot requests still count in the request counters." },
 ];
 
-type Values = { privacy: string; anonymize_days: number; raw_retention_days: number; bots: string };
+type Values = {
+  privacy: string;
+  anonymize_days: number;
+  raw_retention_days: number;
+  bots: string;
+  hide_own: boolean;
+  hide_special: boolean;
+  hide_checks: boolean;
+  /** The own list, one entry per line. */
+  own_extra: string;
+};
+
+/** Limits of the own list (analytics MaxOwnExtra, MaxOwnExtraHosts). */
+const MAX_OWN = 100;
+const MAX_OWN_HOSTS = 20;
+
+const ownLines = (text: string) =>
+  text
+    .split(/[\n,]/)
+    .map((l) => l.trim())
+    .filter((l) => l !== "");
+
+/** Checks the size of the own list; the server checks each entry. */
+function ownError(text: string): string | true {
+  const lines = ownLines(text);
+  if (lines.length > MAX_OWN) return `At most ${MAX_OWN} entries.`;
+  const names = lines.filter((l) => !/^[0-9a-fA-F:.]+(\/\d{1,3})?$/.test(l)).length;
+  if (names > MAX_OWN_HOSTS) return `At most ${MAX_OWN_HOSTS} host names.`;
+  return true;
+}
+
+/** The PUT body of the form values. */
+function toBody(v: Values) {
+  return {
+    privacy: v.privacy,
+    anonymize_days: v.anonymize_days,
+    raw_retention_days: v.raw_retention_days,
+    bots: v.bots,
+    hide: { own: v.hide_own, special: v.hide_special, checks: v.hide_checks },
+    own_extra: ownLines(v.own_extra),
+  };
+}
+
+const hideOptions: { name: "hide_own" | "hide_special" | "hide_checks"; label: string }[] = [
+  { name: "hide_own", label: "Own addresses — fleet servers, allow-list entries and the list below" },
+  { name: "hide_special", label: "Special addresses — private, loopback, link-local and CGNAT ranges" },
+  { name: "hide_checks", label: "npme's own checks — uptime probes and health checks" },
+];
 
 const dayRules = (what: string) => ({
   valueAsNumber: true as const,
@@ -67,6 +116,11 @@ const toValues = (s: AnalyticsSettings): Values => ({
   anonymize_days: s.anonymize_days,
   raw_retention_days: s.raw_retention_days,
   bots: s.bots,
+  // An instance without the setting hides everything (the defaults).
+  hide_own: s.hide?.own ?? true,
+  hide_special: s.hide?.special ?? true,
+  hide_checks: s.hide?.checks ?? true,
+  own_extra: (s.own_extra ?? []).join("\n"),
 });
 
 function SettingsForm({ saved, readOnly }: { saved: AnalyticsSettings; readOnly: boolean }) {
@@ -77,7 +131,7 @@ function SettingsForm({ saved, readOnly }: { saved: AnalyticsSettings; readOnly:
 
   const inst = useInstance();
   const save = useMutation({
-    mutationFn: async (v: Values) => unwrap(await clientFor(inst).PUT("/api/v1/settings/analytics", { body: v })),
+    mutationFn: async (v: Values) => unwrap(await clientFor(inst).PUT("/api/v1/settings/analytics", { body: toBody(v) })),
     onSuccess: (s) => {
       queryClient.setQueryData(ikey(inst, qk.analyticsSettings), s);
       form.reset(toValues(s));
@@ -163,9 +217,43 @@ function SettingsForm({ saved, readOnly }: { saved: AnalyticsSettings; readOnly:
             </FormField>
           )}
         />
+
+        <section aria-labelledby="hide-title" className="space-y-3">
+          <div>
+            <h3 id="hide-title" className="text-sm font-medium">
+              Hide from analytics
+            </h3>
+            <p className="mt-0.5 text-[13px] text-muted">
+              These requests are still stored, but the analytics views leave them out unless you choose “Show” there. A request keeps the class it got when
+              it was stored: an address added later does not change older requests.
+            </p>
+          </div>
+          <div className="space-y-2">
+            {hideOptions.map((o) => (
+              <Controller
+                key={o.name}
+                control={form.control}
+                name={o.name}
+                render={({ field }) => (
+                  <label className="flex items-start gap-2.5 text-sm">
+                    <Checkbox className="mt-0.5" checked={field.value} onCheckedChange={(c) => field.onChange(c === true)} />
+                    {o.label}
+                  </label>
+                )}
+              />
+            ))}
+          </div>
+          <FormField
+            label="Own addresses"
+            error={errorOf("own_extra")}
+            help={`One per line: IP addresses, CIDR ranges or host names (a dynamic-DNS name is resolved every 5 minutes). At most ${MAX_OWN} entries, at most ${MAX_OWN_HOSTS} host names. The fleet's servers and the scanner allow list count as own already.`}
+          >
+            <Textarea mono rows={4} placeholder={"203.0.113.7\n198.51.100.0/24\nhome.example.net"} {...form.register("own_extra", { validate: ownError })} />
+          </FormField>
+        </section>
       </fieldset>
 
-      <ProblemAlert problem={problem} fields={["privacy", "anonymize_days", "raw_retention_days", "bots"]} />
+      <ProblemAlert problem={problem} fields={["privacy", "anonymize_days", "raw_retention_days", "bots", "own_extra"]} />
 
       {readOnly ? (
         <p className="text-[13px] text-muted">You can see these settings, but changing them needs the settings:write permission.</p>

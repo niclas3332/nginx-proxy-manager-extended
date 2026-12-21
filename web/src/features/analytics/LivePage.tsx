@@ -9,14 +9,16 @@ import { cn } from "../../lib/cn";
 import { formatNumber } from "../../lib/format";
 import { useCan } from "../auth/useMe";
 import { useRunsOnTargets } from "../fleet/RunsOn";
-import { selectionRef, useFleetInstances, useSelection } from "../fleet/lists";
+import { selectionRef, useFleetInstances, useSelection, type Selection } from "../fleet/lists";
+import { refusedHelp, refusedLabel } from "../threats/labels";
 import { liveParams, type FleetRequest } from "./api";
+import { useBlockState, type BlockIndex } from "./blockState";
 import { AnalyticsViews, BotsSelect } from "./components/AnalyticsNav";
 import { FilterBar } from "./components/FilterBar";
 import { countryName } from "./isoNumeric";
 import { domainLabel, durationText, longLivedKind } from "./labels";
 import { requestClock, requestTimeFull, RequestDetail, statusTone } from "./RequestDetail";
-import { filterSelection, useAnalyticsState, type AnalyticsState } from "./state";
+import { filterSelection, queryString, useAnalyticsState, type AnalyticsParams, type AnalyticsState, type Traffic } from "./state";
 import { LIVE_MAX_ROWS, liveRowKey, useLiveStream, type LiveSource, type LiveStream } from "./useLiveStream";
 
 const TOO_MANY = "too_many_live_streams";
@@ -69,8 +71,9 @@ function StatusLine({ live }: { live: LiveStream }) {
   );
 }
 
-function LiveRow({ r, onOpen, showInstance }: { r: FleetRequest; onOpen: (r: FleetRequest) => void; showInstance: boolean }) {
+function LiveRow({ r, onOpen, showInstance, blocks }: { r: FleetRequest; onOpen: (r: FleetRequest) => void; showInstance: boolean; blocks: BlockIndex }) {
   const domain = r.domain === "_" ? domainLabel("_") : r.domain;
+  const ipState = blocks.ip(r)?.state;
   return (
     <li className="animate-row-in">
       <button
@@ -90,6 +93,11 @@ function LiveRow({ r, onOpen, showInstance }: { r: FleetRequest; onOpen: (r: Fle
         {/* Narrow screens: path on the first line, domain below (fixed height, so rows stay the same size). */}
         <span className="min-w-0 font-mono">
           <span className="block truncate">
+            {r.blocked && (
+              <span className="mr-1.5 rounded-full bg-danger-soft px-1.5 py-px font-sans text-[11px] font-medium text-danger" title={refusedHelp[r.blocked]}>
+                Refused: {refusedLabel(r.blocked)}
+              </span>
+            )}
             {r.path}
             {r.query && <span className="text-muted">?{r.query}</span>}
           </span>
@@ -104,16 +112,65 @@ function LiveRow({ r, onOpen, showInstance }: { r: FleetRequest; onOpen: (r: Fle
         <span className="hidden text-muted sm:block" title={r.country ? countryName(r.country) : "Unknown country"}>
           {r.country || "–"}
         </span>
-        <span className="hidden truncate font-mono text-xs text-muted lg:block">{r.ip || "–"}</span>
+        <span className="hidden truncate font-mono text-xs text-muted lg:block">
+          {ipState === "blocked" && <span className="mr-1 font-sans font-medium text-danger">Blocked</span>}
+          {ipState === "was_blocked" && <span className="mr-1 font-sans font-medium text-warn">Was blocked</span>}
+          {r.ip || "–"}
+        </span>
         {showInstance && <span className="hidden truncate text-xs text-muted lg:block">{r._instanceName}</span>}
       </button>
     </li>
   );
 }
 
-function LiveView({ params, sources, state, onChange }: { params: Record<string, string>; sources: LiveSource[]; state: AnalyticsState; onChange: (next: AnalyticsState) => void }) {
+const segments: { value: Traffic; label: string; help: string }[] = [
+  { value: "all", label: "All", help: "Every request, also from your own addresses, private networks and npme's checks" },
+  { value: "remote", label: "Remote only", help: "Requests from other addresses" },
+  { value: "local", label: "Local only", help: "Requests from your own addresses, private networks and npme's checks" },
+];
+
+/** Segmented control of the traffic classes of the live view; none pressed = what Settings → Analytics hides. */
+function TrafficSegments({ state, onChange }: { state: AnalyticsState; onChange: (next: AnalyticsState) => void }) {
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <div role="group" aria-label="Traffic" className="inline-flex rounded-lg border border-line bg-surface p-0.5">
+        {segments.map((x) => (
+          <button
+            key={x.value}
+            type="button"
+            title={x.help}
+            aria-pressed={state.traffic === x.value}
+            onClick={() => onChange({ ...state, traffic: state.traffic === x.value ? "" : x.value })}
+            className={cn("flex h-7 items-center rounded-md px-2.5 text-[13px] font-medium text-muted transition-colors hover:text-ink", state.traffic === x.value && "bg-raised text-ink")}
+          >
+            {x.label}
+          </button>
+        ))}
+      </div>
+      {state.traffic === "" && <span className="text-xs text-muted">As set in Settings → Analytics (own traffic hidden unless you changed it)</span>}
+    </div>
+  );
+}
+
+function LiveView({
+  params,
+  sources,
+  selection,
+  state,
+  onChange,
+}: {
+  params: AnalyticsParams;
+  sources: LiveSource[];
+  selection: Selection;
+  state: AnalyticsState;
+  onChange: (next: AnalyticsState) => void;
+}) {
   const live = useLiveStream(params, sources);
   const showInstance = sources.length > 1;
+  // Block state of the shown rows, looked up once the list stands still for 2 s.
+  const blocks = useBlockState(live.rows, { selection, debounceMs: 2_000 });
+  // Suggestions of the filter builder read the last 24 hours up to the time the view opened.
+  const [now] = useState(() => Date.now());
   const [open, setOpen] = useState<{ r: FleetRequest; at: number } | null>(null);
   const ids = useId();
   const tooMany = live.problem?.code === TOO_MANY;
@@ -139,9 +196,10 @@ function LiveView({ params, sources, state, onChange }: { params: Record<string,
             <BotsSelect state={state} onChange={onChange} id={`${ids}-bots`} />
           </div>
         </div>
-        <FilterBar state={state} onChange={onChange} />
+        <TrafficSegments state={state} onChange={onChange} />
+        <FilterBar state={state} now={now} onChange={onChange} trafficLine={false} />
         <p className="text-xs text-muted">
-          Shows requests from the moment this page connects, so the time range does not apply here; the filters and the bots setting do. The newest {LIVE_MAX_ROWS} stay
+          Shows requests from the moment this page connects, so the time range does not apply here; the filters, the bots setting and the traffic choice do. The newest {LIVE_MAX_ROWS} stay
           on screen. Pause stops the list from moving; new requests are still counted.
         </p>
       </div>
@@ -215,12 +273,12 @@ function LiveView({ params, sources, state, onChange }: { params: Record<string,
         ) : (
           <ul className={cn("divide-y divide-line/70", live.status === "paused" && "opacity-80")} aria-label="Live requests, newest first">
             {live.rows.map((r) => (
-              <LiveRow key={liveRowKey(r)} r={r} showInstance={showInstance} onOpen={(row) => setOpen({ r: row, at: Date.now() })} />
+              <LiveRow key={liveRowKey(r)} r={r} showInstance={showInstance} blocks={blocks} onOpen={(row) => setOpen({ r: row, at: Date.now() })} />
             ))}
           </ul>
         )}
       </div>
-      <RequestDetail request={open?.r ?? null} now={open?.at ?? 0} onClose={() => setOpen(null)} />
+      <RequestDetail request={open?.r ?? null} now={open?.at ?? 0} onClose={() => setOpen(null)} blocks={blocks} />
     </div>
   );
 }
@@ -241,7 +299,7 @@ export function LivePage() {
     : one === "all"
       ? targets.slice(0, 10)
       : [targets.find((t) => t.ref === selectionRef(one)) ?? { ref: selectionRef(one) ?? null, name: fleet.nameOf(selectionRef(one) ?? null) }];
-  const key = `${new URLSearchParams(params).toString()}|${sources.map((s) => s.ref ?? "local").join(",")}`;
+  const key = `${queryString(params)}|${sources.map((s) => s.ref ?? "local").join(",")}`;
   const header = <PageHeader title="Live" description="Requests to your hosts as nginx answers them, newest at the top. Click a row for all its details." actions={<AnalyticsViews state={state} />} />;
 
   if (!can("analytics:read", "any")) {
@@ -256,7 +314,7 @@ export function LivePage() {
     <>
       {header}
       {/* Other filters: a new stream with an empty list. */}
-      <LiveView key={key} params={params} sources={sources} state={state} onChange={setState} />
+      <LiveView key={key} params={params} sources={sources} selection={one} state={state} onChange={setState} />
     </>
   );
 }
