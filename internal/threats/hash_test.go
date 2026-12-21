@@ -99,3 +99,25 @@ func TestAddrHashVector(t *testing.T) {
 		t.Fatalf("hash %s", h)
 	}
 }
+
+// An address with plain requests and an address-rule block (host sweep) is one address of the range, not two: the
+// detection rate and address_hashes.addresses count it once.
+func TestAllAddressesOnce(t *testing.T) {
+	storetest.ForEachDSN(t, func(t *testing.T, driver config.DBDriver, dsn string) {
+		f := newFixture(t, driver, dsn, 7)
+		a, v := "203.0.113.1", "203.0.113.9"
+		f.row(now.Add(-2*time.Hour), a, 404, 0, analytics.RuleAttackPaths, "/.env", "")
+		f.row(now.Add(-2*time.Hour), v, 200, 0, 0, "/", "Mozilla/5.0")
+		f.block(v, "rule:host_sweep", now.Add(-time.Hour), time.Time{}, time.Time{})
+		f.block("203.0.113.4", "rule:host_sweep", now.Add(-time.Hour), time.Time{}, time.Time{}) // no requests: an extra address
+		f.rollup()
+		s, err := f.svc.SummaryHashed(f.ctx, analytics.Filter{}, "24h", []byte("0123456789abcdef"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		// a, v and the blocked-only address: 3 addresses, all 3 detected
+		if *s.KPIs.DetectedAddresses != 3 || *s.KPIs.DetectionRate != 1 || s.Hashes.Addresses != 3 {
+			t.Fatalf("detected %d rate %v addresses %d", *s.KPIs.DetectedAddresses, *s.KPIs.DetectionRate, s.Hashes.Addresses)
+		}
+	})
+}

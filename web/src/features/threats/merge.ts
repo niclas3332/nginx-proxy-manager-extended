@@ -61,10 +61,10 @@ const FIGURES: Figure[] = ["all", "refused", "detected", "watched", "funnelWatch
 
 /**
  * An instance whose addresses could not all be matched with the other instances: older (an npme version without
- * address hashes: all its numbers are added) or cap (more than 10 000 addresses: for figures, the addresses beyond its
- * list are added).
+ * address hashes: all its numbers are added), missing (its hash answer did not load: all its numbers are added) or cap
+ * (more than 10 000 addresses: for figures, the addresses beyond its list are added).
  */
-export type Unmatched = { name: string; reason: "older" | "cap"; figures: (Figure | "rules")[] };
+export type Unmatched = { name: string; reason: "older" | "missing" | "cap"; figures: (Figure | "rules")[] };
 
 export type MergedThreats = {
   from: number;
@@ -172,15 +172,21 @@ type FleetCounts = { figures: Record<Figure, number>; rules: Map<string, number>
 /**
  * Every distinct-address figure of several answers, each address counted once: the union of the hashes, plus what an
  * instance counted but did not list (more than 10 000 addresses) and the whole numbers of an instance without hashes.
+ * sets: the answers with hashes (useThreatHashes, refreshed less often than list); each instance's address figures and
+ * hashes come from its answer there (one consistent state), an instance missing there uses its answer in list.
+ * Without sets the answers of list are used.
  */
-export function fleetCounts(list: Tagged<Threats>[]): FleetCounts {
+export function fleetCounts(list: Tagged<Threats>[], sets?: Tagged<Threats>[]): FleetCounts {
+  const bySet = new Map((sets ?? []).map((x) => [instKey(x._instance), x]));
   const fleet = new Map<string, FleetAddress>();
   const inAll = new Set<string>();
   const rest = zero();
   const restRules = new Map<string, number>();
   const hashed = new Set<string>();
   const unmatched: Unmatched[] = [];
-  for (const a of list) {
+  for (const counts of list) {
+    const a = bySet.get(instKey(counts._instance)) ?? counts;
+    const missing = sets !== undefined && !bySet.has(instKey(counts._instance));
     const own = ownFigures(a);
     const ownRules = new Map((a.detection ?? []).map((r) => [r.rule, r.addresses]));
     const hs = a.address_hashes;
@@ -225,7 +231,8 @@ export function fleetCounts(list: Tagged<Threats>[]): FleetCounts {
       restRules.set(rule, (restRules.get(rule) ?? 0) + r);
     }
     if (ruleRest) over.push("rules");
-    if (!hs) unmatched.push({ name: a._instanceName, reason: "older", figures: over });
+    if (missing) unmatched.push({ name: a._instanceName, reason: "missing", figures: over });
+    else if (!hs) unmatched.push({ name: a._instanceName, reason: "older", figures: over });
     else if (over.length > 0) unmatched.push({ name: a._instanceName, reason: "cap", figures: over });
   }
   const figures = { ...rest };
@@ -283,14 +290,14 @@ function ruleList(m: Map<string, number>): ThreatRule[] {
   );
 }
 
-/** The answers of every selected instance as one (see the file comment); null without answers. */
-export function mergeThreats(list: Tagged<Threats>[]): MergedThreats | null {
+/** The answers of every selected instance as one (see the file comment; sets: see fleetCounts); null without answers. */
+export function mergeThreats(list: Tagged<Threats>[], sets?: Tagged<Threats>[]): MergedThreats | null {
   if (list.length === 0) return null;
   const several = list.length > 1;
   const withRaw = list.filter((a) => a.raw);
   const requests = list.reduce((n, a) => n + a.requests, 0);
   const rejected = list.reduce((n, a) => n + a.kpis.rejected, 0);
-  const fc = several ? fleetCounts(list) : null;
+  const fc = several ? fleetCounts(list, sets) : null;
   const fig = fc?.figures;
   const anyRaw = withRaw.length > 0;
   const kpis: ThreatKPIs = fig

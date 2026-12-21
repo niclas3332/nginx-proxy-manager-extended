@@ -87,6 +87,19 @@ describe("mergeThreats with address hashes", () => {
   });
 });
 
+describe("mergeThreats with separate hash sets", () => {
+  it("takes the address figures from the sets, the request counts from the fresher answers, and names an instance missing there", () => {
+    const fresh = (x: Threats): Threats => ({ ...x, address_hashes: undefined, kpis: { ...x.kpis, rejected: 99, rejected_addresses: 50 } });
+    const m = mergeThreats([tag(fresh(a), null, "A"), tag(fresh(b), "b", "B")], [tag(a, null, "A"), tag(b, "b", "B")])!;
+    expect(m.kpis.rejected).toBe(198);
+    expect(m.kpis.rejected_addresses).toBe(2);
+    expect(m.unmatched).toEqual([]);
+    const only = mergeThreats([tag(fresh(a), null, "A"), tag(fresh(b), "b", "B")], [tag(a, null, "A")])!;
+    expect(only.unmatched.map((u) => [u.name, u.reason])).toEqual([["B", "missing"]]);
+    expect(only.kpis.rejected_addresses).toBe(1 + 50); // x from A's hashes + B's own count, added
+  });
+});
+
 describe("sharedAddresses with the fleet hashes", () => {
   const row = (ip: string, rejected: number): ThreatAddress => ({ ip, requests: rejected, rejected, rule_hits: 0, first_seen: 5, last_seen: 9, country: "DE", asn: 64500, asn_org: "Example" });
 

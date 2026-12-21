@@ -369,7 +369,7 @@ export function useLiveFleet<T>(
   op: LiveOpId,
   query: LiveQuery,
   pick: (body: unknown) => T[],
-  opts: { key?: readonly unknown[]; enabled?: boolean; refetchInterval?: number | false | ((q: { state: { error: Error | null } }) => number | false); selection?: Selection; retry?: (failureCount: number, error: Error) => boolean; keepPrevious?: boolean } = {},
+  opts: { key?: readonly unknown[]; enabled?: boolean; refetchInterval?: number | false | ((q: { state: { error: Error | null } }) => number | false); selection?: Selection; retry?: (failureCount: number, error: Error) => boolean; keepPrevious?: boolean; staleTime?: number } = {},
 ): ListResult<T> {
   const fleet = useFleetInstances();
   const sel = useSelection();
@@ -386,7 +386,7 @@ export function useLiveFleet<T>(
   );
   const fleetFn = async ({ signal }: { signal: AbortSignal }): Promise<Merged<T>> => toMerged(await getLive(op, selected, query, signal), pick);
   // retry and keepPrevious: reports that answer analytics_unavailable once and keep the old answer on screen.
-  const extra = { retry: opts.retry, placeholderData: opts.keepPrevious ? keepPreviousData : undefined };
+  const extra = { retry: opts.retry, placeholderData: opts.keepPrevious ? keepPreviousData : undefined, staleTime: opts.staleTime };
   // A pending (or, a few times, a stale) instance is asked again soon; otherwise the page's own interval.
   const pageInterval = opts.refetchInterval;
   const fleetInterval = (q: { state: { data?: unknown; dataUpdatedAt: number; error: Error | null } }) =>

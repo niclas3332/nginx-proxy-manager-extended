@@ -33,13 +33,31 @@ export function threatParams(s: AnalyticsState): AnalyticsParams {
 const pickOne = <T>(b: unknown): T[] => [b as T];
 const common = { retry: analyticsRetry, keepPrevious: true, refetchInterval: 60_000 };
 
-/**
- * get-threats of the selected instances (a host filter narrows to its instance). salt (hex, see newSalt): the answers
- * carry the keyed address hashes, so the page counts an address seen on several instances once (under All).
- */
-export function useThreats(s: AnalyticsState, enabled: boolean, salt?: string) {
-  const query: AnalyticsParams = salt ? { ...threatParams(s), salt } : threatParams(s);
+/** get-threats of the selected instances (a host filter narrows to its instance): counts and series, every minute. */
+export function useThreats(s: AnalyticsState, enabled: boolean) {
+  const query = threatParams(s);
   return useLiveFleet<Threats>("get-threats", query, pickOne<Threats>, { key: qk.analyticsQuery("threats", query), selection: filterSelection(s.filters), enabled, ...common });
+}
+
+/** How often the address hashes are asked again (also their stale time; the controller keeps them as long). */
+export const HASH_INTERVAL = 5 * 60_000;
+
+/**
+ * get-threats with salt (hex, see newSalt) under All: the answers carry the keyed address hashes (up to about 1.5 MB
+ * per instance), so the page counts an address seen on several instances once. Asked once per range or filter change,
+ * then at most every 5 minutes; the controller's live cache serves the same salt within that time.
+ */
+export function useThreatHashes(s: AnalyticsState, enabled: boolean, salt: string) {
+  const query: AnalyticsParams = { ...threatParams(s), salt };
+  return useLiveFleet<Threats>("get-threats", query, pickOne<Threats>, {
+    key: qk.analyticsQuery("threat-hashes", query),
+    selection: filterSelection(s.filters),
+    enabled,
+    retry: analyticsRetry,
+    keepPrevious: true,
+    refetchInterval: HASH_INTERVAL,
+    staleTime: HASH_INTERVAL,
+  });
 }
 
 /** Most addresses the address table asks per instance. */

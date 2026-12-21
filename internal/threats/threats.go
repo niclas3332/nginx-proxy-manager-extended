@@ -141,6 +141,15 @@ type AddrHashes struct {
 	More  bool
 }
 
+// ruleHitCond is the condition rule:not:none (requests with a rule hit).
+var ruleHitCond = func() []analytics.Cond {
+	c, err := analytics.ParseConds([]string{"rule:not:none"})
+	if err != nil {
+		panic(err)
+	}
+	return c
+}()
+
 // addressRules are the rules of an address (never of one request): they come from the blocks with their reason.
 var addressRules = []string{scanner.RuleMany404s, scanner.RuleHostSweep, scanner.RuleRateLimit}
 
@@ -261,9 +270,40 @@ func (s *Service) SummaryHashed(ctx context.Context, f analytics.Filter, rng str
 	slices.SortFunc(out.Rules, func(a, b RuleCount) int {
 		return cmp.Or(cmp.Compare(b.Addresses, a.Addresses), cmp.Compare(a.Rule, b.Rule))
 	})
+	extraKeys := func() []string {
+		keys := make([]string, 0, len(extra))
+		for t := range extra {
+			keys = append(keys, t)
+		}
+		return keys
+	}
+	if raw.DetectedSampled && len(extra) > 0 {
+		// detected holds only the first MaxThreatAddrs addresses with a rule hit: a block target with a rule hit beyond
+		// them is counted in raw.DetectedAddresses already, so it is no extra address
+		fr := f
+		fr.Conds = append(slices.Clone(f.Conds), ruleHitCond...)
+		hit, err := s.o.Analytics.LastSeen(ctx, fr, extraKeys())
+		if err != nil {
+			return Summary{}, err
+		}
+		for t := range hit {
+			delete(extra, t)
+		}
+	}
 	nDetected := raw.DetectedAddresses + int64(len(extra))
 	out.KPIs.DetectedAddresses = &nDetected
-	all := raw.Addresses + int64(len(extra))
+	// all distinct addresses: an extra target with requests in the range is in raw.Addresses already (owner: never
+	// count an address twice)
+	seen, err := s.o.Analytics.LastSeen(ctx, f, extraKeys())
+	if err != nil {
+		return Summary{}, err
+	}
+	all := raw.Addresses
+	for t := range extra {
+		if _, ok := seen[t]; !ok {
+			all++
+		}
+	}
 	if all > 0 {
 		rate := float64(nDetected) / float64(all)
 		out.KPIs.DetectionRate = &rate

@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"log/slog"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -231,6 +232,15 @@ var liveTTLs = map[string]time.Duration{
 	"list-crowdsec-history":          time.Minute,
 }
 
+// salted reports whether r is a request with keyed address hashes of an operation with SaltTTL.
+func salted(r liveReq) bool {
+	if r.op.SaltTTL <= 0 {
+		return false
+	}
+	u, err := url.Parse(r.target)
+	return err == nil && u.Query().Get("salt") != ""
+}
+
 func opTTL(op LiveOp) time.Duration {
 	if op.TTL > 0 {
 		return op.TTL
@@ -299,6 +309,10 @@ func (lc *liveCache) entryLocked(key string, r liveReq) *liveEntry {
 		lc.evictLocked(e)
 	}
 	e.req, e.ttl = r, opTTL(r.op)
+	if salted(r) {
+		e.ttl = r.op.SaltTTL
+		e.req.noRefresh = true
+	}
 	return e
 }
 

@@ -23,12 +23,16 @@ const (
 // (livecache.go): Path is the instance path (with {dimension} for get-analytics-top and get-analytics-values, {ip} for
 // get-threat-address), Timeout the longest fetch per instance (the request itself waits at most the live budget).
 // Method is "" (GET, get-fleet-live) or POST (a read that takes a JSON body, post-fleet-live). TTL is how long an
-// answer stays fresh in the cache (0 = 15 s); a fresh answer is served without asking the instance.
+// answer stays fresh in the cache (0 = 15 s); a fresh answer is served without asking the instance. SaltTTL (> 0) is
+// the fresh time of a request with a salt parameter (keyed address hashes, up to about 1.5 MB per instance): such an
+// answer is never refreshed in the background, so a page that asks again within SaltTTL with the same salt gets the
+// cached answer and the instances are asked at most once per SaltTTL.
 type LiveOp struct {
 	ID, Path string
 	Timeout  time.Duration
 	Method   string
 	TTL      time.Duration
+	SaltTTL  time.Duration
 }
 
 // MaxLiveBody is the largest JSON body post-fleet-live forwards.
@@ -75,7 +79,7 @@ var LiveOps = []LiveOp{
 	{ID: "list-domain-expiry", Path: "/api/v1/domains/expiry", Timeout: liveTimeout},
 	{ID: "get-system-status", Path: "/api/v1/system/status", Timeout: liveTimeout},
 	{ID: "get-system-history", Path: "/api/v1/system/history", Timeout: liveAnalyticsTimeout},
-	{ID: "get-threats", Path: "/api/v1/threats", Timeout: liveAnalyticsTimeout},
+	{ID: "get-threats", Path: "/api/v1/threats", Timeout: liveAnalyticsTimeout, SaltTTL: 5 * time.Minute},
 	{ID: "list-threat-addresses", Path: "/api/v1/threats/addresses", Timeout: liveAnalyticsTimeout},
 	{ID: "get-threat-address", Path: "/api/v1/threats/addresses/{ip}", Timeout: liveAnalyticsTimeout},
 	{ID: "get-honeypot-stats", Path: "/api/v1/honeypots/stats", Timeout: liveAnalyticsTimeout, TTL: time.Minute},

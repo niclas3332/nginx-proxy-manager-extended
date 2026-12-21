@@ -26,7 +26,7 @@ import type { InstanceRef } from "../fleet/instance";
 import { useFleetInstances, useSelection, type Selection } from "../fleet/lists";
 import { analyticsSettingsQuery } from "../hosts/api";
 import { AnalyticsOff } from "../settings/AnalyticsSettingsForm";
-import { REFUSED, requestsHref, RULE_HIT, THREAT_RANGES, threatRange, threatRangeNames, useThreatAddresses, useThreats, type ThreatRange } from "./api";
+import { REFUSED, requestsHref, RULE_HIT, THREAT_RANGES, threatRange, threatRangeNames, useThreatAddresses, useThreatHashes, useThreats, type ThreatRange } from "./api";
 import { FleetThreats } from "./FleetThreats";
 import { Funnel } from "./Funnel";
 import { REQUEST_RULES, ruleLabel } from "./labels";
@@ -61,6 +61,7 @@ const figureNames: Record<Figure | "rules", string> = {
 
 /** The note of an instance whose addresses are added to the fleet numbers, not matched with the other instances. */
 function unmatchedText(u: Unmatched): string {
+  if (u.reason === "missing") return `${u.name}: its address hashes did not load, so its address numbers are added to the totals, not matched with the other instances.`;
   if (u.reason === "older") return `${u.name} runs an older npme version: its address numbers are added to the totals, not matched with the other instances, so an address it shares with another instance counts twice.`;
   const what = [...new Set(u.figures.map((f) => figureNames[f]))];
   const list = what.length > 1 ? `${what.slice(0, -1).join(", ")} and ${what[what.length - 1]}` : what[0];
@@ -402,8 +403,16 @@ function ThreatsContent() {
   const all = fleet.isController && sel.value === "all";
   // One salt for the life of the page: the same for every instance and every refetch (so the cache keeps working).
   const [salt] = useState(newSalt);
-  const q = useThreats(state, true, all ? salt : undefined);
-  const data = useMemo(() => mergeThreats(q.query.data ?? []), [q.query.data]);
+  const q = useThreats(state, true);
+  // Under All the address hashes come in their own, rarer query (up to about 1.5 MB per instance, every 5 minutes);
+  // the address figures wait for them. A failed hash query counts every instance as missing.
+  const h = useThreatHashes(state, all, salt);
+  const hashData = h.query.data;
+  const hashFailed = h.query.isError;
+  const data = useMemo(() => {
+    const sets = all ? (hashData ?? (hashFailed ? [] : undefined)) : undefined;
+    return all && sets === undefined ? null : mergeThreats(q.query.data ?? [], sets);
+  }, [all, hashData, hashFailed, q.query.data]);
   const rawText = useRawText(useMemo(() => (data?.instances ?? []).filter((i) => !i.raw).map((i) => i.ref), [data]));
 
   const change = useCallback(
