@@ -30,7 +30,8 @@ import { REFUSED, requestsHref, RULE_HIT, THREAT_RANGES, threatRange, threatRang
 import { FleetThreats } from "./FleetThreats";
 import { Funnel } from "./Funnel";
 import { REQUEST_RULES, ruleLabel } from "./labels";
-import { mergeThreats, retentionText, type MergedThreats, type ThreatTopItem } from "./merge";
+import { newSalt } from "./addrHash";
+import { mergeThreats, retentionText, type Figure, type MergedThreats, type ThreatTopItem, type Unmatched } from "./merge";
 import { AddressLinksMenu } from "./AddressLinks";
 import { ProfileLink } from "./ProfileLink";
 import { RejectionsChart } from "./RejectionsChart";
@@ -41,6 +42,29 @@ const linkClass = "text-accent hover:underline";
 function isCond(field: CondField, value: string): Cond | null {
   const v = normalizeValue(field, value);
   return valueError(field, v) === null ? { field, op: "is", values: [v] } : null;
+}
+
+const figureNames: Record<Figure | "rules", string> = {
+  all: "the detection rate",
+  refused: "refused addresses",
+  detected: "detected addresses",
+  watched: "watched now",
+  funnelWatched: "the block conversion",
+  blocked: "the block conversion",
+  pushed: "the block conversion",
+  banned: "the block conversion",
+  cameBack: "the block conversion",
+  knownBefore: "the block conversion",
+  repeat: "the block conversion",
+  rules: "detection by rule",
+};
+
+/** The note of an instance whose addresses are added to the fleet numbers, not matched with the other instances. */
+function unmatchedText(u: Unmatched): string {
+  if (u.reason === "older") return `${u.name} runs an older npme version: its address numbers are added to the totals, not matched with the other instances, so an address it shares with another instance counts twice.`;
+  const what = [...new Set(u.figures.map((f) => figureNames[f]))];
+  const list = what.length > 1 ? `${what.slice(0, -1).join(", ")} and ${what[what.length - 1]}` : what[0];
+  return `${u.name} has more than 10,000 addresses in this range: for ${list}, its addresses beyond the first 10,000 are added, not matched with the other instances.`;
 }
 
 /** "Only inside the raw retention (7 days)" for the instances whose answer lies beyond their raw retention. */
@@ -375,7 +399,10 @@ function ThreatsContent() {
   const [state, setState] = useAnalyticsState();
   const { now, freshen, reset } = useAnalyticsNow();
   const range = threatRange(state);
-  const q = useThreats(state, true);
+  const all = fleet.isController && sel.value === "all";
+  // One salt for the life of the page: the same for every instance and every refetch (so the cache keeps working).
+  const [salt] = useState(newSalt);
+  const q = useThreats(state, true, all ? salt : undefined);
   const data = useMemo(() => mergeThreats(q.query.data ?? []), [q.query.data]);
   const rawText = useRawText(useMemo(() => (data?.instances ?? []).filter((i) => !i.raw).map((i) => i.ref), [data]));
 
@@ -395,7 +422,6 @@ function ThreatsContent() {
   const hrefIn = (conds: Cond[], ref: InstanceRef) => requestsHref(state, range, { conds }, instSel(ref));
   const hrefHost = (host: string, ref: InstanceRef, conds: Cond[]) => requestsHref(state, range, { conds, host }, instSel(ref));
   const blockedHref = "/blocked-ips";
-  const all = fleet.isController && sel.value === "all";
   const addresses = useThreatAddresses(state, all);
 
   const off = analyticsOff(q.query.error, q.instances);
@@ -431,11 +457,11 @@ function ThreatsContent() {
             </>
           ) : (
             <>
-              {data.several && (
-                <p role="note" className="text-xs text-muted">
-                  Numbers of addresses and the block conversion are summed over the instances: an address that reached two instances counts twice.
+              {data.unmatched.map((u) => (
+                <p key={u.name} role="note" className="text-xs text-muted">
+                  {unmatchedText(u)}
                 </p>
-              )}
+              ))}
               {data.several && data.noRaw.length > 0 && data.raw && (
                 <p role="note" className="text-xs text-muted">
                   {data.noRaw.join(", ")}: the range starts before the raw retention, so the address numbers leave {data.noRaw.length === 1 ? "it" : "them"} out.
@@ -462,7 +488,7 @@ function ThreatsContent() {
                   </CardContent>
                 </Card>
               </div>
-              {all && <FleetThreats data={data} addresses={addresses.query.data ?? []} state={state} range={range} rawText={rawText} />}
+              {all && <FleetThreats data={data} addresses={addresses.query.data ?? []} salt={salt} state={state} range={range} rawText={rawText} />}
               <Countries data={data} state={state} onChange={change} href={href} />
               <div className="grid gap-4 md:grid-cols-2">
                 <Hosts data={data} hrefHost={hrefHost} />

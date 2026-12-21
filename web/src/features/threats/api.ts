@@ -33,9 +33,12 @@ export function threatParams(s: AnalyticsState): AnalyticsParams {
 const pickOne = <T>(b: unknown): T[] => [b as T];
 const common = { retry: analyticsRetry, keepPrevious: true, refetchInterval: 60_000 };
 
-/** get-threats of the selected instances (a host filter narrows to its instance). */
-export function useThreats(s: AnalyticsState, enabled: boolean) {
-  const query = threatParams(s);
+/**
+ * get-threats of the selected instances (a host filter narrows to its instance). salt (hex, see newSalt): the answers
+ * carry the keyed address hashes, so the page counts an address seen on several instances once (under All).
+ */
+export function useThreats(s: AnalyticsState, enabled: boolean, salt?: string) {
+  const query: AnalyticsParams = salt ? { ...threatParams(s), salt } : threatParams(s);
   return useLiveFleet<Threats>("get-threats", query, pickOne<Threats>, { key: qk.analyticsQuery("threats", query), selection: filterSelection(s.filters), enabled, ...common });
 }
 

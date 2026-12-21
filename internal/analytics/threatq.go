@@ -99,6 +99,68 @@ func (q *Query) ThreatRaw(ctx context.Context, f Filter, limit int) (ThreatRaw, 
 	return out, nil
 }
 
+// ThreatAddr is one full address of ThreatAddrs: its requests, refused requests, rule hits, last request (unix ms)
+// and the request rules it hit.
+type ThreatAddr struct {
+	IP                          string
+	Requests, Refused, RuleHits int64
+	LastSeen                    int64
+	Rules                       []string
+}
+
+// ThreatAddrs returns up to limit (≥ 1) full addresses of f's raw rows: the refused or rule-hit ones first (most
+// refused requests plus rule hits first), then the others by requests; more reports that more exist. A range starting
+// before the raw retention returns ErrOutsideRawRetention.
+func (q *Query) ThreatAddrs(ctx context.Context, f Filter, limit int) (list []ThreatAddr, more bool, err error) {
+	if err := f.validate(); err != nil {
+		return nil, false, err
+	}
+	if limit < 1 {
+		return nil, false, fmt.Errorf("threat addresses: limit %d", limit)
+	}
+	if !q.inRaw(f.From) {
+		return nil, false, fmt.Errorf("%w: address numbers need raw rows", ErrOutsideRawRetention)
+	}
+	list = []ThreatAddr{}
+	err = q.run(ctx, func(ctx context.Context) error {
+		w := q.newWhere()
+		rawScope(&w, f, "r.", f.From.UnixMilli(), f.To.UnixMilli())
+		w.add("r.ip_state = 0")
+		rej, hits := "SUM(CASE WHEN r.blocked > 0 THEN 1 ELSE 0 END)", "SUM(CASE WHEN r.rule > 0 THEN 1 ELSE 0 END)"
+		cols := ""
+		for c := 1; c < len(ruleNames); c++ {
+			cols += ", MAX(CASE WHEN r.rule = " + strconv.Itoa(c) + " THEN 1 ELSE 0 END)"
+		}
+		return q.each(ctx, `SELECT r.ip, COUNT(*), `+rej+`, `+hits+`, MAX(r.ts)`+cols+` FROM an_requests r WHERE `+w.String()+
+			` GROUP BY r.ip ORDER BY `+rej+` + `+hits+` DESC, COUNT(*) DESC, 1 LIMIT `+strconv.Itoa(limit+1), w.args, func(rs *sql.Rows) error {
+			if len(list) == limit {
+				more = true
+				return nil
+			}
+			var a ThreatAddr
+			flags := make([]int, len(ruleNames)-1)
+			dst := []any{&a.IP, &a.Requests, &a.Refused, &a.RuleHits, &a.LastSeen}
+			for i := range flags {
+				dst = append(dst, &flags[i])
+			}
+			if err := rs.Scan(dst...); err != nil {
+				return err
+			}
+			for i, on := range flags {
+				if on > 0 {
+					a.Rules = append(a.Rules, ruleNames[i+1])
+				}
+			}
+			list = append(list, a)
+			return nil
+		})
+	})
+	if err != nil {
+		return nil, false, fmt.Errorf("threat address set: %w", err)
+	}
+	return list, more, nil
+}
+
 // AddrRow is one full address of Addresses.
 type AddrRow struct {
 	IP                           string

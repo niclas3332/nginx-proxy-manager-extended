@@ -18,7 +18,8 @@ import { instancePath } from "../fleet/instance";
 import { useLiveFleet, type Tagged } from "../fleet/lists";
 import { THREAT_RANGES, threatRangeNames, type ThreatRange } from "../threats/api";
 import { durationText } from "../threats/Funnel";
-import { instanceTotals, medianTimeToFirstHit, mergeTotals, newSalt, timeToFirstHit, type CountryCount, type HoneypotHost, type HoneypotStats, type HoneypotTotals } from "./honeypotStats";
+import { newSalt } from "../threats/addrHash";
+import { instanceTotals, medianTimeToFirstHit, mergeTotals, timeToFirstHit, type CountryCount, type HoneypotHost, type HoneypotStats, type HoneypotTotals } from "./honeypotStats";
 
 type HostRow = Tagged<HoneypotHost>;
 type InstanceRow = { key: string; name: string; totals: HoneypotTotals };

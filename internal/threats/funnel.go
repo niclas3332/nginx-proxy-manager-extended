@@ -37,12 +37,20 @@ type Funnel struct {
 	Sampled bool
 }
 
+// blockedOutcome is what the funnel found for one blocked address: its npme blocks of the range and whether it was
+// pushed to CrowdSec, banned by CrowdSec, known to CrowdSec before and came back.
+type blockedOutcome struct {
+	blocks                      int64
+	pushed, banned, known, back bool
+}
+
 // funnel joins the blocks of the range (newest first, more = cut at MaxBlocked) with the detected addresses (address
 // → first rule hit; extra = detected by an address-rule block only), the watch list, the CrowdSec history and the raw
-// rows after each block.
+// rows after each block. It also returns the outcome of every blocked address (the address hashes use it).
 func (s *Service) funnel(ctx context.Context, f analytics.Filter, blocks []scanner.Block, more bool, detected map[string]int64,
-	extra map[string]struct{}, watched []netip.Addr) (Funnel, error) {
+	extra map[string]struct{}, watched []netip.Addr) (Funnel, map[string]blockedOutcome, error) {
 	fn := Funnel{Sampled: more}
+	outcomes := map[string]blockedOutcome{}
 	for _, a := range watched {
 		ip := a.String()
 		_, d := detected[ip]
@@ -66,13 +74,13 @@ func (s *Service) funnel(ctx context.Context, f analytics.Filter, blocks []scann
 	}
 	fn.Blocked = int64(len(addrs))
 	if len(addrs) == 0 {
-		return fn, nil
+		return fn, outcomes, nil
 	}
 	var rows []analytics.CSItem
 	if s.o.CS != nil {
 		var err error
 		if rows, err = s.o.CS.ForValues(ctx, addrs); err != nil {
-			return Funnel{}, fmt.Errorf("threats: crowdsec history: %w", err)
+			return Funnel{}, nil, fmt.Errorf("threats: crowdsec history: %w", err)
 		}
 	}
 	csBy := map[string][]analytics.CSItem{}
@@ -90,7 +98,7 @@ func (s *Service) funnel(ctx context.Context, f analytics.Filter, blocks []scann
 	}
 	last, err := s.o.Analytics.LastSeen(ctx, f, ended)
 	if err != nil {
-		return Funnel{}, err
+		return Funnel{}, nil, err
 	}
 	var delays []int64
 	for _, ip := range addrs {
@@ -130,6 +138,7 @@ func (s *Service) funnel(ctx context.Context, f analytics.Filter, blocks []scann
 		fn.Banned += b2i(banned)
 		fn.KnownBefore += b2i(known)
 		fn.CameBack += b2i(back)
+		outcomes[ip] = blockedOutcome{blocks: int64(len(list)), pushed: pushed, banned: banned, known: known, back: back}
 	}
 	if len(delays) > 0 {
 		slices.Sort(delays)
@@ -139,7 +148,7 @@ func (s *Service) funnel(ctx context.Context, f analytics.Filter, blocks []scann
 		}
 		fn.MedianFirstHitToBlockSeconds = &m
 	}
-	return fn, nil
+	return fn, outcomes, nil
 }
 
 func b2i(b bool) int64 {

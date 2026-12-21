@@ -110,6 +110,35 @@ type Summary struct {
 	ASNs, Paths, UserAgents []analytics.TopItem
 	// Rules are the rules by distinct addresses, largest first (empty when Raw is false).
 	Rules []RuleCount
+	// Hashes are the addresses as keyed hashes (only with a salt; beyond the raw retention only the watched ones).
+	Hashes *AddrHashes
+}
+
+// AddrHash is one address of the Threats numbers as a keyed hash (addrHash over the stored address text, or over the
+// range text of an address-rule range block) with what it did on this instance in the range, so a fleet view that
+// sends one salt to every instance counts an address seen on several instances once (owner UX round 2026-12-21, item 29).
+type AddrHash struct {
+	Hash string
+	// Requests, RefusedRequests and RuleHits count its requests (raw rows); LastSeen is its last request (unix ms, 0 = none).
+	Requests, RefusedRequests, RuleHits, LastSeen int64
+	// Rules are the rules that detected it: request rules from the raw rows, address rules from the blocks.
+	Rules []string
+	// Watched: on the scanner's watch list now.
+	Watched bool
+	// Blocks are its npme blocks of the range (the funnel's blocked addresses); Pushed, Banned, CameBack and
+	// KnownBefore as in Funnel.
+	Blocks                                int64
+	Pushed, Banned, CameBack, KnownBefore bool
+}
+
+// AddrHashes are the address hashes of a Summary with a salt.
+type AddrHashes struct {
+	// Addresses are all distinct addresses of the range (the base of the detection rate; 0 beyond the raw retention).
+	Addresses int64
+	// Items: the refused, detected, watched and blocked addresses first, then the others, at most MaxHashes; More: more
+	// addresses exist.
+	Items []AddrHash
+	More  bool
 }
 
 // addressRules are the rules of an address (never of one request): they come from the blocks with their reason.
@@ -133,8 +162,16 @@ func npmeBlock(reason string) bool {
 
 // Summary answers the Threats page for f (its From and To are replaced by the range rng: 24h, 7d or 30d ending now).
 func (s *Service) Summary(ctx context.Context, f analytics.Filter, rng string) (Summary, error) {
+	return s.SummaryHashed(ctx, f, rng, nil)
+}
+
+// SummaryHashed is Summary with the address hashes under salt (nil = none, else MinSalt to MaxSalt bytes).
+func (s *Service) SummaryHashed(ctx context.Context, f analytics.Filter, rng string, salt []byte) (Summary, error) {
 	from, to, step, err := s.window(rng)
 	if err != nil {
+		return Summary{}, err
+	}
+	if err := checkSalt(salt); err != nil {
 		return Summary{}, err
 	}
 	f.From, f.To = from, to
@@ -154,18 +191,34 @@ func (s *Service) Summary(ctx context.Context, f analytics.Filter, rng string) (
 	out.KPIs.WatchedNow = int64(len(watched))
 	out.Rules = []RuleCount{}
 	out.Raw = s.o.Analytics.InRaw(from)
-	if !out.Raw {
+	beyond := func() (Summary, error) {
+		out.Raw = false
 		out.FunnelNote = "The address-level numbers need raw request rows: the range starts before the raw retention (raw_retention_days)."
+		if salt != nil {
+			out.Hashes = addrHashes(salt, nil, false, 0, nil, watched, nil)
+		}
 		return out, nil
+	}
+	if !out.Raw {
+		return beyond()
 	}
 	raw, err := s.o.Analytics.ThreatRaw(ctx, f, topLimit)
 	if errors.Is(err, analytics.ErrOutsideRawRetention) { // the retention moved between the two checks
-		out.Raw = false
-		out.FunnelNote = "The address-level numbers need raw request rows: the range starts before the raw retention (raw_retention_days)."
-		return out, nil
+		return beyond()
 	}
 	if err != nil {
 		return Summary{}, err
+	}
+	var addrs []analytics.ThreatAddr
+	addrsMore := false
+	if salt != nil {
+		addrs, addrsMore, err = s.o.Analytics.ThreatAddrs(ctx, f, MaxHashes)
+		if errors.Is(err, analytics.ErrOutsideRawRetention) {
+			return beyond()
+		}
+		if err != nil {
+			return Summary{}, err
+		}
 	}
 	out.ASNs, out.Paths, out.UserAgents = raw.ASNs, raw.Paths, raw.UserAgents
 	out.KPIs.RejectedAddresses = &raw.RejectedAddresses
@@ -210,18 +263,85 @@ func (s *Service) Summary(ctx context.Context, f analytics.Filter, rng string) (
 	})
 	nDetected := raw.DetectedAddresses + int64(len(extra))
 	out.KPIs.DetectedAddresses = &nDetected
-	if all := raw.Addresses + int64(len(extra)); all > 0 {
+	all := raw.Addresses + int64(len(extra))
+	if all > 0 {
 		rate := float64(nDetected) / float64(all)
 		out.KPIs.DetectionRate = &rate
 	}
 
-	fn, err := s.funnel(ctx, f, blocks, more, detected, extra, watched)
+	fn, outcomes, err := s.funnel(ctx, f, blocks, more, detected, extra, watched)
 	if err != nil {
 		return Summary{}, err
 	}
 	fn.Detected = nDetected
 	out.Funnel = &fn
+	if salt != nil {
+		out.Hashes = addrHashes(salt, addrs, addrsMore, all, byRule, watched, outcomes)
+	}
 	return out, nil
+}
+
+// addrHashes joins the raw addresses (more: the query cut them at MaxHashes), the address rules of the blocks (rule →
+// targets), the watch list and the funnel outcomes per address into the hashes under salt; all is the number of
+// distinct addresses of the range.
+func addrHashes(salt []byte, addrs []analytics.ThreatAddr, more bool, all int64, byRule map[string]map[string]struct{},
+	watched []netip.Addr, outcomes map[string]blockedOutcome) *AddrHashes {
+	by := map[string]*AddrHash{}
+	get := func(key string) *AddrHash {
+		h := by[key]
+		if h == nil {
+			h = &AddrHash{}
+			by[key] = h
+		}
+		return h
+	}
+	for _, a := range addrs {
+		h := get(a.IP)
+		h.Requests, h.RefusedRequests, h.RuleHits, h.LastSeen = a.Requests, a.Refused, a.RuleHits, a.LastSeen
+		h.Rules = append(h.Rules, a.Rules...)
+	}
+	for r, set := range byRule {
+		for t := range set {
+			h := get(t)
+			h.Rules = append(h.Rules, r)
+		}
+	}
+	for _, a := range watched {
+		get(a.String()).Watched = true
+	}
+	for ip, o := range outcomes {
+		h := get(ip)
+		h.Blocks, h.Pushed, h.Banned, h.KnownBefore, h.CameBack = o.blocks, o.pushed, o.banned, o.known, o.back
+	}
+	flagged := func(h *AddrHash) bool {
+		return h.RefusedRequests > 0 || h.RuleHits > 0 || len(h.Rules) > 0 || h.Watched || h.Blocks > 0
+	}
+	keys := make([]string, 0, len(by))
+	for k := range by {
+		keys = append(keys, k)
+	}
+	slices.SortFunc(keys, func(a, b string) int {
+		x, y := by[a], by[b]
+		if fx, fy := flagged(x), flagged(y); fx != fy {
+			if fx {
+				return -1
+			}
+			return 1
+		}
+		return cmp.Or(cmp.Compare(y.RefusedRequests+y.RuleHits, x.RefusedRequests+x.RuleHits), cmp.Compare(y.Requests, x.Requests), cmp.Compare(a, b))
+	})
+	out := &AddrHashes{Addresses: all, Items: []AddrHash{}, More: more}
+	if len(keys) > MaxHashes {
+		keys, out.More = keys[:MaxHashes], true
+	}
+	for _, k := range keys {
+		h := *by[k]
+		h.Hash = addrHash(salt, k)
+		slices.Sort(h.Rules)
+		h.Rules = slices.Compact(h.Rules)
+		out.Items = append(out.Items, h)
+	}
+	return out
 }
 
 // AddressesAnswer is the answer of Addresses: From is the start of the rows read (the range start, or the start of

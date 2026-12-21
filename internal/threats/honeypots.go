@@ -3,9 +3,6 @@ package threats
 import (
 	"cmp"
 	"context"
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"net/netip"
 	"slices"
@@ -13,14 +10,10 @@ import (
 	"time"
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/analytics"
-	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/scanner"
 )
 
 // Honeypot statistics (owner UX round 2026-12-21, item 27): how well the honeypot hosts work in a range.
-
-// MaxHoneypotHashes bounds the address hashes of a honeypot statistics answer (HoneypotStats.Hashes).
-const MaxHoneypotHashes = 10000
 
 // topCountries is the length of the country lists of the honeypot statistics.
 const topCountries = 5
@@ -83,23 +76,13 @@ type HoneypotStats struct {
 	// FleetBlocked, FleetHitRealBefore and FleetSavedRequests are the same numbers for the copies of honeypot blocks of
 	// other instances (fleet:honeypot:<domain>) for addresses without an own honeypot block.
 	FleetBlocked, FleetHitRealBefore, FleetSavedRequests int64
-	// Hashes are the caught and blocked addresses (caught ones with the most hits first), at most MaxHoneypotHashes;
+	// Hashes are the caught and blocked addresses (caught ones with the most hits first), at most MaxHashes;
 	// HashesMore: more exist. Empty without a salt.
 	Hashes     []HoneypotHash
 	HashesMore bool
 	// Sampled: more than analytics.MaxHoneypotPairs (honeypot, address) pairs; BlocksSampled: more than MaxBlocked
 	// blocks in the range (the newest were used).
 	Sampled, BlocksSampled bool
-}
-
-// MinHoneypotSalt is the shortest salt Honeypots takes for the address hashes (bytes).
-const MinHoneypotSalt = 16
-
-// addrHash is the hash of a stored address text in HoneypotHash: HMAC-SHA256 with salt, first 8 bytes, hex.
-func addrHash(salt []byte, value string) string {
-	m := hmac.New(sha256.New, salt)
-	m.Write([]byte(value))
-	return hex.EncodeToString(m.Sum(nil)[:8])
 }
 
 // blockedAddr is an address a honeypot block covers: its earliest such block (unix ms), the honeypot host ("" =
@@ -111,14 +94,14 @@ type blockedAddr struct {
 }
 
 // Honeypots answers the honeypot statistics of the range rng (24h, 7d or 30d ending now) for the honeypot hosts hps.
-// salt (nil or at least MinHoneypotSalt bytes) keys the address hashes; without it the answer has no hashes.
+// salt (nil or MinSalt to MaxSalt bytes) keys the address hashes; without it the answer has no hashes.
 func (s *Service) Honeypots(ctx context.Context, hps []HoneypotHost, rng string, salt []byte) (HoneypotStats, error) {
 	from, to, _, err := s.window(rng)
 	if err != nil {
 		return HoneypotStats{}, err
 	}
-	if salt != nil && len(salt) < MinHoneypotSalt {
-		return HoneypotStats{}, &hosts.ValidationError{Field: "salt", Reason: fmt.Sprintf("must be at least %d bytes", MinHoneypotSalt)}
+	if err := checkSalt(salt); err != nil {
+		return HoneypotStats{}, err
 	}
 	out := HoneypotStats{Range: cmp.Or(rng, "24h"), To: to, Hosts: []HoneypotStat{}, Hashes: []HoneypotHash{}}
 	if start := s.o.Analytics.RawStart(); from.Before(start) {
@@ -267,8 +250,8 @@ func (s *Service) Honeypots(ctx context.Context, hps []HoneypotHost, rng string,
 		return 0
 	}
 	slices.SortFunc(keys, func(a, b string) int { return cmp.Or(cmp.Compare(hits(b), hits(a)), cmp.Compare(a, b)) })
-	if len(keys) > MaxHoneypotHashes {
-		keys, out.HashesMore = keys[:MaxHoneypotHashes], true
+	if len(keys) > MaxHashes {
+		keys, out.HashesMore = keys[:MaxHashes], true
 	}
 	for _, k := range keys {
 		h := *hashes[k]

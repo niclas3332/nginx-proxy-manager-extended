@@ -1,6 +1,7 @@
-// Pure helpers of the Threats page: the answers of several fleet instances as one. Rejections, detection and the top
-// lists are summed per key; the KPIs and the funnel are summed per instance (an address seen by two instances counts
-// twice); the address lists show the addresses that several instances saw.
+// Pure helpers of the Threats page: the answers of several fleet instances as one. Request counts (rejections, buckets,
+// the top lists) are summed per key; every distinct-address figure (KPIs, detection by rule, the funnel) is the union of
+// the instances' keyed address hashes (owner UX round 2026-12-21, item 29), so an address seen on several instances
+// counts once; the address lists show the addresses that several instances saw.
 import type { components } from "../../api/schema";
 import type { InstanceRef } from "../fleet/context";
 import type { Tagged } from "../fleet/merge";
@@ -20,6 +21,7 @@ export type ThreatProfile = components["schemas"]["ThreatProfileOutputBody"];
 export type ThreatProfileBlock = components["schemas"]["ThreatProfileBlockBody"];
 export type ThreatProfilePoint = components["schemas"]["ThreatProfilePointBody"];
 export type CSHistoryItem = components["schemas"]["CrowdsecHistoryItemBody"];
+export type ThreatHash = components["schemas"]["ThreatsHashBody"];
 
 /** Length of the summed top lists. */
 export const TOP = 10;
@@ -35,6 +37,34 @@ export type MergedFunnel = Omit<ThreatFunnel, "median_first_hit_to_block_seconds
 
 /** One row of the per-instance table: refused requests, detected and blocked addresses (null beyond the raw retention). */
 export type InstanceRow = { ref: InstanceRef; name: string; rejected: number; detected: number | null; blocked: number | null; raw: boolean };
+
+/** One address of the fleet (by its hash): the instances that list it and what it did there (counts summed). */
+export type FleetAddress = {
+  hash: string;
+  instances: { ref: InstanceRef; name: string }[];
+  requests: number;
+  refused: number;
+  ruleHits: number;
+  lastSeen: number;
+  rules: Set<string>;
+  watched: boolean;
+  blocks: number;
+  pushed: boolean;
+  banned: boolean;
+  cameBack: boolean;
+  knownBefore: boolean;
+};
+
+/** The address figures of the Threats page that the hashes count once. */
+export type Figure = "all" | "refused" | "detected" | "watched" | "funnelWatched" | "blocked" | "pushed" | "banned" | "cameBack" | "knownBefore" | "repeat";
+const FIGURES: Figure[] = ["all", "refused", "detected", "watched", "funnelWatched", "blocked", "pushed", "banned", "cameBack", "knownBefore", "repeat"];
+
+/**
+ * An instance whose addresses could not all be matched with the other instances: older (an npme version without
+ * address hashes: all its numbers are added) or cap (more than 10 000 addresses: for figures, the addresses beyond its
+ * list are added).
+ */
+export type Unmatched = { name: string; reason: "older" | "cap"; figures: (Figure | "rules")[] };
 
 export type MergedThreats = {
   from: number;
@@ -63,7 +93,150 @@ export type MergedThreats = {
   userAgents: ThreatTopItem[] | null;
   rules: ThreatRule[];
   instances: InstanceRow[];
+  /** Several instances: every address by its hash (instances with hashes only); null for one instance. */
+  fleet: Map<string, FleetAddress> | null;
+  /** Instance keys (ref ?? "local") whose answer carried hashes. */
+  hashed: Set<string>;
+  /** Instances whose addresses were added, not matched (see Unmatched). */
+  unmatched: Unmatched[];
 };
+
+const instKey = (ref: InstanceRef) => ref ?? "local";
+const n = (v: number | null | undefined) => v ?? 0;
+
+/** The figures one listed address counts for on its instance. */
+function itemFigures(h: ThreatHash): Record<Figure, boolean> {
+  const detected = (h.rules?.length ?? 0) > 0;
+  return {
+    all: n(h.requests) > 0 || detected,
+    refused: n(h.refused_requests) > 0,
+    detected,
+    watched: !!h.watched,
+    funnelWatched: !!h.watched && detected,
+    blocked: n(h.blocks) > 0,
+    pushed: !!h.pushed,
+    banned: !!h.banned,
+    cameBack: !!h.came_back,
+    knownBefore: !!h.known_to_crowdsec_before,
+    repeat: n(h.blocks) >= 2,
+  };
+}
+
+/** The figures a fleet address counts for: on any instance; repeat = blocked twice or more over the fleet. */
+function fleetFigures(a: FleetAddress, all: boolean): Record<Figure, boolean> {
+  const detected = a.rules.size > 0;
+  return {
+    all,
+    refused: a.refused > 0,
+    detected,
+    watched: a.watched,
+    funnelWatched: a.watched && detected,
+    blocked: a.blocks > 0,
+    pushed: a.pushed,
+    banned: a.banned,
+    cameBack: a.cameBack,
+    knownBefore: a.knownBefore,
+    repeat: a.blocks >= 2,
+  };
+}
+
+/** All addresses of an answer: address_hashes.addresses, else (an older npme) detected / detection rate. */
+function allAddresses(a: Threats): number {
+  if (a.address_hashes) return a.address_hashes.addresses;
+  const k = a.kpis;
+  return k.detection_rate && k.detected_addresses ? Math.round(k.detected_addresses / k.detection_rate) : 0;
+}
+
+/** The instance's own count of every figure (0 where it has none, e.g. beyond its raw retention). */
+function ownFigures(a: Threats): Record<Figure, number> {
+  const f = a.funnel;
+  return {
+    all: allAddresses(a),
+    refused: n(a.kpis.rejected_addresses),
+    detected: n(a.kpis.detected_addresses),
+    watched: a.kpis.watched_now,
+    funnelWatched: n(f?.watched),
+    blocked: n(f?.blocked),
+    pushed: n(f?.pushed),
+    banned: n(f?.banned),
+    cameBack: n(f?.came_back),
+    knownBefore: n(f?.known_to_crowdsec_before),
+    repeat: n(f?.repeat_offenders),
+  };
+}
+
+const zero = (): Record<Figure, number> => Object.fromEntries(FIGURES.map((f) => [f, 0])) as Record<Figure, number>;
+
+type FleetCounts = { figures: Record<Figure, number>; rules: Map<string, number>; fleet: Map<string, FleetAddress>; hashed: Set<string>; unmatched: Unmatched[] };
+
+/**
+ * Every distinct-address figure of several answers, each address counted once: the union of the hashes, plus what an
+ * instance counted but did not list (more than 10 000 addresses) and the whole numbers of an instance without hashes.
+ */
+export function fleetCounts(list: Tagged<Threats>[]): FleetCounts {
+  const fleet = new Map<string, FleetAddress>();
+  const inAll = new Set<string>();
+  const rest = zero();
+  const restRules = new Map<string, number>();
+  const hashed = new Set<string>();
+  const unmatched: Unmatched[] = [];
+  for (const a of list) {
+    const own = ownFigures(a);
+    const ownRules = new Map((a.detection ?? []).map((r) => [r.rule, r.addresses]));
+    const hs = a.address_hashes;
+    const listed = zero();
+    const listedRules = new Map<string, number>();
+    if (hs) {
+      hashed.add(instKey(a._instance));
+      for (const h of hs.items ?? []) {
+        const f = itemFigures(h);
+        for (const k of FIGURES) if (f[k]) listed[k]++;
+        for (const r of h.rules ?? []) listedRules.set(r, (listedRules.get(r) ?? 0) + 1);
+        if (f.all) inAll.add(h.hash);
+        let x = fleet.get(h.hash);
+        if (!x) {
+          x = { hash: h.hash, instances: [], requests: 0, refused: 0, ruleHits: 0, lastSeen: 0, rules: new Set(), watched: false, blocks: 0, pushed: false, banned: false, cameBack: false, knownBefore: false };
+          fleet.set(h.hash, x);
+        }
+        x.instances.push({ ref: a._instance, name: a._instanceName });
+        x.requests += n(h.requests);
+        x.refused += n(h.refused_requests);
+        x.ruleHits += n(h.rule_hits);
+        x.lastSeen = Math.max(x.lastSeen, n(h.last_seen));
+        for (const r of h.rules ?? []) x.rules.add(r);
+        x.watched ||= !!h.watched;
+        x.blocks += n(h.blocks);
+        x.pushed ||= !!h.pushed;
+        x.banned ||= !!h.banned;
+        x.cameBack ||= !!h.came_back;
+        x.knownBefore ||= !!h.known_to_crowdsec_before;
+      }
+    }
+    const over: (Figure | "rules")[] = [];
+    for (const k of FIGURES) {
+      const r = Math.max(0, own[k] - listed[k]);
+      rest[k] += r;
+      if (r > 0) over.push(k);
+    }
+    let ruleRest = false;
+    for (const [rule, cnt] of ownRules) {
+      const r = Math.max(0, cnt - (listedRules.get(rule) ?? 0));
+      if (r > 0) ruleRest = true;
+      restRules.set(rule, (restRules.get(rule) ?? 0) + r);
+    }
+    if (ruleRest) over.push("rules");
+    if (!hs) unmatched.push({ name: a._instanceName, reason: "older", figures: over });
+    else if (over.length > 0) unmatched.push({ name: a._instanceName, reason: "cap", figures: over });
+  }
+  const figures = { ...rest };
+  const rules = new Map(restRules);
+  for (const x of fleet.values()) {
+    const f = fleetFigures(x, inAll.has(x.hash));
+    for (const k of FIGURES) if (f[k]) figures[k]++;
+    for (const r of x.rules) rules.set(r, (rules.get(r) ?? 0) + 1);
+  }
+  return { figures, rules, fleet, hashed, unmatched };
+}
 
 const byCount = <T>(rows: T[], n: (x: T) => number, key: (x: T) => string) => rows.sort((a, b) => n(b) - n(a) || key(a).localeCompare(key(b)));
 
@@ -101,26 +274,13 @@ function sumTopItems(lists: (ThreatTopItem[] | null | undefined)[]): ThreatTopIt
   ).slice(0, TOP);
 }
 
-const sumOrNull = (vals: (number | null | undefined)[]) => (vals.some((v) => v !== null && v !== undefined) ? vals.reduce<number>((n, v) => n + (v ?? 0), 0) : null);
-
-/**
- * The detection rate of several instances: detected / all addresses, where an instance's address count is
- * detected / rate. An instance with a rate of 0 has no detected address and adds nothing it can tell.
- */
-function mergedRate(list: ThreatKPIs[]): number | null {
-  let det = 0;
-  let all = 0;
-  let any = false;
-  for (const k of list) {
-    if (k.detection_rate === null || k.detected_addresses === null) continue;
-    any = true;
-    if (k.detection_rate > 0) {
-      det += k.detected_addresses;
-      all += k.detected_addresses / k.detection_rate;
-    }
-  }
-  if (!any) return null;
-  return all > 0 ? det / all : 0;
+/** Rules with their address counts, most addresses first (zero counts left out). */
+function ruleList(m: Map<string, number>): ThreatRule[] {
+  return byCount(
+    [...m.entries()].filter(([, a]) => a > 0).map(([rule, addresses]) => ({ rule, addresses })),
+    (r) => r.addresses,
+    (r) => r.rule,
+  );
 }
 
 /** The answers of every selected instance as one (see the file comment); null without answers. */
@@ -130,14 +290,17 @@ export function mergeThreats(list: Tagged<Threats>[]): MergedThreats | null {
   const withRaw = list.filter((a) => a.raw);
   const requests = list.reduce((n, a) => n + a.requests, 0);
   const rejected = list.reduce((n, a) => n + a.kpis.rejected, 0);
-  const kpis: ThreatKPIs = several
+  const fc = several ? fleetCounts(list) : null;
+  const fig = fc?.figures;
+  const anyRaw = withRaw.length > 0;
+  const kpis: ThreatKPIs = fig
     ? {
         rejected,
         rejected_share: requests > 0 ? rejected / requests : 0,
-        rejected_addresses: sumOrNull(list.map((a) => a.kpis.rejected_addresses)),
-        detected_addresses: sumOrNull(list.map((a) => a.kpis.detected_addresses)),
-        watched_now: list.reduce((n, a) => n + a.kpis.watched_now, 0),
-        detection_rate: mergedRate(list.map((a) => a.kpis)),
+        rejected_addresses: anyRaw ? fig.refused : null,
+        detected_addresses: anyRaw ? fig.detected : null,
+        watched_now: fig.watched,
+        detection_rate: anyRaw && fig.all > 0 ? fig.detected / fig.all : null,
       }
     : list[0].kpis;
 
@@ -167,21 +330,28 @@ export function mergeThreats(list: Tagged<Threats>[]): MergedThreats | null {
   let funnel: MergedFunnel | null = null;
   const funnels = list.filter((a) => a.funnel);
   if (funnels.length > 0) {
-    const f = { detected: 0, watched: 0, blocked: 0, pushed: 0, banned: 0, came_back: 0, known_to_crowdsec_before: 0, repeat_offenders: 0 };
-    const medians: { name: string; seconds: number }[] = [];
-    for (const a of funnels) {
-      const x = a.funnel!;
-      f.detected += x.detected;
-      f.watched += x.watched;
-      f.blocked += x.blocked;
-      f.pushed += x.pushed;
-      f.banned += x.banned;
-      f.came_back += x.came_back;
-      f.known_to_crowdsec_before += x.known_to_crowdsec_before;
-      f.repeat_offenders += x.repeat_offenders;
-      if (x.median_first_hit_to_block_seconds !== null) medians.push({ name: a._instanceName, seconds: x.median_first_hit_to_block_seconds });
+    if (fig) {
+      const medians: { name: string; seconds: number }[] = [];
+      for (const a of funnels) {
+        const m = a.funnel!.median_first_hit_to_block_seconds;
+        if (m !== null) medians.push({ name: a._instanceName, seconds: m });
+      }
+      funnel = {
+        detected: fig.detected,
+        watched: fig.funnelWatched,
+        blocked: fig.blocked,
+        pushed: fig.pushed,
+        banned: fig.banned,
+        came_back: fig.cameBack,
+        known_to_crowdsec_before: fig.knownBefore,
+        repeat_offenders: fig.repeat,
+        median: null,
+        medians,
+      };
+    } else {
+      const { median_first_hit_to_block_seconds: median, ...rest } = funnels[0].funnel!;
+      funnel = { ...rest, median: median ?? null, medians: [] };
     }
-    funnel = { ...f, median: several ? null : (funnels[0].funnel!.median_first_hit_to_block_seconds ?? null), medians: several ? medians : [] };
   }
 
   const countries = new Map<string, ThreatCountry>();
@@ -209,7 +379,7 @@ export function mergeThreats(list: Tagged<Threats>[]): MergedThreats | null {
     kpis,
     buckets,
     rejections,
-    detection: withRaw.length > 0 ? sumRules(withRaw.map((a) => a.detection)) : null,
+    detection: !anyRaw ? null : fc ? ruleList(fc.rules) : sumRules(withRaw.map((a) => a.detection)),
     funnel,
     funnelNote: funnel ? "" : (first.funnel_note ?? ""),
     funnelSampled: list.some((a) => a.funnel_sampled),
@@ -226,7 +396,7 @@ export function mergeThreats(list: Tagged<Threats>[]): MergedThreats | null {
     asns: sumTopItems(list.map((a) => a.top.asns)),
     paths: sumTopItems(list.map((a) => a.top.paths)),
     userAgents: sumTopItems(list.map((a) => a.top.user_agents)),
-    rules: sumRules(list.map((a) => a.top.rules)),
+    rules: fc ? ruleList(fc.rules) : sumRules(list.map((a) => a.top.rules)),
     instances: list.map((a) => ({
       ref: a._instance,
       name: a._instanceName,
@@ -235,10 +405,13 @@ export function mergeThreats(list: Tagged<Threats>[]): MergedThreats | null {
       blocked: a.funnel ? a.funnel.blocked : null,
       raw: a.raw,
     })),
+    fleet: fc?.fleet ?? null,
+    hashed: fc?.hashed ?? new Set(),
+    unmatched: fc?.unmatched ?? [],
   };
 }
 
-/** An address that several instances saw: their names and its counts summed over them. */
+/** An address that several instances saw: their names and its counts summed over them; ip "" = not known here. */
 export type SharedAddress = {
   ip: string;
   instances: { ref: InstanceRef; name: string }[];
@@ -253,16 +426,25 @@ export type SharedAddress = {
 };
 
 /**
- * "Addresses seen on several instances": the addresses that appear in the list-threat-addresses answers of at least two
- * instances, with the instance names and the summed counts, most refused requests plus rule hits first.
+ * The fleet side of sharedAddresses: the fleet addresses by hash (MergedThreats.fleet), the hash of every listed address
+ * (hashAddresses under the page's salt) and the instances whose answer carried hashes.
  */
-export function sharedAddresses(rows: Tagged<ThreatAddress>[]): SharedAddress[] {
+export type FleetJoin = { fleet: Map<string, FleetAddress>; hashOf: Map<string, string>; hashed: Set<string> };
+
+/**
+ * "Addresses seen on several instances", most refused requests plus rule hits first. Without join: the addresses that
+ * appear in the list-threat-addresses answers of at least two instances, counts summed. With join: every fleet address
+ * (by hash) that was refused, hit a rule or was blocked and that at least two instances list, counts summed over them;
+ * the address text comes from the address lists (ip "" when no list holds it); an instance without hashes (an older
+ * npme) joins through its address list.
+ */
+export function sharedAddresses(rows: Tagged<ThreatAddress>[], join?: FleetJoin): SharedAddress[] {
   const m = new Map<string, SharedAddress>();
-  for (const r of rows) {
+  const add = (key: string, r: Tagged<ThreatAddress>) => {
     const inst = { ref: r._instance, name: r._instanceName };
-    const cur = m.get(r.ip);
+    const cur = m.get(key);
     if (!cur) {
-      m.set(r.ip, {
+      m.set(key, {
         ip: r.ip,
         instances: [inst],
         requests: r.requests,
@@ -274,7 +456,7 @@ export function sharedAddresses(rows: Tagged<ThreatAddress>[]): SharedAddress[] 
         asn: r.asn,
         asn_org: r.asn_org,
       });
-      continue;
+      return;
     }
     if (!cur.instances.some((i) => i.ref === inst.ref)) cur.instances.push(inst);
     cur.requests += r.requests;
@@ -282,10 +464,47 @@ export function sharedAddresses(rows: Tagged<ThreatAddress>[]): SharedAddress[] 
     cur.rule_hits += r.rule_hits;
     cur.first_seen = cur.first_seen && r.first_seen ? Math.min(cur.first_seen, r.first_seen) : cur.first_seen || r.first_seen;
     cur.last_seen = Math.max(cur.last_seen, r.last_seen);
+    cur.ip ||= r.ip;
     cur.country ||= r.country;
     if (!cur.asn) {
       cur.asn = r.asn;
       cur.asn_org = r.asn_org;
+    }
+  };
+  if (!join) {
+    for (const r of rows) add(r.ip, r);
+  } else {
+    for (const x of join.fleet.values()) {
+      if (x.refused + x.ruleHits === 0 && x.rules.size === 0 && x.blocks === 0) continue;
+      m.set(x.hash, {
+        ip: "",
+        instances: [...x.instances],
+        requests: x.requests,
+        rejected: x.refused,
+        rule_hits: x.ruleHits,
+        first_seen: 0,
+        last_seen: x.lastSeen,
+        country: "",
+        asn: 0,
+        asn_org: "",
+      });
+    }
+    for (const r of rows) {
+      const h = join.hashOf.get(r.ip);
+      const cur = h ? m.get(h) : undefined;
+      if (join.hashed.has(r._instance ?? "local")) {
+        // its counts are in the hash already: only the address text, country, network and first request
+        if (!cur) continue;
+        cur.ip ||= r.ip;
+        cur.country ||= r.country;
+        cur.first_seen = cur.first_seen && r.first_seen ? Math.min(cur.first_seen, r.first_seen) : cur.first_seen || r.first_seen;
+        if (!cur.asn) {
+          cur.asn = r.asn;
+          cur.asn_org = r.asn_org;
+        }
+        continue;
+      }
+      add(h ?? `ip:${r.ip}`, r);
     }
   }
   return byCount(

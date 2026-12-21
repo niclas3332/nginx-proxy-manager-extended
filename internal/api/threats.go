@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/hex"
 	"net/http"
 	"net/netip"
 	"time"
@@ -20,9 +21,15 @@ type ThreatsRangeParam struct {
 	Range string `query:"range" enum:"24h,7d,30d" default:"24h" doc:"Range ending now: 24h and 7d in hour buckets, 30d in day buckets (UTC)"`
 }
 
+// AddrSaltParam is the salt of the keyed address hashes (get-threats, get-honeypot-stats).
+type AddrSaltParam struct {
+	Salt string `query:"salt" maxLength:"128" doc:"Hex key (16 to 64 bytes) for address_hashes: each address is hashed with HMAC-SHA256 under it. Send the same random salt to every instance to count an address seen on several instances once. Without salt the answer has no address_hashes; a shorter or invalid salt is 422 invalid_input"`
+}
+
 type threatsInput struct {
 	AnalyticsFilterParams
 	ThreatsRangeParam
+	AddrSaltParam
 }
 
 type threatsKPIsBody struct {
@@ -116,7 +123,29 @@ type threatsOutput struct {
 		FunnelNote    string              `json:"funnel_note,omitempty" doc:"Why funnel is absent"`
 		FunnelSampled bool                `json:"funnel_sampled" doc:"true when more than 10 000 blocks were created in the range: the newest 10 000 were joined"`
 		Top           threatsTopBody      `json:"top"`
+		AddressHashes *threatsHashesBody  `json:"address_hashes,omitempty" doc:"Only with salt: the addresses as keyed hashes, so a fleet view that sends one salt to every instance counts an address seen on several instances once (refused and detected addresses, watched, every funnel step, detection by rule). Beyond the raw retention only the watched addresses"`
 	}
+}
+
+type threatsHashesBody struct {
+	Addresses int64             `json:"addresses" doc:"All distinct addresses of the range (the base of detection_rate); 0 beyond the raw retention"`
+	Items     []threatsHashBody `json:"items" doc:"The refused, detected, watched and blocked addresses first (most refused requests plus rule hits first), then the others by requests; at most 10 000"`
+	More      bool              `json:"more" doc:"More than 10 000 addresses: the rest is left out of items"`
+}
+
+type threatsHashBody struct {
+	Hash                  string   `json:"hash" doc:"The first 8 bytes of HMAC-SHA256 under salt of the stored full address (or of the range of an address-rule range block), hex"`
+	Requests              int64    `json:"requests,omitempty" doc:"Its requests in the range (raw rows)"`
+	RefusedRequests       int64    `json:"refused_requests,omitempty" doc:"Its refused requests; > 0 = a refused address"`
+	RuleHits              int64    `json:"rule_hits,omitempty" doc:"Its requests with a rule hit"`
+	LastSeen              int64    `json:"last_seen,omitempty" doc:"Its last request (unix ms)"`
+	Rules                 []string `json:"rules,omitempty" doc:"The rules that detected it (request rules from the raw rows, address rules from the blocks); not empty = a detected address"`
+	Watched               bool     `json:"watched,omitempty" doc:"On the scanner's watch list now"`
+	Blocks                int64    `json:"blocks,omitempty" doc:"Its npme blocks of the range (funnel: blocked by npme; 2 or more = a repeat offender)"`
+	Pushed                bool     `json:"pushed,omitempty" doc:"Funnel: pushed to CrowdSec"`
+	Banned                bool     `json:"banned,omitempty" doc:"Funnel: banned by CrowdSec"`
+	CameBack              bool     `json:"came_back,omitempty" doc:"Funnel: came back after a block ended"`
+	KnownToCrowdSecBefore bool     `json:"known_to_crowdsec_before,omitempty" doc:"Funnel: known to CrowdSec before its first block of the range"`
 }
 
 type threatAddressesInput struct {
@@ -262,7 +291,7 @@ func registerThreats(h huma.API, d Deps) {
 			"KPIs, the scanner detection (distinct addresses per rule), the block conversion funnel (detected → watched → blocked by npme → pushed to CrowdSec → " +
 			"banned by CrowdSec → came back; address level, raw retention only) and the top hosts, countries, autonomous systems, paths, user agents and rules. " +
 			"Takes the analytics filters (from and to are replaced by range). Every class and rule can be opened in the request list with filter=blocked:is:<class> " +
-			"or filter=rule:is:<rule>. " + access,
+			"or filter=rule:is:<rule>. With salt the answer adds address_hashes (see salt) for a fleet view that counts each address once. " + access,
 	}, OpMeta{Scope: authz.ScopeLogsRead}, func(ctx context.Context, in *threatsInput) (*threatsOutput, error) {
 		svc, err := threatsAccess(ctx, d)
 		if err != nil {
@@ -273,7 +302,11 @@ func registerThreats(h huma.API, d Deps) {
 		if err != nil {
 			return nil, err
 		}
-		sum, err := svc.Summary(ctx, f, in.Range)
+		salt, err := addrSalt(in.Salt)
+		if err != nil {
+			return nil, err
+		}
+		sum, err := svc.SummaryHashed(ctx, f, in.Range, salt)
 		if err != nil {
 			return nil, analyticsQueryError(ctx, d, f, err)
 		}
@@ -327,6 +360,14 @@ func registerThreats(h huma.API, d Deps) {
 		}
 		b.Top.ASNs, b.Top.Paths, b.Top.UserAgents = topItems(sum.ASNs), topItems(sum.Paths), topItems(sum.UserAgents)
 		b.Top.Rules = ruleBodies(sum.Rules)
+		if hs := sum.Hashes; hs != nil {
+			b.AddressHashes = &threatsHashesBody{Addresses: hs.Addresses, Items: make([]threatsHashBody, len(hs.Items)), More: hs.More}
+			for i, x := range hs.Items {
+				b.AddressHashes.Items[i] = threatsHashBody{Hash: x.Hash, Requests: x.Requests, RefusedRequests: x.RefusedRequests, RuleHits: x.RuleHits,
+					LastSeen: x.LastSeen, Rules: x.Rules, Watched: x.Watched, Blocks: x.Blocks, Pushed: x.Pushed, Banned: x.Banned, CameBack: x.CameBack,
+					KnownToCrowdSecBefore: x.KnownBefore}
+			}
+		}
 		return out, nil
 	})
 
@@ -408,6 +449,18 @@ func registerThreats(h huma.API, d Deps) {
 		b.Returns = p.Returns
 		return out, nil
 	})
+}
+
+// addrSalt decodes the salt parameter of the address hashes: "" = none, else 16 to 64 bytes in hex (422 invalid_input).
+func addrSalt(s string) ([]byte, error) {
+	if s == "" {
+		return nil, nil
+	}
+	salt, err := hex.DecodeString(s)
+	if err != nil || len(salt) < threats.MinSalt || len(salt) > threats.MaxSalt {
+		return nil, invalidAnalyticsInput("salt", "must be 16 to 64 bytes in hex (32 to 128 hex characters)")
+	}
+	return salt, nil
 }
 
 // unixMS is t in unix ms, 0 for the zero time.

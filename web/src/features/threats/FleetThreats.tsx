@@ -1,3 +1,4 @@
+import { useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 import { Link } from "react-router";
 import { Card, CardContent, CardHeader } from "../../components/ui/card";
@@ -7,23 +8,44 @@ import { countryName } from "../analytics/isoNumeric";
 import type { AnalyticsState } from "../analytics/state";
 import { listPath } from "../fleet/instance";
 import type { Tagged } from "../fleet/merge";
-import { REFUSED, requestsHref, RULE_HIT, type ThreatRange } from "./api";
+import { ADDRESS_LIMIT, REFUSED, requestsHref, RULE_HIT, type ThreatRange } from "./api";
+import { hashAddresses } from "./addrHash";
 import { sharedAddresses, type MergedThreats, type ThreatAddress } from "./merge";
 import { ProfileLink } from "./ProfileLink";
 
-
-
 /**
  * The fleet view of the Threats page (All on a controller): refused requests, detected and blocked addresses per
- * instance, and the addresses that several instances saw. rawText: "Only inside the raw retention (…)".
+ * instance, and the addresses that several instances saw (by the address hashes under salt; the address text comes
+ * from the address lists). rawText: "Only inside the raw retention (…)".
  */
-export function FleetThreats({ data, addresses, state, range, rawText }: { data: MergedThreats; addresses: Tagged<ThreatAddress>[]; state: AnalyticsState; range: ThreatRange; rawText: string }) {
-  const shared = useMemo(() => sharedAddresses(addresses), [addresses]);
+export function FleetThreats({
+  data,
+  addresses,
+  salt,
+  state,
+  range,
+  rawText,
+}: {
+  data: MergedThreats;
+  addresses: Tagged<ThreatAddress>[];
+  salt: string;
+  state: AnalyticsState;
+  range: ThreatRange;
+  rawText: string;
+}) {
+  const ips = useMemo(() => [...new Set(addresses.map((a) => a.ip))].sort(), [addresses]);
+  const hashes = useQuery({ queryKey: ["threat-address-hashes", salt, ips], queryFn: () => hashAddresses(salt, ips), staleTime: Infinity, enabled: data.fleet !== null });
+  const all = useMemo(
+    () => sharedAddresses(addresses, data.fleet && hashes.data ? { fleet: data.fleet, hashOf: hashes.data, hashed: data.hashed } : undefined),
+    [addresses, data.fleet, data.hashed, hashes.data],
+  );
+  const shared = all.filter((a) => a.ip);
+  const unknown = all.length - shared.length;
   const link = "text-accent hover:underline";
   return (
     <div className="grid gap-4 xl:grid-cols-2">
       <Card>
-        <CardHeader title="Per instance" description="Each instance counts its own addresses; an address seen by two instances counts on both." />
+        <CardHeader title="Per instance" description="Each instance's own numbers. The totals above count an address seen on several instances once." />
         <CardContent>
           <Table>
             <THead>
@@ -76,11 +98,14 @@ export function FleetThreats({ data, addresses, state, range, rawText }: { data:
         </CardContent>
       </Card>
       <Card>
-        <CardHeader title="Addresses seen on several instances" description="Refused or rule-hit addresses that at least two instances saw in the range, counts summed" />
-        <CardContent>
-          {shared.length === 0 ? (
+        <CardHeader
+          title="Addresses seen on several instances"
+          description={`${formatNumber(all.length)} refused, rule-hit or blocked ${all.length === 1 ? "address" : "addresses"} that at least two instances saw in the range, counts summed`}
+        />
+        <CardContent className="space-y-2">
+          {all.length === 0 ? (
             <p className="py-4 text-center text-[13px] text-muted">No address reached more than one instance.</p>
-          ) : (
+          ) : shared.length === 0 ? null : (
             <Table>
               <THead>
                 <tr>
@@ -110,6 +135,12 @@ export function FleetThreats({ data, addresses, state, range, rawText }: { data:
                 ))}
               </TBody>
             </Table>
+          )}
+          {unknown > 0 && (
+            <p className="text-xs text-muted">
+              {formatNumber(unknown)} more {unknown === 1 ? "address is" : "addresses are"} in this count but not in the table: no instance has {unknown === 1 ? "it" : "them"} among its{" "}
+              {ADDRESS_LIMIT} top addresses, so the page does not know the address text (instances send only keyed hashes).
+            </p>
           )}
         </CardContent>
       </Card>

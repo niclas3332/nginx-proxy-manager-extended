@@ -4574,7 +4574,7 @@ export interface paths {
         };
         /**
          * Get the threat numbers
-         * @description The requests npme refused on purpose by block class over time (from the hour or day rollups, so 30d works beyond the raw retention), KPIs, the scanner detection (distinct addresses per rule), the block conversion funnel (detected → watched → blocked by npme → pushed to CrowdSec → banned by CrowdSec → came back; address level, raw retention only) and the top hosts, countries, autonomous systems, paths, user agents and rules. Takes the analytics filters (from and to are replaced by range). Every class and rule can be opened in the request list with filter=blocked:is:<class> or filter=rule:is:<rule>. Needs logs:read and analytics:read on all resources; 503 analytics_unavailable without analytics storage.
+         * @description The requests npme refused on purpose by block class over time (from the hour or day rollups, so 30d works beyond the raw retention), KPIs, the scanner detection (distinct addresses per rule), the block conversion funnel (detected → watched → blocked by npme → pushed to CrowdSec → banned by CrowdSec → came back; address level, raw retention only) and the top hosts, countries, autonomous systems, paths, user agents and rules. Takes the analytics filters (from and to are replaced by range). Every class and rule can be opened in the request list with filter=blocked:is:<class> or filter=rule:is:<rule>. With salt the answer adds address_hashes (see salt) for a fleet view that counts each address once. Needs logs:read and analytics:read on all resources; 503 analytics_unavailable without analytics storage.
          */
         get: operations["get-threats"];
         put?: never;
@@ -13281,6 +13281,58 @@ export interface components {
              */
             watched: number;
         };
+        ThreatsHashBody: {
+            /** @description Funnel: banned by CrowdSec */
+            banned?: boolean;
+            /**
+             * Format: int64
+             * @description Its npme blocks of the range (funnel: blocked by npme; 2 or more = a repeat offender)
+             */
+            blocks?: number;
+            /** @description Funnel: came back after a block ended */
+            came_back?: boolean;
+            /** @description The first 8 bytes of HMAC-SHA256 under salt of the stored full address (or of the range of an address-rule range block), hex */
+            hash: string;
+            /** @description Funnel: known to CrowdSec before its first block of the range */
+            known_to_crowdsec_before?: boolean;
+            /**
+             * Format: int64
+             * @description Its last request (unix ms)
+             */
+            last_seen?: number;
+            /** @description Funnel: pushed to CrowdSec */
+            pushed?: boolean;
+            /**
+             * Format: int64
+             * @description Its refused requests; > 0 = a refused address
+             */
+            refused_requests?: number;
+            /**
+             * Format: int64
+             * @description Its requests in the range (raw rows)
+             */
+            requests?: number;
+            /**
+             * Format: int64
+             * @description Its requests with a rule hit
+             */
+            rule_hits?: number;
+            /** @description The rules that detected it (request rules from the raw rows, address rules from the blocks); not empty = a detected address */
+            rules?: string[] | null;
+            /** @description On the scanner's watch list now */
+            watched?: boolean;
+        };
+        ThreatsHashesBody: {
+            /**
+             * Format: int64
+             * @description All distinct addresses of the range (the base of detection_rate); 0 beyond the raw retention
+             */
+            addresses: number;
+            /** @description The refused, detected, watched and blocked addresses first (most refused requests plus rule hits first), then the others by requests; at most 10 000 */
+            items: components["schemas"]["ThreatsHashBody"][] | null;
+            /** @description More than 10 000 addresses: the rest is left out of items */
+            more: boolean;
+        };
         ThreatsHostBody: {
             /** @description Host ID; _ is the default server */
             host_id: string;
@@ -13330,6 +13382,8 @@ export interface components {
              * @example https://example.com/api/v1/schemas/ThreatsOutputBody.json
              */
             readonly $schema?: string;
+            /** @description Only with salt: the addresses as keyed hashes, so a fleet view that sends one salt to every instance counts an address seen on several instances once (refused and detected addresses, watched, every funnel step, detection by rule). Beyond the raw retention only the watched addresses */
+            address_hashes?: components["schemas"]["ThreatsHashesBody"];
             /** @description Requests, refused requests and rule hits of every bucket */
             buckets: components["schemas"]["ThreatsBucketBody"][] | null;
             /** @description Distinct addresses per rule; null beyond the raw retention */
@@ -25583,6 +25637,8 @@ export interface operations {
                 filter?: string[] | null;
                 /** @description Range ending now: 24h and 7d in hour buckets, 30d in day buckets (UTC) */
                 range?: "24h" | "7d" | "30d";
+                /** @description Hex key (16 to 64 bytes) for address_hashes: each address is hashed with HMAC-SHA256 under it. Send the same random salt to every instance to count an address seen on several instances once. Without salt the answer has no address_hashes; a shorter or invalid salt is 422 invalid_input */
+                salt?: string;
             };
             header?: never;
             path?: never;

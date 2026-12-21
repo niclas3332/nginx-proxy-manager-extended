@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"encoding/hex"
 	"net/http"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -78,7 +77,7 @@ func honeypotNumbers(n threats.HoneypotNumbers) honeypotNumbersBody {
 
 type honeypotStatsInput struct {
 	ThreatsRangeParam
-	Salt string `query:"salt" maxLength:"128" doc:"Hex key (16 to 64 bytes) for address_hashes: each address is hashed with HMAC-SHA256 under it. Send the same random salt to every instance to count an address seen on several instances once. Without salt the answer has no address_hashes; a shorter or invalid salt is 422 invalid_input"`
+	AddrSaltParam
 }
 
 func registerHoneypots(h huma.API, d Deps) {
@@ -96,11 +95,9 @@ func registerHoneypots(h huma.API, d Deps) {
 		if err != nil {
 			return nil, err
 		}
-		var salt []byte
-		if in.Salt != "" {
-			if salt, err = hex.DecodeString(in.Salt); err != nil || len(salt) < threats.MinHoneypotSalt || len(salt) > 64 {
-				return nil, invalidAnalyticsInput("salt", "must be 16 to 64 bytes in hex (32 to 128 hex characters)")
-			}
+		salt, err := addrSalt(in.Salt)
+		if err != nil {
+			return nil, err
 		}
 		all, err := d.Proxy.ListHosts(ctx)
 		if err != nil {
