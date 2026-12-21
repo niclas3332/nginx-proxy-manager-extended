@@ -129,6 +129,7 @@ export function StatusPagesTab({ adding, onAddingChange }: { adding: boolean; on
       updated: { value: (p) => Date.parse(p.updated_at), desc: true },
     },
     initial: { sort: { key: "name", dir: "asc" } },
+    url: "sp.",
   });
 
   if (!canRead) {

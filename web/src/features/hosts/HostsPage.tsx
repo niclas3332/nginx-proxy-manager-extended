@@ -427,6 +427,7 @@ export function HostsPage() {
     groups,
     sorts,
     initial,
+    url: true,
   });
 
   // The dialogs sit outside the row providers, so they get the instance of the host they act on.

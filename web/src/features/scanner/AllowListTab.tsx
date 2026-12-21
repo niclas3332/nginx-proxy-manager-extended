@@ -158,6 +158,7 @@ function AllowTable({ rows, instances, showInstance, canWrite, readOnly }: { row
       list: (e) => sourceLabels[e.row.source] ?? e.row.source,
     },
     groups: [{ key: "list", label: "Group by list", value: (e) => sourceLabels[e.row.source] ?? e.row.source }, ...(showInstance ? [g.instanceGroup] : [])],
+    url: "al.",
   });
   return (
     <div>

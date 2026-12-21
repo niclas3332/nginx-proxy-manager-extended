@@ -180,6 +180,7 @@ export function CertificatesPage() {
       ...(showInstance ? [g.instanceGroup] : []),
     ],
     initial: { sort: { key: "state", dir: "asc" } },
+    url: true,
   });
 
   return (

@@ -216,3 +216,49 @@ export function applyTable<T>(
 export function isFiltering(state: TableState): boolean {
   return state.query.trim() !== "" || Object.values(state.filters).some((v) => v.length > 0);
 }
+
+/**
+ * Reads a table state from URL parameters (prefix p): <p>q = search, <p>sort = key or -key (descending), <p>group =
+ * grouping key ("none" = no grouping when the start state has one), <p>f.<filter key> = chosen values (repeated;
+ * one empty value = none chosen). Absent search, sort, group or filter = the start state's.
+ */
+export function readTableState(params: URLSearchParams, p: string, start: TableState): TableState {
+  // A filter without a parameter keeps its start values; an empty parameter (f.kind=) means "none chosen".
+  const filters: Record<string, string[]> = { ...start.filters };
+  const fp = `${p}f.`;
+  for (const k of new Set(params.keys())) {
+    if (k.startsWith(fp)) filters[k.slice(fp.length)] = params.getAll(k).filter((v) => v !== "");
+  }
+  const sortRaw = params.get(`${p}sort`);
+  let sort = start.sort;
+  if (sortRaw === "none") sort = null;
+  else if (sortRaw) sort = sortRaw.startsWith("-") ? { key: sortRaw.slice(1), dir: "desc" } : { key: sortRaw, dir: "asc" };
+  const groupRaw = params.get(`${p}group`);
+  const group = groupRaw === null ? start.group : groupRaw === "none" ? null : groupRaw;
+  return { query: params.get(`${p}q`) ?? start.query, filters, sort, group };
+}
+
+/**
+ * Writes a table state into URL parameters (prefix p), leaving other parameters alone; values equal to the start
+ * state are left out, so a table in its start state adds nothing to the URL.
+ */
+export function writeTableState(params: URLSearchParams, p: string, state: TableState, start: TableState): URLSearchParams {
+  const out = new URLSearchParams(params);
+  const fp = `${p}f.`;
+  for (const k of new Set(out.keys())) if (k.startsWith(fp)) out.delete(k);
+  const same = (a: string[] = [], b: string[] = []) => a.length === b.length && a.every((v, i) => v === b[i]);
+  for (const key of new Set([...Object.keys(state.filters), ...Object.keys(start.filters)])) {
+    const values = state.filters[key] ?? [];
+    if (same(values, start.filters[key])) continue;
+    if (values.length === 0) out.set(`${fp}${key}`, "");
+    for (const v of values) out.append(`${fp}${key}`, v);
+  }
+  if (state.query) out.set(`${p}q`, state.query);
+  else out.delete(`${p}q`);
+  const sameSort = state.sort?.key === start.sort?.key && state.sort?.dir === start.sort?.dir;
+  if (sameSort) out.delete(`${p}sort`);
+  else out.set(`${p}sort`, state.sort ? `${state.sort.dir === "desc" ? "-" : ""}${state.sort.key}` : "none");
+  if (state.group === start.group) out.delete(`${p}group`);
+  else out.set(`${p}group`, state.group ?? "none");
+  return out;
+}

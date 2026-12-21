@@ -374,6 +374,7 @@ function BlocksTable({
       ...(showInstance ? [g.instanceGroup] : []),
     ],
     initial: { sort: { key: state === "released" ? "ends" : "created", dir: "desc" } },
+    url: true,
   });
   const cols = 6 + (showInstance ? 1 : 0) + (actions ? 1 : 0);
   return (
@@ -726,6 +727,7 @@ function WatchingTable({
     },
     groups: showInstance ? [{ key: "instance", label: "Group by instance", value: (s) => ({ key: s._instance ?? "local", name: s._instanceName }) }] : [],
     initial: { sort: { key: "hits", dir: "desc" } },
+    url: "w.",
   });
   return (
     <>

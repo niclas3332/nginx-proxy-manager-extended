@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { applyTable, compareValues, emptyTableState, filterOptions, groupRows, matchesQuery, nextSort, sortRows, type FilterDef } from "./dataTable";
+import { applyTable, compareValues, emptyTableState, filterOptions, groupRows, matchesQuery, nextSort, readTableState, sortRows, writeTableState, type FilterDef } from "./dataTable";
 
 type Row = { name: string; hits: number | null; tags: string[]; kind: string };
 
@@ -92,5 +92,35 @@ describe("groups", () => {
       ["proxy", "PROXY", ["Alpha", "host10"]],
       ["site", "SITE", ["host2"]],
     ]);
+  });
+});
+
+describe("URL state", () => {
+  const start = { ...emptyTableState, sort: { key: "created", dir: "desc" as const } };
+  test("a start state adds nothing; other parameters stay", () => {
+    const p = writeTableState(new URLSearchParams("instance=b"), "", start, start);
+    expect(p.toString()).toBe("instance=b");
+  });
+  test("round trip of search, filters, sort and grouping", () => {
+    const state = { query: "203.0", filters: { source: ["fleet", "manual"], reason: [] }, sort: { key: "hits", dir: "asc" as const }, group: "reason" };
+    const p = writeTableState(new URLSearchParams("instance=b&b.q=x"), "b.", state, start);
+    expect(p.get("instance")).toBe("b");
+    expect(p.getAll("b.f.source")).toEqual(["fleet", "manual"]);
+    const back = readTableState(p, "b.", start);
+    expect(back).toEqual({ ...state, filters: { source: ["fleet", "manual"] } });
+  });
+  test("start filters (deep links) stay until changed; clearing them is kept", () => {
+    const linked = { ...start, filters: { kind: ["proxy"] } };
+    expect(readTableState(new URLSearchParams(), "", linked).filters).toEqual({ kind: ["proxy"] });
+    const p = writeTableState(new URLSearchParams(), "", { ...linked, filters: { kind: [] } }, linked);
+    expect(p.toString()).toBe("f.kind=");
+    expect(readTableState(p, "", linked).filters).toEqual({ kind: [] });
+  });
+  test("no sort and no grouping are kept when the start state has them", () => {
+    const withGroup = { ...start, group: "state" };
+    const p = writeTableState(new URLSearchParams(), "", { ...withGroup, sort: null, group: null }, withGroup);
+    expect(p.get("sort")).toBe("none");
+    expect(p.get("group")).toBe("none");
+    expect(readTableState(p, "", withGroup)).toMatchObject({ sort: null, group: null });
   });
 });

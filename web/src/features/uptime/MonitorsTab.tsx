@@ -179,6 +179,7 @@ export function MonitorsTab() {
     groups,
     sorts,
     initial,
+    url: true,
   });
 
   const clearHost = () =>

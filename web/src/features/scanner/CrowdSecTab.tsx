@@ -142,6 +142,7 @@ function DecisionsTable({ rows, showInstance, readOnly, instances }: { rows: Tag
       { key: "applied", label: "Group by applied", value: (e) => (e.row.applied ? "Applied" : "Not applied") },
       ...(showInstance ? [g.instanceGroup] : []),
     ],
+    url: "cs.",
   });
   if (rows.length === 0) {
     return <p className="rounded-xl border border-dashed border-line px-4 py-6 text-center text-sm text-muted">No decisions match.</p>;

@@ -1,11 +1,14 @@
 import { ArrowDown, ArrowUp, ArrowUpDown, Search, X } from "lucide-react";
 import { useState, type ComponentProps, type ReactElement, type ReactNode } from "react";
+import { useSearchParams } from "react-router";
 import { cn } from "../../lib/cn";
 import {
   applyTable,
   emptyTableState,
   isFiltering,
   nextSort,
+  readTableState,
+  writeTableState,
   type FilterCount,
   type FilterDef,
   type GroupDef,
@@ -34,11 +37,18 @@ export type { FilterDef, GroupDef, SortDef, SearchFields, Sortable } from "../..
  *      <Table><THead><tr><SortTH table={table} sortKey="name">Name</SortTH>…</tr></THead>
  *        <TBody><DataTableRows table={table} colSpan={5} row={(r) => <TR key={r.id}>…</TR>} /></TBody></Table>
  *      {table.empty && <NoMatch table={table} what="certificates" />}
- * State lives in the component (not in the URL); Clear resets search and filters, sort and grouping stay.
+ * State lives in the component, or with url in the URL (so it survives a detail page and the Back button). Clear
+ * resets search and filters, sort and grouping stay.
  */
 export type DataTableOptions<T> = TableConfig<T> & {
   /** Start state, for example a default sort { sort: { key: "created", dir: "desc" } } or a default grouping. */
   initial?: Partial<TableState>;
+  /**
+   * Keeps search, filters, sort and grouping in the URL (replacing the history entry, never one per keystroke): true =
+   * parameters q, sort, group, f.<filter>; a text = those names with that prefix (two tables on one page, e.g. "b.").
+   * Use it for the main table of a page.
+   */
+  url?: boolean | string;
 };
 
 export type DataTableModel<T> = {
@@ -70,8 +80,17 @@ export type DataTableModel<T> = {
 
 /** State and result of a data table over rows (undefined = not loaded yet, treated as no rows). */
 export function useDataTable<T>(rows: readonly T[] | undefined, options: DataTableOptions<T>): DataTableModel<T> {
-  const { initial, ...config } = options;
-  const [state, setState] = useState<TableState>(() => ({ ...emptyTableState, ...initial }));
+  const { initial, url, ...config } = options;
+  const start: TableState = { ...emptyTableState, ...initial };
+  const [local, setLocal] = useState<TableState>(start);
+  const [params, setParams] = useSearchParams();
+  const prefix = typeof url === "string" ? url : "";
+  const inUrl = url !== undefined && url !== false;
+  const state = inUrl ? readTableState(params, prefix, start) : local;
+  const setState = (fn: (s: TableState) => TableState) => {
+    if (!inUrl) setLocal(fn);
+    else setParams((p) => writeTableState(p, prefix, fn(readTableState(p, prefix, start)), start), { replace: true });
+  };
   const [folded, setFolded] = useState<Set<string>>(() => new Set());
   const list = rows ?? [];
   const result = applyTable(list, config, state);
@@ -296,6 +315,7 @@ export function DataTable<T>({
   groups,
   sorts,
   initial,
+  url,
   label,
   placeholder,
   what,
@@ -310,6 +330,8 @@ export function DataTable<T>({
   groups?: GroupDef<T>[];
   sorts?: Record<string, SortDef<T>>;
   initial?: Partial<TableState>;
+  /** Keep the state in the URL (see DataTableOptions.url). */
+  url?: boolean | string;
   /** Accessible name of the search box, e.g. "Search certificates". */
   label: string;
   placeholder?: string;
@@ -321,7 +343,7 @@ export function DataTable<T>({
 }) {
   const columnSorts: Record<string, SortDef<T>> = { ...sorts };
   for (const c of columns) if (c.sort) columnSorts[c.key] = c.sort;
-  const table = useDataTable(rows, { search, filters, groups, sorts: columnSorts, initial });
+  const table = useDataTable(rows, { search, filters, groups, sorts: columnSorts, initial, url });
   return (
     <div>
       <DataTableToolbar table={table} label={label} placeholder={placeholder}>
