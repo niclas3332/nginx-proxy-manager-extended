@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 import { Link } from "react-router";
 import { Card, CardContent, CardHeader } from "../../components/ui/card";
+import { SkeletonRows } from "../../components/ui/skeleton";
 import { Table, TBody, TD, TH, THead, TR } from "../../components/ui/table";
 import { formatDateTime, formatNumber } from "../../lib/format";
 import { countryName } from "../analytics/isoNumeric";
@@ -100,10 +101,12 @@ export function FleetThreats({
       <Card>
         <CardHeader
           title="Addresses seen on several instances"
-          description={`${formatNumber(all.length)} refused, rule-hit or blocked ${all.length === 1 ? "address" : "addresses"} that at least two instances saw in the range, counts summed`}
+          description={data.addressPending ? "Refused, rule-hit or blocked addresses that at least two instances saw in the range, counts summed" : `${formatNumber(all.length)} refused, rule-hit or blocked ${all.length === 1 ? "address" : "addresses"} that at least two instances saw in the range, counts summed`}
         />
         <CardContent className="space-y-2">
-          {all.length === 0 ? (
+          {data.addressPending ? (
+            <SkeletonRows rows={3} />
+          ) : all.length === 0 ? (
             <p className="py-4 text-center text-[13px] text-muted">No address reached more than one instance.</p>
           ) : shared.length === 0 ? null : (
             <Table>

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { hashAddresses } from "./addrHash";
-import { mergeThreats, sharedAddresses, type ThreatAddress, type ThreatHash, type Threats } from "./merge";
+import { currentSets, mergeThreats, sharedAddresses, type ThreatAddress, type ThreatHash, type Threats } from "./merge";
 
 // Under All every distinct-address figure is the union of the instances' keyed address hashes (owner UX round
 // 2026-12-21, item 29); an instance without hashes (older npme) or over the cap adds its numbers.
@@ -97,6 +97,34 @@ describe("mergeThreats with separate hash sets", () => {
     const only = mergeThreats([tag(fresh(a), null, "A"), tag(fresh(b), "b", "B")], [tag(a, null, "A")])!;
     expect(only.unmatched.map((u) => [u.name, u.reason])).toEqual([["B", "missing"]]);
     expect(only.kpis.rejected_addresses).toBe(1 + 50); // x from A's hashes + B's own count, added
+  });
+});
+
+describe("hash sets of another key", () => {
+  const sets = [tag(a, null, "A"), tag(b, "b", "B")];
+  const fresh = [tag({ ...a, address_hashes: undefined }, null, "A"), tag({ ...b, address_hashes: undefined }, "b", "B")];
+
+  it("uses sets only for the counts' own key (range, filters, salt)", () => {
+    expect(currentSets("k7d", { key: "k7d", data: sets })).toBe(sets);
+    expect(currentSets("k7d", { key: "k24h", data: sets })).toBe("pending");
+    expect(currentSets("k7d", null)).toBe("pending");
+    expect(currentSets(null, { key: "k7d", data: sets })).toBe("pending"); // the counts on screen are of an earlier key
+    expect(currentSets("k7d", null, true)).toEqual([]);
+  });
+
+  it("leaves every address figure empty while pending, never numbers of another key; request counts stay", () => {
+    const m = mergeThreats(fresh, currentSets("k7d", { key: "k24h", data: sets }))!;
+    expect(m.addressPending).toBe(true);
+    expect(m.kpis.rejected).toBe(20);
+    expect([m.kpis.rejected_addresses, m.kpis.detected_addresses, m.kpis.detection_rate]).toEqual([null, null, null]);
+    expect(m.detection).toBeNull();
+    expect(m.funnel).toBeNull();
+    expect(m.rules).toEqual([]);
+    expect(m.fleet).toBeNull();
+    expect(m.unmatched).toEqual([]);
+    expect(mergeThreats(fresh, currentSets("k7d", { key: "k7d", data: sets }))!.addressPending).toBe(false);
+    // one instance needs no hashes: its own numbers
+    expect(mergeThreats([fresh[0]], "pending")!.kpis.rejected_addresses).toBe(1);
   });
 });
 

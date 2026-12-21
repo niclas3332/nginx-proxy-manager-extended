@@ -39,6 +39,11 @@ export function useThreats(s: AnalyticsState, enabled: boolean) {
   return useLiveFleet<Threats>("get-threats", query, pickOne<Threats>, { key: qk.analyticsQuery("threats", query), selection: filterSelection(s.filters), enabled, ...common });
 }
 
+/** The key of the Threats answers for s and salt: range, filters and salt (see currentSets). */
+export function threatsKey(s: AnalyticsState, salt: string): string {
+  return JSON.stringify([threatParams(s), salt]);
+}
+
 /** How often the address hashes are asked again (also their stale time; the controller keeps them as long). */
 export const HASH_INTERVAL = 5 * 60_000;
 

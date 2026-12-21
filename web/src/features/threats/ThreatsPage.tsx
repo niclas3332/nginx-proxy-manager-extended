@@ -26,12 +26,12 @@ import type { InstanceRef } from "../fleet/instance";
 import { useFleetInstances, useSelection, type Selection } from "../fleet/lists";
 import { analyticsSettingsQuery } from "../hosts/api";
 import { AnalyticsOff } from "../settings/AnalyticsSettingsForm";
-import { REFUSED, requestsHref, RULE_HIT, THREAT_RANGES, threatRange, threatRangeNames, useThreatAddresses, useThreatHashes, useThreats, type ThreatRange } from "./api";
+import { REFUSED, requestsHref, RULE_HIT, THREAT_RANGES, threatRange, threatRangeNames, useThreatAddresses, useThreatHashes, useThreats, threatsKey, type ThreatRange } from "./api";
 import { FleetThreats } from "./FleetThreats";
 import { Funnel } from "./Funnel";
 import { REQUEST_RULES, ruleLabel } from "./labels";
 import { newSalt } from "./addrHash";
-import { mergeThreats, retentionText, type Figure, type MergedThreats, type ThreatTopItem, type Unmatched } from "./merge";
+import { currentSets, mergeThreats, retentionText, type Figure, type MergedThreats, type ThreatTopItem, type Unmatched } from "./merge";
 import { AddressLinksMenu } from "./AddressLinks";
 import { ProfileLink } from "./ProfileLink";
 import { RejectionsChart } from "./RejectionsChart";
@@ -77,7 +77,16 @@ function useRawText(refs: InstanceRef[]): string {
 }
 
 /** A count that opens the request list (href), or a muted dash with the raw retention text when it is null. */
-function Num({ value, href, rawText, format = formatNumber }: { value: number | null | undefined; href?: string; rawText: string; format?: (n: number) => string }) {
+/** Title of an address figure while the address hashes of the instances are loading. */
+const PENDING_TEXT = "Loading the address numbers of every instance";
+
+function Num({ value, href, rawText, format = formatNumber, pending }: { value: number | null | undefined; href?: string; rawText: string; format?: (n: number) => string; pending?: boolean }) {
+  if (pending)
+    return (
+      <span className="text-muted" title={PENDING_TEXT}>
+        …
+      </span>
+    );
   if (value === null || value === undefined)
     return (
       <span className="text-muted" title={rawText}>
@@ -95,17 +104,18 @@ function Num({ value, href, rawText, format = formatNumber }: { value: number | 
 
 function Tiles({ data, href, watchedHref, rawText }: { data: MergedThreats; href: (conds: Cond[]) => string; watchedHref: string; rawText: string }) {
   const k = data.kpis;
+  const p = data.addressPending;
   const tiles: { label: string; help: string; value: ReactNode }[] = [
     { label: "Refused requests", help: "Requests npme refused on purpose (every reason below)", value: <Num value={k.rejected} href={href([REFUSED])} rawText={rawText} /> },
     { label: "Share of all requests", help: "Refused requests / all requests of the range", value: <Num value={k.rejected_share} href={href([REFUSED])} rawText={rawText} format={formatPercent} /> },
-    { label: "Refused addresses", help: "Distinct full addresses with a refused request", value: <Num value={k.rejected_addresses} href={href([REFUSED])} rawText={rawText} /> },
+    { label: "Refused addresses", help: "Distinct full addresses with a refused request", value: <Num value={k.rejected_addresses} href={href([REFUSED])} rawText={rawText} pending={p} /> },
     {
       label: "Detected addresses",
       help: "Distinct addresses with a rule hit, or a many-404s, host-sweep or rate-limit block",
-      value: <Num value={k.detected_addresses} href={href([RULE_HIT])} rawText={rawText} />,
+      value: <Num value={k.detected_addresses} href={href([RULE_HIT])} rawText={rawText} pending={p} />,
     },
-    { label: "Detection rate", help: "Detected addresses / all distinct addresses of the range", value: <Num value={k.detection_rate} href={href([RULE_HIT])} rawText={rawText} format={formatPercent} /> },
-    { label: "Watched now", help: "Addresses on the scanner's watch list now (Blocked IPs → Watching)", value: <Num value={k.watched_now} href={watchedHref} rawText={rawText} /> },
+    { label: "Detection rate", help: "Detected addresses / all distinct addresses of the range", value: <Num value={k.detection_rate} href={href([RULE_HIT])} rawText={rawText} format={formatPercent} pending={p} /> },
+    { label: "Watched now", help: "Addresses on the scanner's watch list now (Blocked IPs → Watching)", value: <Num value={k.watched_now} href={watchedHref} rawText={rawText} pending={p} /> },
   ];
   return (
     <Card aria-label="Totals" className="overflow-hidden">
@@ -172,7 +182,9 @@ function Detection({ data, href, blockedHref, rawText }: { data: MergedThreats; 
     <Card>
       <CardHeader title="Detection by rule" description="Distinct addresses per blocking rule" />
       <CardContent>
-        {rules === null ? (
+        {data.addressPending ? (
+          <Skeleton className="h-32 w-full" title={PENDING_TEXT} />
+        ) : rules === null ? (
           <p className="py-4 text-center text-[13px] text-muted">{rawText}.</p>
         ) : rules.length === 0 ? (
           <p className="py-4 text-center text-[13px] text-muted">No address hit a rule in this range.</p>
@@ -404,15 +416,19 @@ function ThreatsContent() {
   // One salt for the life of the page: the same for every instance and every refetch (so the cache keeps working).
   const [salt] = useState(newSalt);
   const q = useThreats(state, true);
-  // Under All the address hashes come in their own, rarer query (up to about 1.5 MB per instance, every 5 minutes);
-  // the address figures wait for them. A failed hash query counts every instance as missing.
+  // Under All the address hashes come in their own, rarer query (up to about 1.5 MB per instance, every 5 minutes).
+  // The merge uses them only when they and the counts belong to the same key (range, filters, salt): an answer kept
+  // from an earlier key (placeholder) never mixes with the counts; meanwhile the address figures show as loading. A
+  // failed hash query names every instance as missing.
   const h = useThreatHashes(state, all, salt);
-  const hashData = h.query.data;
+  const key = threatsKey(state, salt);
+  const countsKey = q.query.isPlaceholderData ? null : key;
+  const hashData = h.query.isPlaceholderData ? undefined : h.query.data;
   const hashFailed = h.query.isError;
   const data = useMemo(() => {
-    const sets = all ? (hashData ?? (hashFailed ? [] : undefined)) : undefined;
-    return all && sets === undefined ? null : mergeThreats(q.query.data ?? [], sets);
-  }, [all, hashData, hashFailed, q.query.data]);
+    const sets = all ? currentSets(countsKey, hashData ? { key, data: hashData } : null, hashFailed) : undefined;
+    return mergeThreats(q.query.data ?? [], sets);
+  }, [all, countsKey, key, hashData, hashFailed, q.query.data]);
   const rawText = useRawText(useMemo(() => (data?.instances ?? []).filter((i) => !i.raw).map((i) => i.ref), [data]));
 
   const change = useCallback(
@@ -489,7 +505,9 @@ function ThreatsContent() {
                 <Card>
                   <CardHeader title="Block conversion" description="Addresses from detection to a CrowdSec ban" />
                   <CardContent>
-                    {data.funnel ? (
+                    {data.addressPending ? (
+                      <Skeleton className="h-48 w-full" title={PENDING_TEXT} />
+                    ) : data.funnel ? (
                       <Funnel funnel={data.funnel} sampled={data.funnelSampled} several={data.several} links={{ detected: href([RULE_HIT]), blocked: blockedHref, crowdsec: "/crowdsec" }} />
                     ) : (
                       <p className="py-4 text-center text-[13px] text-muted">{rawText}.</p>

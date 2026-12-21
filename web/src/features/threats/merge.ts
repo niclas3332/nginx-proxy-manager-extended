@@ -99,7 +99,26 @@ export type MergedThreats = {
   hashed: Set<string>;
   /** Instances whose addresses were added, not matched (see Unmatched). */
   unmatched: Unmatched[];
+  /**
+   * Several instances, and the address hashes for the counts' range, filters and salt are not there yet: the address
+   * figures (KPIs, detection, funnel, rules) are left empty, never taken from another key.
+   */
+  addressPending: boolean;
 };
+
+/** The hash answers of one query key (range, filters and salt, see threatsKey). */
+export type HashSets = { key: string; data: Tagged<Threats>[] };
+
+/**
+ * The hash answers to merge with the counts of countsKey (null = the counts on screen belong to an earlier key): sets
+ * only when they were fetched for that same key; [] when the hash query failed (every instance is named as missing);
+ * else "pending".
+ */
+export function currentSets(countsKey: string | null, sets: HashSets | null, failed = false): Tagged<Threats>[] | "pending" {
+  if (countsKey === null) return "pending";
+  if (sets && sets.key === countsKey) return sets.data;
+  return failed ? [] : "pending";
+}
 
 const instKey = (ref: InstanceRef) => ref ?? "local";
 const n = (v: number | null | undefined) => v ?? 0;
@@ -290,17 +309,24 @@ function ruleList(m: Map<string, number>): ThreatRule[] {
   );
 }
 
-/** The answers of every selected instance as one (see the file comment; sets: see fleetCounts); null without answers. */
-export function mergeThreats(list: Tagged<Threats>[], sets?: Tagged<Threats>[]): MergedThreats | null {
+/**
+ * The answers of every selected instance as one (see the file comment; sets: see fleetCounts, "pending" = the hash
+ * answers of this key are not there yet, see addressPending); null without answers.
+ */
+export function mergeThreats(list: Tagged<Threats>[], hashSets?: Tagged<Threats>[] | "pending"): MergedThreats | null {
   if (list.length === 0) return null;
   const several = list.length > 1;
+  const pending = several && hashSets === "pending";
+  const sets = hashSets === "pending" ? undefined : hashSets;
   const withRaw = list.filter((a) => a.raw);
   const requests = list.reduce((n, a) => n + a.requests, 0);
   const rejected = list.reduce((n, a) => n + a.kpis.rejected, 0);
-  const fc = several ? fleetCounts(list, sets) : null;
+  const fc = several && !pending ? fleetCounts(list, sets) : null;
   const fig = fc?.figures;
   const anyRaw = withRaw.length > 0;
-  const kpis: ThreatKPIs = fig
+  const kpis: ThreatKPIs = pending
+    ? { rejected, rejected_share: requests > 0 ? rejected / requests : 0, rejected_addresses: null, detected_addresses: null, watched_now: 0, detection_rate: null }
+    : fig
     ? {
         rejected,
         rejected_share: requests > 0 ? rejected / requests : 0,
@@ -336,7 +362,7 @@ export function mergeThreats(list: Tagged<Threats>[], sets?: Tagged<Threats>[]):
 
   let funnel: MergedFunnel | null = null;
   const funnels = list.filter((a) => a.funnel);
-  if (funnels.length > 0) {
+  if (funnels.length > 0 && !pending) {
     if (fig) {
       const medians: { name: string; seconds: number }[] = [];
       for (const a of funnels) {
@@ -386,9 +412,9 @@ export function mergeThreats(list: Tagged<Threats>[], sets?: Tagged<Threats>[]):
     kpis,
     buckets,
     rejections,
-    detection: !anyRaw ? null : fc ? ruleList(fc.rules) : sumRules(withRaw.map((a) => a.detection)),
+    detection: !anyRaw || pending ? null : fc ? ruleList(fc.rules) : sumRules(withRaw.map((a) => a.detection)),
     funnel,
-    funnelNote: funnel ? "" : (first.funnel_note ?? ""),
+    funnelNote: funnel || pending ? "" : (first.funnel_note ?? ""),
     funnelSampled: list.some((a) => a.funnel_sampled),
     hosts: byCount(
       hosts,
@@ -403,7 +429,7 @@ export function mergeThreats(list: Tagged<Threats>[], sets?: Tagged<Threats>[]):
     asns: sumTopItems(list.map((a) => a.top.asns)),
     paths: sumTopItems(list.map((a) => a.top.paths)),
     userAgents: sumTopItems(list.map((a) => a.top.user_agents)),
-    rules: fc ? ruleList(fc.rules) : sumRules(list.map((a) => a.top.rules)),
+    rules: pending ? [] : fc ? ruleList(fc.rules) : sumRules(list.map((a) => a.top.rules)),
     instances: list.map((a) => ({
       ref: a._instance,
       name: a._instanceName,
@@ -415,6 +441,7 @@ export function mergeThreats(list: Tagged<Threats>[], sets?: Tagged<Threats>[]):
     fleet: fc?.fleet ?? null,
     hashed: fc?.hashed ?? new Set(),
     unmatched: fc?.unmatched ?? [],
+    addressPending: pending,
   };
 }
 
