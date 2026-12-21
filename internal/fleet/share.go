@@ -185,12 +185,15 @@ type ShareSet struct {
 }
 
 // CopyState is one copy an instance holds: kind, controller ID and the hash of the copied content. UsedBy lists the
-// domains of the local hosts that use a certificate or access list copy (empty for the other kinds).
+// domains of the local hosts that use a certificate or access list copy (empty for the other kinds). LocalID is the ID
+// of the copy on the instance (certificates, DNS credentials, access lists, channels, rules and subscriptions; empty for
+// the other kinds and from an older instance), so the controller UI can pick the copy right after sharing.
 type CopyState struct {
 	Kind     string   `json:"kind"`
 	OriginID string   `json:"origin_id"`
 	Hash     string   `json:"hash"`
 	UsedBy   []string `json:"used_by,omitempty"`
+	LocalID  string   `json:"local_id,omitempty"`
 }
 
 // CopyRef names a copy to delete.
@@ -1203,7 +1206,7 @@ func (a *ShareApplier) State(ctx context.Context) ([]CopyState, []string, error)
 	out := []CopyState{}
 	for _, kind := range a.kinds() {
 		for _, c := range m[kind] {
-			out = append(out, CopyState{Kind: kind, OriginID: c.OriginID, Hash: c.Hash, UsedBy: l.used(kind, c.LocalID)})
+			out = append(out, CopyState{Kind: kind, OriginID: c.OriginID, Hash: c.Hash, UsedBy: l.used(kind, c.LocalID), LocalID: c.LocalID})
 		}
 	}
 	if cp, ok, err := a.readAllowCopy(ctx); err != nil {

@@ -8184,6 +8184,8 @@ export interface components {
             status: components["schemas"]["FleetShareStatusBody"][] | null;
         };
         FleetShareStatusBody: {
+            /** @description ID of the copy on the instance (with copied): the ID a host, certificate or rule there uses */
+            copy_id?: string;
             instance_id: string;
             /** @description Name of the instance */
             name: string;

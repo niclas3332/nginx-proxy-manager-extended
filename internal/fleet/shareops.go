@@ -57,6 +57,7 @@ type ShareInstanceStatus struct {
 	Status           string // copied|pending|skipped|not_shared|offline
 	Reason           string // skip text of the instance, or why the object cannot be shared
 	UsedBy           []string
+	CopyID           string // ID of the copy on the instance (set with copied, when the instance reported it)
 }
 
 // ShareView is an object with its share choice and its state on every instance.
@@ -182,7 +183,7 @@ func (s *Service) views(ctx context.Context, c *Controller, objs []ShareObject, 
 				// the instance listed the item as skipped (an update failed): the copy is outdated
 				is.Status, is.Reason = ShareSkipped, reason
 			case have:
-				is.Status, is.Reason = ShareCopied, reason
+				is.Status, is.Reason, is.CopyID = ShareCopied, reason, cp.LocalID
 			case reason != "":
 				is.Status, is.Reason = ShareSkipped, reason
 			default:

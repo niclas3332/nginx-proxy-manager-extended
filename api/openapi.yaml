@@ -6107,6 +6107,9 @@ components:
     FleetShareStatusBody:
       additionalProperties: false
       properties:
+        copy_id:
+          description: "ID of the copy on the instance (with copied): the ID a host, certificate or rule there uses"
+          type: string
         instance_id:
           type: string
         name:

@@ -21,6 +21,7 @@ type fleetShareStatusBody struct {
 	Status     string   `json:"status" enum:"copied,pending,skipped,not_shared,offline" doc:"copied: the instance holds the copy; pending: shared, not copied yet; skipped: the instance could not take it (reason); not_shared: not shared with this instance; offline: shared, the instance is not connected or runs another npme version (no sync)"`
 	Reason     string   `json:"reason,omitempty" doc:"Why the instance skipped the object (also set on copied when the copy keeps an older name)"`
 	UsedBy     []string `json:"used_by" doc:"Domains of the hosts on the instance that use the copy (certificates and access lists, state of the last sync)"`
+	CopyID     string   `json:"copy_id,omitempty" doc:"ID of the copy on the instance (with copied): the ID a host, certificate or rule there uses"`
 }
 
 type fleetShareBody struct {
@@ -97,7 +98,7 @@ func fleetShareOut(v fleet.ShareView) fleetShareBody {
 		Status: make([]fleetShareStatusBody, 0, len(v.Status))}
 	for _, s := range v.Status {
 		b.Status = append(b.Status, fleetShareStatusBody{InstanceID: s.InstanceID, Name: s.Name, Status: s.Status, Reason: s.Reason,
-			UsedBy: orEmpty(s.UsedBy)})
+			UsedBy: orEmpty(s.UsedBy), CopyID: s.CopyID})
 	}
 	return b
 }

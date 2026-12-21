@@ -19,6 +19,9 @@ import { toProblem } from "../../lib/problem";
 import { StaleNote, useStaleGuard } from "../../lib/useStaleGuard";
 import { useCan } from "../auth/useMe";
 import { useInstance } from "../fleet/instance";
+import { fleetIdOf } from "../fleet/fleetPick";
+import { SharingProgress } from "../fleet/FleetPickNotes";
+import { useFleetOffers, useFleetResolve } from "../fleet/useFleetPick";
 import { RunsOnBody } from "../fleet/listUtil";
 import { useHosts, type Host } from "../hosts/api";
 import {
@@ -136,6 +139,10 @@ function RuleForm({
   const form = useForm<Values>({ defaultValues: toValues(rule) });
   const [problem, setProblem] = useState<Problem | null>(null);
   const [pending, setPending] = useState(false);
+  // On another fleet instance the controller's channels are offered too: the save shares the chosen ones first.
+  const fleet = useFleetOffers<NotifyChannel>("notify_channel", channels);
+  const resolve = useFleetResolve();
+  const [sharing, setSharing] = useState<string | null>(null);
   const guard = useStaleGuard(
     form,
     rule?.updated_at,
@@ -146,9 +153,9 @@ function RuleForm({
     () => (problem ? placeErrors(problem) : null),
     [problem],
   );
-  const [eventTypes, hostIds] = useWatch({
+  const [eventTypes, hostIds, watchedChannels] = useWatch({
     control: form.control,
-    name: ["eventTypes", "hostIds"],
+    name: ["eventTypes", "hostIds", "channelIds"],
   });
   const deletedHosts = hostIds.length - existingHosts(hostIds, hosts).length;
   const hadHosts = (rule?.host_ids ?? []).length > 0;
@@ -171,12 +178,16 @@ function RuleForm({
     setProblem(null);
     setPending(true);
     try {
+      const channelIds: string[] = [];
+      for (const c of v.channelIds) channelIds.push(await resolve("notify_channel", c, setSharing));
+      setSharing(null);
+      if (channelIds.some((c, i) => c !== v.channelIds[i])) form.setValue("channelIds", channelIds);
       const saved = await saveRule(
         {
           name: v.name.trim(),
           event_types: v.eventTypes,
           host_ids: hostScoped ? v.hostIds : [],
-          channel_ids: v.channelIds,
+          channel_ids: channelIds,
           repeat_minutes: Number(v.repeat),
           quiet_start: v.quietStart,
           quiet_end: v.quietEnd,
@@ -193,6 +204,7 @@ function RuleForm({
     } catch (e) {
       setProblem(toProblem(e));
     } finally {
+      setSharing(null);
       setPending(false);
     }
   });
@@ -337,7 +349,7 @@ function RuleForm({
               role="group"
               className="max-h-40 space-y-2.5 overflow-y-auto rounded-lg border border-line p-3"
             >
-              {channels.length === 0 && (
+              {channels.length === 0 && fleet.offers.length === 0 && (
                 <p className="text-sm text-muted">Add a channel first.</p>
               )}
               {channels.map((c) => (
@@ -349,6 +361,28 @@ function RuleForm({
                   checked={field.value.includes(c.id)}
                   onChange={(on) =>
                     field.onChange(toggle(field.value, c.id, on))
+                  }
+                />
+              ))}
+              {fleet.offers.length > 0 && (
+                <p className="pt-1 text-xs font-medium text-muted">{fleet.group}</p>
+              )}
+              {fleet.offers.map((o) => (
+                <CheckRow
+                  key={o.item.id}
+                  id={`ch-${o.item.id}`}
+                  label={o.item.name}
+                  hint={
+                    o.reason ??
+                    ([o.item.enabled ? "" : "Disabled", o.shared ? "already shared, its copy is on the way" : ""]
+                      .filter(Boolean)
+                      .join(" · ") ||
+                      undefined)
+                  }
+                  checked={field.value.includes(o.item.id)}
+                  disabled={Boolean(o.reason)}
+                  onChange={(on) =>
+                    field.onChange(toggle(field.value, o.item.id, on))
                   }
                 />
               ))}
@@ -405,6 +439,13 @@ function RuleForm({
         </p>
       </div>
 
+      {watchedChannels.some((c) => fleetIdOf(c) !== null) && (
+        <p className="text-[13px] text-muted">
+          Channels from {fleet.controllerName} are shared with {fleet.instanceName} when you save; the copies are
+          read-only and stay shared (change them on {fleet.controllerName}).
+        </p>
+      )}
+      <SharingProgress text={sharing} />
       <ProblemAlert problem={placed?.alert ?? null} fields={[]} />
       <DialogFooter>
         <DialogClose asChild>

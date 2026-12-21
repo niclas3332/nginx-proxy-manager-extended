@@ -1,7 +1,7 @@
 import { CircleCheck, FileUp, Plus, X } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { Controller, useForm, useWatch, type FieldPath } from "react-hook-form";
-import type { Problem } from "../../api/client";
+import { ApiError, type Problem } from "../../api/client";
 import { FormField } from "../../components/FormField";
 import { ListInput } from "../../components/ListInput";
 import { ProblemAlert } from "../../components/ProblemAlert";
@@ -17,9 +17,12 @@ import { fieldErrors, toProblem } from "../../lib/problem";
 import { StaleNote, useStaleGuard } from "../../lib/useStaleGuard";
 import { useCan } from "../auth/useMe";
 import { useInstance } from "../fleet/instance";
+import { fleetIdOf, onlyUnknownCredential } from "../fleet/fleetPick";
+import { SharedOnSaveNote, SharingProgress } from "../fleet/FleetPickNotes";
+import { useFleetOffers, useFleetResolve } from "../fleet/useFleetPick";
 import { DNSCredentialDialog } from "../dns-credentials/DNSCredentialDialog";
-import { useDNSCredentials, useDNSProviders } from "../dns-credentials/api";
-import { credentialOptions } from "../dns-credentials/options";
+import { useDNSCredentials, useDNSProviders, type DNSCredential } from "../dns-credentials/api";
+import { credentialOptions, fleetCredentialOptions } from "../dns-credentials/options";
 import { saveCertificate, useCertificateList, type Certificate, type CertificateInput } from "./api";
 
 export type Source = "acme" | "custom";
@@ -277,6 +280,10 @@ export function CertificateForm({
   const [checkedFor, setCheckedFor] = useState<number | null>(null);
   const checked = checkedFor !== null && checkedFor === fingerprint(all);
   const [pending, setPending] = useState<"check" | "save" | null>(null);
+  // On another fleet instance the controller's DNS credentials are offered too; the save shares the chosen one first.
+  const fleetCreds = useFleetOffers<DNSCredential>("dns_credential", creds.data);
+  const resolve = useFleetResolve();
+  const [sharing, setSharing] = useState<string | null>(null);
   const guard = useStaleGuard(form, cert?.updated_at, () => toForm(cert, source), pending === "save");
   const formRef = useRef<HTMLFormElement>(null);
   const wildcard = domains.some(isWildcard);
@@ -298,8 +305,22 @@ export function CertificateForm({
         setCheckedFor(null);
         setPending(dryRun ? "check" : "save");
         try {
-          const r = await saveCertificate(toBody(v, source), id, dryRun, inst);
-          if (dryRun) setCheckedFor(fingerprint(v));
+          let body = toBody(v, source);
+          const fleetCred = fleetIdOf(body.dns_credential_id ?? "");
+          if (fleetCred !== null && dryRun) body = { ...body, dns_credential_id: fleetCred };
+          else if (fleetCred !== null) {
+            // shares the controller's credential with this instance and orders with its copy
+            const copy = await resolve("dns_credential", body.dns_credential_id ?? "", setSharing);
+            setSharing(null);
+            form.setValue("dns_credential_id", copy);
+            body = { ...body, dns_credential_id: copy };
+          }
+          const r = await saveCertificate(body, id, dryRun, inst).catch((e: unknown) => {
+            // the instance does not know the controller's credential before the share: everything else passed
+            if (dryRun && fleetCred !== null && e instanceof ApiError && onlyUnknownCredential(e.problem)) return null;
+            throw e;
+          });
+          if (dryRun || !r) setCheckedFor(fingerprint(v));
           else {
             // The saved version is the new start; the stored PEM and key are not kept in the form.
             form.reset(toForm(r.certificate, source));
@@ -308,6 +329,7 @@ export function CertificateForm({
         } catch (e) {
           setProblem(toProblem(e));
         } finally {
+          setSharing(null);
           setPending(null);
         }
       },
@@ -315,7 +337,10 @@ export function CertificateForm({
     );
 
   // Working logins first; each option says whether the login works and which other certificates use it.
-  const credOptions = credentialOptions(creds.data ?? [], providers.data ?? [], allCerts.data ?? [], id);
+  const credOptions = [
+    ...credentialOptions(creds.data ?? [], providers.data ?? [], allCerts.data ?? [], id),
+    ...fleetCredentialOptions(fleetCreds.offers, providers.data ?? [], fleetCreds.group),
+  ];
 
   return (
     <form
@@ -435,6 +460,9 @@ export function CertificateForm({
                           </Button>
                         )}
                       </div>
+                      {fleetIdOf(field.value) !== null && (
+                        <SharedOnSaveNote what="DNS credential" controllerName={fleetCreds.controllerName} instanceName={fleetCreds.instanceName} />
+                      )}
                       {creds.data?.find((c) => c.id === field.value)?.check.state === "invalid" && (
                         <p role="alert" className="text-[13px] text-danger">
                           This login did not work at its last test: orders with it fail. Choose another one or fix it on the DNS credentials page.
@@ -549,19 +577,22 @@ export function CertificateForm({
 
       {!readOnly && (
         <div className="sticky bottom-0 z-10 -mx-4 flex flex-wrap items-center justify-end gap-2 border-t border-line bg-canvas/95 px-4 py-3 backdrop-blur sm:mx-0 sm:rounded-xl sm:border sm:bg-surface/95">
-          <p
-            role="status"
-            className={cn("mr-auto flex items-center gap-1.5 text-[13px]", checked ? "text-ok" : "hidden text-muted sm:flex")}
-          >
-            {checked ? (
-              <>
-                <CircleCheck className="size-4" aria-hidden />
-                Looks good
-              </>
-            ) : (
-              "Check tests the input without saving."
-            )}
-          </p>
+          <SharingProgress text={sharing} className="mr-auto" />
+          {!sharing && (
+            <p
+              role="status"
+              className={cn("mr-auto flex items-center gap-1.5 text-[13px]", checked ? "text-ok" : "hidden text-muted sm:flex")}
+            >
+              {checked ? (
+                <>
+                  <CircleCheck className="size-4" aria-hidden />
+                  Looks good
+                </>
+              ) : (
+                "Check tests the input without saving."
+              )}
+            </p>
+          )}
           {cancel}
           <Button
             variant="secondary"

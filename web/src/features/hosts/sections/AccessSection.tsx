@@ -9,6 +9,9 @@ import { useCan } from "../../auth/useMe";
 import { SettingsDialog } from "../../settings/SettingsDialog";
 import { FormField } from "../../../components/FormField";
 import { Select, type SelectOption } from "../../../components/ui/select";
+import { fleetIdOf, offerOption } from "../../fleet/fleetPick";
+import { SharedOnSaveNote } from "../../fleet/FleetPickNotes";
+import { useFleetOffers } from "../../fleet/useFleetPick";
 import type { AccessList } from "../api";
 import { hasSecurityHeaders } from "../model";
 import { errorOf, Section, SwitchField, type HostFormApi } from "./fields";
@@ -35,6 +38,8 @@ export function AccessSection({
   const [crowdsec, setCrowdsec] = useState(false);
   const current = form.watch("access_list_id");
   const kind = form.watch("kind");
+  // On another fleet instance the controller's access lists are offered too (shared on save).
+  const fleet = useFleetOffers<AccessList>("access_list", accessLists);
   const options: SelectOption[] = [
     {
       value: none,
@@ -46,8 +51,9 @@ export function AccessSection({
       label: a.name,
       description: describe(a),
     })),
+    ...fleet.offers.map((o) => offerOption(o, fleet.group, describe)),
   ];
-  if (current && !accessLists.some((a) => a.id === current))
+  if (current && !options.some((o) => o.value === current))
     options.push({
       value: current,
       label: "Unknown access list",
@@ -88,6 +94,9 @@ export function AccessSection({
           </FormField>
         )}
       />
+      {fleetIdOf(current) !== null && (
+        <SharedOnSaveNote what="access list" controllerName={fleet.controllerName} instanceName={fleet.instanceName} />
+      )}
       {can("hosts:write", "*") && (
         <div className="-mt-2">
           <Button variant="ghost" size="sm" onClick={() => setAdding(true)}>

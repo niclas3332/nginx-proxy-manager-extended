@@ -16,8 +16,11 @@ import {
 } from "../../../lib/certs";
 import { useCan } from "../../auth/useMe";
 import { DNSCredentialDialog } from "../../dns-credentials/DNSCredentialDialog";
-import { useDNSCredentials, useDNSProviders } from "../../dns-credentials/api";
-import { credentialOptions } from "../../dns-credentials/options";
+import { useDNSCredentials, useDNSProviders, type DNSCredential } from "../../dns-credentials/api";
+import { credentialOptions, fleetCredentialOptions } from "../../dns-credentials/options";
+import { fleetIdOf, offerOption } from "../../fleet/fleetPick";
+import { SharedOnSaveNote } from "../../fleet/FleetPickNotes";
+import { useFleetOffers } from "../../fleet/useFleetPick";
 import { hasSecurityHeaders, hasWildcard, type SecurityHeaders } from "../model";
 import { errorOf, Section, SwitchField, type HostFormApi } from "./fields";
 
@@ -58,6 +61,18 @@ const securityHeaderOptions: {
   },
 ];
 
+/** Option text of a certificate: whether it covers all domains, its domains, state and test mode. */
+function describeCert(c: Certificate, match: boolean, now: number): string {
+  return [
+    match ? "Covers all domains" : "",
+    (c.domains ?? []).join(", ") || "no domains",
+    stateText[certState(c, now)],
+    c.staging ? "test certificate" : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
 /**
  * Options of the certificate select: "No certificate" (withNone), the certificates that cover all domains (best
  * first, marked), the inline Let's Encrypt order (withNew), then the other certificates.
@@ -74,14 +89,7 @@ function certOptions(
   const opt = (c: Certificate, match: boolean): SelectOption => ({
     value: c.id,
     label: c.name,
-    description: [
-      match ? "Covers all domains" : "",
-      (c.domains ?? []).join(", ") || "no domains",
-      stateText[certState(c, now)],
-      c.staging ? "test certificate" : "",
-    ]
-      .filter(Boolean)
-      .join(" · "),
+    description: describeCert(c, match, now),
   });
   const hasDomains = domains.some((d) => d.trim() !== "");
   return [
@@ -118,6 +126,8 @@ function NewCertFields({
   const providers = useDNSProviders();
   const [addCred, setAddCred] = useState(false);
   const [fixCred, setFixCred] = useState(false);
+  // On another fleet instance the controller's DNS credentials are offered too (shared on save).
+  const fleetCreds = useFleetOffers<DNSCredential>("dns_credential", creds.data);
   const challenge = form.watch("new_cert.challenge");
   const credId = form.watch("new_cert.dns_credential_id");
   const wildcard = hasWildcard(domains);
@@ -188,7 +198,10 @@ function NewCertFields({
                 <Select
                   value={field.value}
                   onValueChange={field.onChange}
-                  options={credentialOptions(creds.data ?? [], providers.data ?? [], certificates)}
+                  options={[
+                    ...credentialOptions(creds.data ?? [], providers.data ?? [], certificates),
+                    ...fleetCredentialOptions(fleetCreds.offers, providers.data ?? [], fleetCreds.group),
+                  ]}
                   placeholder={creds.isPending ? "Loading…" : "Choose a DNS credential"}
                 />
               </FormField>
@@ -201,6 +214,9 @@ function NewCertFields({
             </div>
           )}
         />
+      )}
+      {dns && fleetIdOf(credId) !== null && (
+        <SharedOnSaveNote what="DNS credential" controllerName={fleetCreds.controllerName} instanceName={fleetCreds.instanceName} />
       )}
       {dns && broken && (
         <p role="alert" className="flex flex-wrap items-center gap-2 text-[13px] text-danger">
@@ -251,7 +267,10 @@ export function TLSSection({
   const ordering = form.watch("new_cert.on");
   const hsts = form.watch("tls.hsts");
   const domains = form.watch("domains") ?? [];
-  const chosen = certificates.find((c) => c.id === certId);
+  // On another fleet instance the controller's certificates are offered too (shared on save).
+  const fleetCerts = useFleetOffers<Certificate>("certificate", certsError ? undefined : certificates);
+  const fleetUsable = fleetCerts.offers.filter((o) => !o.reason).map((o) => o.item);
+  const chosen = certificates.find((c) => c.id === certId) ?? fleetUsable.find((c) => c.id === certId);
   const known = chosen !== undefined;
   // With a pending order the host gets a certificate on save, so the HTTPS switches may be turned on already.
   const hasCert = certId !== "" || ordering;
@@ -259,9 +278,17 @@ export function TLSSection({
   const uncovered = chosen ? uncoveredDomains(chosen.domains ?? [], domains) : [];
   const [now] = useState(() => Date.now());
   const matching = matchingCertificates(certificates, domains, now);
-  const best = !certId && !ordering ? matching[0] : undefined;
+  const fleetMatching = matchingCertificates(fleetUsable, domains, now);
+  const fleetMatchIds = new Set(fleetMatching.map((c) => c.id));
+  const best = !certId && !ordering ? (matching[0] ?? fleetMatching[0]) : undefined;
+  const bestFromFleet = best !== undefined && fleetIdOf(best.id) !== null;
   const withNew = !admin && can("certs:write");
-  const options = certOptions(certificates, matching, domains, now, !admin, withNew);
+  const options = [
+    ...certOptions(certificates, matching, domains, now, !admin, withNew),
+    ...[...fleetCerts.offers]
+      .sort((a, b) => Number(fleetMatchIds.has(b.item.id)) - Number(fleetMatchIds.has(a.item.id)))
+      .map((o) => offerOption(o, fleetCerts.group, (c) => describeCert(c, fleetMatchIds.has(c.id), now))),
+  ];
   if (certId && !known)
     options.push({
       value: certId,
@@ -345,7 +372,8 @@ export function TLSSection({
           className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-accent/30 bg-accent-soft/60 px-3.5 py-2.5 text-[13px]"
         >
           <span className="min-w-0 flex-1">
-            Matching certificate: <span className="font-medium">{best.name}</span> (
+            Matching certificate{bestFromFleet ? ` on ${fleetCerts.controllerName}` : ""}:{" "}
+            <span className="font-medium">{best.name}</span> (
             <span className="font-mono wrap-anywhere">{(best.domains ?? []).join(", ")}</span>)
           </span>
           <Button
@@ -356,6 +384,9 @@ export function TLSSection({
             Use it
           </Button>
         </div>
+      )}
+      {fleetIdOf(certId) !== null && (
+        <SharedOnSaveNote what="certificate" controllerName={fleetCerts.controllerName} instanceName={fleetCerts.instanceName} />
       )}
       {ordering && withNew && (
         <NewCertFields form={form} domains={domains} certificates={certificates} />

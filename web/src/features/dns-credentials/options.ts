@@ -1,5 +1,6 @@
 import type { SelectOption } from "../../components/ui/select";
 import type { Certificate } from "../../lib/certs";
+import { offerOption, type FleetOffer } from "../fleet/fleetPick";
 import type { DNSCredential, DNSProvider } from "./api";
 
 const credStateText = { ok: "works", invalid: "does not work", untested: "not tested" } as const;
@@ -27,4 +28,11 @@ export function credentialOptions(
         description: [providers.find((p) => p.code === c.provider)?.name ?? c.provider, credStateText[c.check.state], used].join(" · "),
       };
     });
+}
+
+/** Options of the controller's DNS credentials offered on another instance (useFleetOffers), under group. */
+export function fleetCredentialOptions(offers: FleetOffer<DNSCredential>[], providers: DNSProvider[], group: string): SelectOption[] {
+  return offers.map((o) =>
+    offerOption(o, group, (c) => [providers.find((p) => p.code === c.provider)?.name ?? c.provider, credStateText[c.check.state]].join(" · ")),
+  );
 }

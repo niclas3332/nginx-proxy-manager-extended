@@ -18,6 +18,10 @@ import { StaleNote, useStaleGuard } from "../../lib/useStaleGuard";
 import { useApps } from "../apps/api";
 import { useCan, useMe } from "../auth/useMe";
 import { useInstance, useListPath } from "../fleet/instance";
+import { fleetIdOf, onlyUnknownCredential, pickKindText, type PickKind } from "../fleet/fleetPick";
+import { SharingProgress } from "../fleet/FleetPickNotes";
+import { useFleetResolve } from "../fleet/useFleetPick";
+import { useFleetInstances } from "../fleet/lists";
 import { saveCertificate, type CertificateInput } from "../certificates/api";
 import { useSites } from "../sites/api";
 import {
@@ -131,6 +135,28 @@ function withoutCertificate(b: HostInput): HostInput {
     tls: b.tls && { ...b.tls, force_https: false, hsts: false, hsts_subdomains: false },
     ...(b.deploy_endpoint ? { deploy_endpoint: false } : {}),
   };
+}
+
+/** The objects of the controller a save shares with the instance first (picked as fleetValue). */
+function fleetPicks(b: SaveBody): PickKind[] {
+  const out: PickKind[] = [];
+  if (fleetIdOf(b.host.certificate_id ?? "") !== null) out.push("certificate");
+  if (fleetIdOf(b.host.access_list_id ?? "") !== null) out.push("access_list");
+  if (b.cert && fleetIdOf(b.cert.dns_credential_id ?? "") !== null) out.push("dns_credential");
+  return out;
+}
+
+/**
+ * The host and order as the dry run checks them while controller objects are picked that the instance has no copy of
+ * yet: without such a certificate (as without a certificate) and access list; an order keeps the controller's DNS
+ * credential ID, whose only refusal (unknown here) the caller ignores.
+ */
+function withoutFleetPicks(b: SaveBody): SaveBody {
+  let host = b.host;
+  if (fleetIdOf(host.certificate_id ?? "") !== null) host = withoutCertificate(host);
+  if (fleetIdOf(host.access_list_id ?? "") !== null) host = { ...host, access_list_id: "" };
+  const cred = b.cert ? fleetIdOf(b.cert.dns_credential_id ?? "") : null;
+  return { host, cert: b.cert && cred !== null ? { ...b.cert, dns_credential_id: cred } : b.cert };
 }
 
 /**
@@ -251,14 +277,47 @@ export function HostForm({
     [apps.data],
   );
 
+  // Controller objects picked on another fleet instance: the save shares them with it first and uses their copies.
+  const resolve = useFleetResolve();
+  const fleet = useFleetInstances();
+  const [sharing, setSharing] = useState<string | null>(null);
   // With an inline order: the preview checks the host (without the certificate) and the order; the save orders the
   // certificate first, then saves the host with it.
   const send = useCallback(
-    async (b: SaveBody, dryRun: boolean) => {
+    async (input: SaveBody, dryRun: boolean) => {
+      let b = input;
+      const picks = fleetPicks(b);
+      if (dryRun && picks.length > 0) b = withoutFleetPicks(b);
+      if (!dryRun && picks.length > 0) {
+        try {
+          let { host, cert } = b;
+          if (picks.includes("certificate")) {
+            const c = await resolve("certificate", host.certificate_id ?? "", setSharing);
+            form.setValue("certificate_id", c, { shouldDirty: true });
+            host = { ...host, certificate_id: c };
+          }
+          if (picks.includes("access_list")) {
+            const a = await resolve("access_list", host.access_list_id ?? "", setSharing);
+            form.setValue("access_list_id", a, { shouldDirty: true });
+            host = { ...host, access_list_id: a };
+          }
+          if (cert && picks.includes("dns_credential")) {
+            const d = await resolve("dns_credential", cert.dns_credential_id ?? "", setSharing);
+            form.setValue("new_cert.dns_credential_id", d, { shouldDirty: true });
+            cert = { ...cert, dns_credential_id: d };
+          }
+          b = { host, cert };
+        } finally {
+          setSharing(null);
+        }
+      }
       if (!b.cert) return saveHost(b.host, id, dryRun, instance);
       if (dryRun) {
         const r = await saveHost(withoutCertificate(b.host), id, true, instance);
-        await saveCertificate(b.cert, undefined, true, instance).catch(certProblem);
+        await saveCertificate(b.cert, undefined, true, instance).catch((e: unknown) => {
+          if (picks.includes("dns_credential") && e instanceof ApiError && onlyUnknownCredential(e.problem)) return;
+          certProblem(e);
+        });
         return r;
       }
       const c = (await saveCertificate(b.cert, undefined, false, instance).catch(certProblem)).certificate;
@@ -277,11 +336,13 @@ export function HostForm({
         throw e;
       }
     },
-    [id, form, instance],
+    [id, form, instance, resolve],
   );
   const save = useDryRunSave(send);
   // The order of the open preview, shown in the dialog.
   const [order, setOrder] = useState<CertificateInput | null>(null);
+  // The controller objects the open preview shares on save.
+  const [picked, setPicked] = useState<PickKind[]>([]);
   const guard = useStaleGuard(
     form,
     host?.updated_at,
@@ -332,7 +393,9 @@ export function HostForm({
   const onSubmit = (v: HostFormValues) => {
     const cert = newCertBody(v, (certs.data ?? []).map((c) => c.name));
     setOrder(cert ?? null);
-    return save.preview({ host: toBody(v, canSnippets), cert });
+    const b = { host: toBody(v, canSnippets), cert };
+    setPicked(fleetPicks(b));
+    return save.preview(b);
   };
 
   const confirm = () =>
@@ -474,6 +537,14 @@ export function HostForm({
         onOpenChange={(o) => !o && save.reset()}
         onConfirm={confirm}
       >
+        {picked.length > 0 && instance !== null && (
+          <p className="rounded-lg bg-accent-soft/60 px-3 py-2 text-[13px]">
+            npme first shares the {picked.map((k) => pickKindText[k]).join(", ")} from {fleet.localName} with {fleet.nameOf(instance)}, waits
+            for the copy and saves with it.
+            {(picked.includes("certificate") || picked.includes("access_list")) && " The changes below are without it."}
+          </p>
+        )}
+        <SharingProgress text={sharing} />
         {order && (
           <p className="rounded-lg bg-accent-soft/60 px-3 py-2 text-[13px]">
             npme also orders a Let's Encrypt {order.staging ? "test certificate" : "certificate"} for{" "}
