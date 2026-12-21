@@ -1,8 +1,9 @@
 // The DNS records of a host in the host form: for every domain in a zone of the host's instance used for DNS
 // management, npme plans "create record → address" / "update record to address" with a Cloudflare proxy switch. The
-// save sends it as the host's dns field (hostDNSInput), so the host save runs the record sync on the server, the same
-// path as REST and MCP. Records npme did not create are changed only when the user ticks "Replace"; Cloudflare Tunnel
-// records never.
+// save sends it as the host's dns field (hostDNSForSave), so the host save runs the record sync on the server, the
+// same path as REST and MCP. When only the controller manages the zone, the save first shares the controller's
+// credential with the host's instance and links its copy (no detour). Records npme did not create are changed only
+// when the user ticks "Replace"; Cloudflare Tunnel records never.
 import { useQuery } from "@tanstack/react-query";
 import { CircleAlert, CircleCheck, CircleDashed, Cloud, LoaderCircle } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
@@ -15,7 +16,10 @@ import { cn } from "../../lib/cn";
 import { toProblem } from "../../lib/problem";
 import { useCan } from "../auth/useMe";
 import type { components } from "../../api/schema";
-import { syncHostDNS, useDNSZones, zoneOf, type DNSHostChange } from "../dns/api";
+import { toast } from "../../components/ui/toast";
+import { refreshDNS, syncHostDNS, useDNSZones, zoneOf, type DNSHostChange } from "../dns/api";
+import { fleetValue } from "../fleet/fleetPick";
+import { useFleetResolve } from "../fleet/useFleetPick";
 import { ikey, useInstance } from "../fleet/instance";
 import { useFleetInstances } from "../fleet/lists";
 import { publicAddrs } from "./dnsHint";
@@ -25,12 +29,19 @@ type Opts = { proxied?: boolean; replace?: boolean };
 
 export type HostDNSInput = components["schemas"]["HostDNSBody"];
 
-/** The dns field of the save, per form (registered by the mounted HostDNSRecords). */
-const inputs = new WeakMap<object, () => HostDNSInput | undefined>();
+type Prepare = (dryRun: boolean, onProgress: (text: string | null) => void) => Promise<HostDNSInput | undefined>;
 
-/** The dns field for the host save: undefined (no DNS change) unless the form manages the host's records. */
-export function hostDNSInput(form: HostFormApi): HostDNSInput | undefined {
-  return inputs.get(form.control)?.();
+/** The save step of the form's DNS records, per form (registered by the mounted HostDNSRecords). */
+const preparers = new WeakMap<object, Prepare>();
+
+/**
+ * The dns field of a host save: undefined (no DNS change) unless the form manages the host's records. A real save
+ * first shares a controller credential the records need with the host's instance and links its copy (progress via
+ * onProgress); a failed share is a toast and the host is saved without those records.
+ */
+export function hostDNSForSave(form: HostFormApi, dryRun: boolean, onProgress: (text: string | null) => void): Promise<HostDNSInput | undefined> {
+  const run = preparers.get(form.control);
+  return run ? run(dryRun, onProgress) : Promise.resolve(undefined);
 }
 
 function useDebounced<T>(value: T, ms: number): T {
@@ -127,15 +138,23 @@ export function HostDNSRecords({ form, hostId }: { form: HostFormApi; hostId?: s
   const fleet = useFleetInstances();
   const allowed = can("certs:read", "*");
   const canWrite = can("certs:write", "*");
+  const canShare = canWrite && can("settings:write", "*");
   const zonesQ = useDNSZones({ selection: "all", enabled: allowed });
+  const resolve = useFleetResolve();
 
-  // The host's instance keeps its records with its own credentials; zones only other instances reach get a hint.
-  const { own: ownZones, other: otherZones } = useMemo(() => {
-    const own: { id: string; name: string; instanceName: string }[] = [];
-    const other: { id: string; name: string; instanceName: string }[] = [];
+  // The host's instance keeps its records with its own credentials. Zones the controller manages can come along
+  // (the save shares the credential); zones only another instance manages get a hint.
+  const { own: ownZones, ctrl: ctrlZones, other: otherZones } = useMemo(() => {
+    type Z = { id: string; name: string; instanceName: string; credentialId: string; credentialName: string };
+    const own: Z[] = [];
+    const ctrl: Z[] = [];
+    const other: Z[] = [];
     for (const p of zonesQ.query.data ?? [])
-      for (const z of p.zones ?? []) (p._instance === inst ? own : other).push({ id: z.id, name: z.name, instanceName: p._instanceName });
-    return { own, other };
+      for (const z of p.zones ?? []) {
+        const v = { id: z.id, name: z.name, instanceName: p._instanceName, credentialId: z.credential_id, credentialName: z.credential_name };
+        (p._instance === inst ? own : inst !== null && p._instance === null ? ctrl : other).push(v);
+      }
+    return { own, ctrl, other };
   }, [zonesQ.query.data, inst]);
 
   const watched = form.watch("domains");
@@ -164,12 +183,18 @@ export function HostDNSRecords({ form, hostId }: { form: HostFormApi; hostId?: s
 
   const [opts, setOptsState] = useState<Record<string, Opts>>({});
   const managed = names.some((d) => zoneOf(d, ownZones));
+  // domains whose zone only the controller manages, and the controller credentials the save shares for them
+  const viaCtrl = names.map((d) => [d, zoneOf(d, ownZones) ? undefined : zoneOf(d, ctrlZones)] as const).filter(([, z]) => z) as [string, (typeof ctrlZones)[number]][];
+  const shares = [...new Map(viaCtrl.map(([, z]) => [z.credentialId, { id: z.credentialId, name: z.credentialName }])).values()];
+  const sharing = shares.length > 0 && canShare;
   const [manageChoice, setManage] = useState<boolean | null>(null);
-  const manage = manageChoice ?? managed;
+  const manage = manageChoice ?? (managed || sharing);
+  const ctrlName = fleet.localName;
+  const instName = inst === null ? ctrlName : fleet.nameOf(inst);
 
   // What the save sends: proxied only where the user switched it (else the record keeps its setting).
   const input: HostDNSInput | undefined =
-    canWrite && manage && managed
+    canWrite && manage && (managed || sharing)
       ? {
           manage: true,
           ...(addr ? { address: addr } : {}),
@@ -197,7 +222,7 @@ export function HostDNSRecords({ form, hostId }: { form: HostFormApi; hostId?: s
         },
         true,
       ),
-    enabled: input !== undefined,
+    enabled: input !== undefined && managed,
     staleTime: 15_000,
     retry: false,
   });
@@ -205,21 +230,47 @@ export function HostDNSRecords({ form, hostId }: { form: HostFormApi; hostId?: s
   for (const c of plan.data ?? []) if (c.action !== "delete") byDomain.set(c.domain, c);
   const deletes = (plan.data ?? []).filter((c) => c.action === "delete");
 
-  const latest = useRef(input);
+  // The save step reads the latest state through a ref (the form calls it while saving).
+  const prepare: Prepare = async (dryRun, onProgress) => {
+    if (!input) return undefined;
+    if (!sharing) return input;
+    // a dry run plans what the instance manages now; the share comes with the real save
+    if (dryRun) return managed ? input : undefined;
+    try {
+      for (const c of shares) {
+        const copy = await resolve("dns_credential", fleetValue(c.id), onProgress);
+        onProgress(`Using the DNS credential "${c.name}" for DNS management on ${instName}…`);
+        unwrap(await clientFor(inst).PUT("/api/v1/dns-credentials/{id}/dns-management", { params: { path: { id: copy } }, body: { enabled: true } }));
+      }
+      await refreshDNS(inst);
+      return input;
+    } catch (e) {
+      const p = toProblem(e);
+      toast({
+        title: "DNS credential not shared",
+        description: `${[p.detail, p.hint].filter(Boolean).join(" ")} The host is saved without the records of ${viaCtrl.map(([d]) => d).join(", ")}.`,
+        tone: "danger",
+      });
+      return managed ? input : undefined;
+    } finally {
+      onProgress(null);
+    }
+  };
+  const latest = useRef(prepare);
   useEffect(() => {
-    latest.current = input;
+    latest.current = prepare;
   });
   useEffect(() => {
     const key = form.control;
-    inputs.set(key, () => latest.current);
+    preparers.set(key, (dryRun, onProgress) => latest.current(dryRun, onProgress));
     return () => {
-      inputs.delete(key);
+      preparers.delete(key);
     };
   }, [form.control]);
 
   const manageId = useId();
   if (!allowed || names.length === 0) return null;
-  if (!managed) {
+  if (!managed && shares.length === 0) {
     const elsewhere = names.map((d) => [d, zoneOf(d, otherZones)] as const).filter(([, z]) => z);
     if (elsewhere.length === 0) return null;
     return (
@@ -240,7 +291,7 @@ export function HostDNSRecords({ form, hostId }: { form: HostFormApi; hostId?: s
     <div className="space-y-2 rounded-lg border border-line bg-raised/40 px-3.5 py-2.5 text-[13px]" aria-live="polite">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         <Cloud className="size-4 shrink-0 text-accent" aria-hidden />
-        <Checkbox id={manageId} checked={manage} disabled={!canWrite} onCheckedChange={(v) => setManage(v === true)} />
+        <Checkbox id={manageId} checked={manage && (managed || sharing)} disabled={!canWrite || !(managed || sharing)} onCheckedChange={(v) => setManage(v === true)} />
         <label htmlFor={manageId} className="font-medium">
           Manage DNS records for this host
         </label>
@@ -279,10 +330,35 @@ export function HostDNSRecords({ form, hostId }: { form: HostFormApi; hostId?: s
               </li>
             );
           })}
+          {sharing &&
+            viaCtrl.map(([d, z]) => (
+              <li key={`ctrl-${d}`} className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                <span className="font-mono wrap-anywhere">{d}</span>
+                <span className="inline-flex items-center gap-1.5 text-muted">
+                  <CircleCheck className="size-3.5 shrink-0 text-ok" aria-hidden />
+                  DNS: Create {addr.includes(":") ? "AAAA" : "A"} record{addr ? ` → ${addr}` : ""} — Save first shares &quot;{z.credentialName}&quot; from{" "}
+                  {ctrlName} with {instName} and uses it there for DNS management
+                </span>
+              </li>
+            ))}
           {deletes.map((c) => (
             <li key={`del-${c.domain}-${c.type}`} className="flex flex-wrap items-center gap-x-2 gap-y-1">
               <span className="font-mono wrap-anywhere">{c.domain}</span>
               <ChangeLine c={c} addr={addr} opts={{}} setOpts={() => {}} disabled />
+            </li>
+          ))}
+        </ul>
+      )}
+      {!sharing && viaCtrl.length > 0 && (
+        <ul className="space-y-1">
+          {viaCtrl.map(([d, z]) => (
+            <li key={`ctrl-${d}`} className="flex flex-wrap items-center gap-x-2 gap-y-1">
+              <span className="font-mono wrap-anywhere">{d}</span>
+              <span className="inline-flex items-center gap-1.5 text-muted">
+                <CircleAlert className="size-3.5 shrink-0 text-warn" aria-hidden />
+                DNS: {ctrlName} manages the zone {z.name} with &quot;{z.credentialName}&quot;. Sharing it with {instName} needs settings:write and
+                certs:write on {ctrlName}; the host is saved without this record.
+              </span>
             </li>
           ))}
         </ul>

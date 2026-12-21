@@ -51,7 +51,7 @@ import {
 import { AccessSection } from "./sections/AccessSection";
 import { AppSection } from "./sections/AppSection";
 import { GeneralSection } from "./sections/GeneralSection";
-import { hostDNSInput } from "./HostDNSRecords";
+import { hostDNSForSave } from "./HostDNSRecords";
 import { HoneypotFields } from "./sections/HoneypotFields";
 import { LimitsSection } from "./sections/LimitsSection";
 import { LocationsSection } from "./sections/LocationsSection";
@@ -319,6 +319,8 @@ export function HostForm({
           setSharing(null);
         }
       }
+      // DNS records of the host (a real save may share a controller credential first; progress below the buttons)
+      b = { ...b, host: { ...b.host, dns: await hostDNSForSave(form, dryRun, setSharing) } };
       if (!b.cert) return saveHost(b.host, id, dryRun, instance);
       if (dryRun) {
         const r = await saveHost(withoutCertificate(b.host), id, true, instance);
@@ -401,7 +403,7 @@ export function HostForm({
   const onSubmit = (v: HostFormValues) => {
     const cert = newCertBody(v, (certs.data ?? []).map((c) => c.name));
     setOrder(cert ?? null);
-    const b = { host: { ...toBody(v, canSnippets), dns: hostDNSInput(form) }, cert };
+    const b = { host: toBody(v, canSnippets), cert };
     setPicked(fleetPicks(b));
     return save.preview(b);
   };
