@@ -256,6 +256,7 @@ function CrowdSecContent() {
   );
   const rows = useMemo(() => {
     const out: HistoryRow[] = mergeHistory(hist.items);
+    const seen = new Map<string, HistoryRow>();
     const q = filter.q.toLowerCase();
     for (const d of fallback.items) {
       const id = d._instance ?? "local";
@@ -267,9 +268,18 @@ function CrowdSecContent() {
         (q && !d.value.toLowerCase().includes(q))
       )
         continue;
+      // Instances without analytics that share a Local API list the same decision: one row with every instance.
+      const same = `${d.id}\u0000${d.value}\u0000${d.until}\u0000${d.scenario}`;
+      const dup = seen.get(same);
+      if (dup) {
+        if (!dup.instances.some((i) => i.ref === d._instance))
+          dup.instances.push({ ref: d._instance, name: d._instanceName });
+        continue;
+      }
       const row = fromDecision(d, lapiKeys.get(id) || `instance:${id}`);
       if (filter.origin_class && row.origin_class !== filter.origin_class)
         continue;
+      seen.set(same, row);
       out.push(row);
     }
     return out;
