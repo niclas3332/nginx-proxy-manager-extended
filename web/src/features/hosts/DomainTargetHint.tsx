@@ -200,6 +200,8 @@ export function DomainTargetHint({ domains }: { domains: string[] }) {
   const byDomain = new Map<string, DNSCheckResult>((check.data?.results ?? []).map((r) => [r.domain, r]));
   const cfZones = [...new Set((check.data?.results ?? []).filter((r) => r.nameservers === "cloudflare").map((r) => r.zone))];
   const links = settings.data?.cloudflare_credentials ?? [];
+  // the instance's DNS checks used their Cloudflare budget: the verdicts come from DNS for a few minutes
+  const cfPaused = check.data?.notes?.includes("cloudflare_budget") ?? false;
 
   if (own.isPending && names.length === 0) return null;
   return (
@@ -249,13 +251,14 @@ export function DomainTargetHint({ domains }: { domains: string[] }) {
                 <span className="font-mono wrap-anywhere">{d}</span>
                 <span className={cn("min-w-0", h.tone === "danger" ? "text-danger" : "text-muted")}>
                   {h.text}
-                  {r.cloudflare_error ? ` (Cloudflare: ${r.cloudflare_error})` : ""}
+                  {r.cloudflare_error && !cfPaused ? ` (Cloudflare: ${r.cloudflare_error})` : ""}
                 </span>
               </li>
             );
           })}
         </ul>
       )}
+      {cfPaused && <p className="text-muted">Cloudflare check paused for a few minutes — these verdicts come from DNS only.</p>}
       {links.length > 0 && <LinkedCloudflare links={links} />}
       {cfZones.length > 0 && links.length === 0 && settings.isSuccess && (
         <div className="space-y-2 border-t border-line pt-2">
