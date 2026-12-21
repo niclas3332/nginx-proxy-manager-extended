@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - npme reads the registration expiry of the registrable domains of your hosts through RDAP (IANA bootstrap, https only, 1 request/s per host) and raises `domain.expiring` (warning, critical at 7 days or less). Only the registrable domain names are sent; turn it off in the settings (`/api/v1/settings/domains`). New operations `list-domain-expiry` (also a live operation of the Fleet), `get-domain-expiry-settings`, `update-domain-expiry-settings`, `check-domain-expiry`; three MCP tools; YAML settings key `domains`.
 
+### CrowdSec follows the never-block set
+
+- With the machine login, npme deletes CrowdSec decisions of exact addresses it never blocks (allow list, resolved hostname entries, fleet addresses) at the Local API as soon as they appear in the decision stream or an address joins the never-block set, so firewall bouncers of the same Local API drop them too. Setting `remove_protected` (on by default), at most one delete per address every 5 minutes, ranges are never deleted; audit `crowdsec.decision_removed_protected`, status `protected_removed_24h` and `protected_error`.
+
 ### Fleet (preview)
 
 Only in the image `:fleet-test` (branch `fleet-test`); see [Fleet](README.md#fleet-multiple-instances).

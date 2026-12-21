@@ -3814,6 +3814,9 @@ components:
             - 10
           format: int64
           type: integer
+        remove_protected:
+          description: "With machine_id and machine_password: npme deletes CrowdSec decisions of exact addresses it never bans (own and fleet addresses, resolved hostname entries, allow list) at the LAPI, at most once per address per 5 minutes; ranges are never deleted"
+          type: boolean
         stored_invalid:
           description: "true when the stored settings could not be read: CrowdSec is off until valid settings are saved; always false after a save"
           type: boolean
@@ -3829,6 +3832,7 @@ components:
         - captcha_secret_set
         - appsec_effective_url
         - access_log_path
+        - remove_protected
         - machine_id
         - appsec_url
         - access_log_file
@@ -3875,6 +3879,13 @@ components:
           description: Last sync attempt; absent before the first
           format: date-time
           type: string
+        protected_error:
+          description: Reason of the last failed delete of such a decision (retried after 5 minutes); empty after a success or while remove_protected is off
+          type: string
+        protected_removed_24h:
+          description: Decisions of never-banned addresses npme deleted at the LAPI in the last 24 hours (remove_protected)
+          format: int64
+          type: integer
         ranges:
           description: Blocked ranges too large to expand (in nginx's range file, at most 10000)
           format: int64
@@ -3898,6 +3909,8 @@ components:
         - alerts
         - alert_error
         - skipped
+        - protected_removed_24h
+        - protected_error
       type: object
     CrowdsecASNBody:
       additionalProperties: false
@@ -12570,6 +12583,13 @@ components:
           description: Last sync attempt; absent before the first
           format: date-time
           type: string
+        protected_error:
+          description: Reason of the last failed delete of such a decision (retried after 5 minutes); empty after a success or while remove_protected is off
+          type: string
+        protected_removed_24h:
+          description: Decisions of never-banned addresses npme deleted at the LAPI in the last 24 hours (remove_protected)
+          format: int64
+          type: integer
         ranges:
           description: Blocked ranges too large to expand (in nginx's range file, at most 10000)
           format: int64
@@ -12594,6 +12614,8 @@ components:
         - alerts
         - alert_error
         - skipped
+        - protected_removed_24h
+        - protected_error
       type: object
     SystemHistoryOutputBody:
       additionalProperties: false
@@ -13250,6 +13272,9 @@ components:
             - 10
           format: int64
           type: integer
+        remove_protected:
+          description: "Delete CrowdSec decisions of never-banned addresses at the LAPI (needs the machine login); absent: true"
+          type: boolean
       required:
         - enabled
         - lapi_url
@@ -13339,6 +13364,9 @@ components:
             - 10
           format: int64
           type: integer
+        remove_protected:
+          description: "With machine_id and machine_password: npme deletes CrowdSec decisions of exact addresses it never bans (own and fleet addresses, resolved hostname entries, allow list) at the LAPI, at most once per address per 5 minutes; ranges are never deleted"
+          type: boolean
         stored_invalid:
           description: "true when the stored settings could not be read: CrowdSec is off until valid settings are saved; always false after a save"
           type: boolean
@@ -13355,6 +13383,7 @@ components:
         - captcha_secret_set
         - appsec_effective_url
         - access_log_path
+        - remove_protected
         - machine_id
         - appsec_url
         - access_log_file

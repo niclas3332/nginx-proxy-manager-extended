@@ -434,7 +434,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		csHistory = h
 	}
 	csSvc := crowdsec.New(crowdsec.Options{Store: st, Box: box, Dir: csBlockDir, CaptchaDir: csCaptchaDir, Nets: csNetSink,
-		AccessLog: accessLogFile, History: csHistory, Events: notifySvc, Metrics: m, Version: version.Version, Now: now, Log: log})
+		AccessLog: accessLogFile, History: csHistory, Events: notifySvc, Audit: auditLog, Metrics: m, Version: version.Version, Now: now, Log: log})
 	// Scanner blocker: Load creates the block directory and its marker files before nginx starts.
 	scan := scanner.New(scanner.Options{Store: st, Audit: auditLog, Events: notifySvc, Metrics: m, BlockDir: blockDir,
 		Nets: netSink, Alerts: csSvc, Now: now, Log: log})
@@ -769,9 +769,10 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	notifyWG.Go(func() { notifySvc.Run(notifyCtx) })
 	bg.Go(func() { sweepSessions(bgCtx, sessions, loginIPs, now, log) })
 	bg.Go(func() { refreshAdminAccess(bgCtx, st, gate, log) })
-	bg.Go(func() { oauthSvc.Run(bgCtx) })    // hourly prune; stops before notify (it publishes events)
-	bg.Go(func() { csSvc.Run(bgCtx) })       // P16b Ruling 32: decision sync; stops before notify (it publishes events)
-	bg.Go(func() { csSvc.RunAlerts(bgCtx) }) // P18: alert push of scanner blocks (unsent alerts are dropped at stop)
+	bg.Go(func() { oauthSvc.Run(bgCtx) })       // hourly prune; stops before notify (it publishes events)
+	bg.Go(func() { csSvc.Run(bgCtx) })          // P16b Ruling 32: decision sync; stops before notify (it publishes events)
+	bg.Go(func() { csSvc.RunAlerts(bgCtx) })    // P18: alert push of scanner blocks (unsent alerts are dropped at stop)
+	bg.Go(func() { csSvc.RunProtected(bgCtx) }) // F6: deletes decisions of never-banned addresses at the LAPI
 	// controller and member: they publish events, so they stop before notify; the end of bgCtx closes the fleet
 	// WebSocket connections (the fleet socket server's Shutdown does not close hijacked connections)
 	bg.Go(func() { fleetSvc.Run(bgCtx) })

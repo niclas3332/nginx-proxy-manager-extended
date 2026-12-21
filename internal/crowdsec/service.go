@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/analytics"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/audit"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/blocknet"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/events"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
@@ -100,6 +101,9 @@ type Settings struct {
 	CaptchaSiteID   string `json:"captcha_site_id,omitempty"`
 	// CaptchaGraceMinutes: a solved captcha is not asked again for so long (0 = 240).
 	CaptchaGraceMinutes int `json:"captcha_grace_minutes,omitempty"`
+	// RemoveProtected (F6): with machine credentials npme deletes LAPI decisions of exact addresses in the never-ban set.
+	// Absent in stored settings = true.
+	RemoveProtected bool `json:"remove_protected"`
 }
 
 // Captcha providers.
@@ -139,9 +143,10 @@ type secrets struct {
 	key, machinePassword, captchaSecret string
 }
 
-// DefaultSettings are the settings until an admin saves others: off, poll every 10 s, all origins.
+// DefaultSettings are the settings until an admin saves others: off, poll every 10 s, all origins, decisions of
+// never-banned addresses removed (needs machine credentials).
 func DefaultSettings() Settings {
-	return Settings{PollSeconds: defaultPoll, Origins: []string{}}
+	return Settings{PollSeconds: defaultPoll, Origins: []string{}, RemoveProtected: true}
 }
 
 // Status is the state of the bouncer.
@@ -158,6 +163,10 @@ type Status struct {
 	// Alerts is the state of the alert push: off, ok or failing; AlertError the class of the last failure.
 	Alerts     string `json:"alerts"`
 	AlertError string `json:"alert_error"`
+	// ProtectedRemoved24h counts the decisions of never-banned addresses npme deleted at the LAPI in the last 24 hours;
+	// ProtectedError is the class of the last failed delete ("" after a success or while the removal is off).
+	ProtectedRemoved24h int    `json:"protected_removed_24h"`
+	ProtectedError      string `json:"protected_error"`
 }
 
 // DecisionView is one current decision for the decisions list.
@@ -208,6 +217,8 @@ type Options struct {
 	// captcha outcomes; nil = none (analytics storage off).
 	History HistorySink
 	Events  events.Publisher
+	// Audit records the decisions npme deleted because their address is never banned (nil = not audited).
+	Audit   *audit.Logger
 	Metrics *metrics.Metrics
 	HTTP    *http.Client // nil = NewHTTPClient()
 	Version string
@@ -256,6 +267,7 @@ type Service struct {
 	capFiles map[netip.Addr]struct{} // addresses with captcha marker files (nil = sync the whole directory)
 
 	alerts alertState
+	prot   protectedState // removal of decisions of never-banned addresses (remove.go)
 
 	removed map[int64]struct{} // under mu: decisions deleted from npme, hidden from List, dropped from tab by the next step
 
@@ -281,7 +293,7 @@ func New(o Options) *Service {
 	}
 	return &Service{o: o, m: o.Metrics, ev: o.Events, now: o.Now, log: o.Log, wake: make(chan struct{}, 1),
 		set: DefaultSettings(), tab: newTable(), needFull: true, st: Status{State: "off", Skipped: map[string]int{}, Alerts: "off"},
-		scopes: map[string]int{}, grace: map[netip.Addr]time.Time{}, alerts: newAlertState()}
+		scopes: map[string]int{}, grace: map[netip.Addr]time.Time{}, alerts: newAlertState(), prot: newProtectedState()}
 }
 
 // Load reads the settings and the key and prepares the block directory before nginx starts: with CrowdSec off it
@@ -451,7 +463,7 @@ func (s *Service) read(ctx context.Context) (Settings, secrets, bool, error) {
 	}
 	invalidStored := false
 	if ok {
-		var v Settings
+		v := Settings{RemoveProtected: true} // absent in settings stored before F6 = on
 		if json.Unmarshal([]byte(raw), &v) != nil {
 			invalidStored = true
 		} else if n, err := v.normalize(); err != nil {
@@ -492,7 +504,8 @@ func invalid(field, reason string) error { return &hosts.ValidationError{Field: 
 
 // normalize validates v (Ruling 26) and returns the settings to store. Errors are *hosts.ValidationError.
 func (v Settings) normalize() (Settings, error) {
-	out := Settings{Enabled: v.Enabled, LAPIURL: strings.TrimSpace(v.LAPIURL), PollSeconds: v.PollSeconds, Origins: []string{}}
+	out := Settings{Enabled: v.Enabled, LAPIURL: strings.TrimSpace(v.LAPIURL), PollSeconds: v.PollSeconds, Origins: []string{},
+		RemoveProtected: v.RemoveProtected}
 	if out.PollSeconds == 0 {
 		out.PollSeconds = defaultPoll
 	}
@@ -810,11 +823,13 @@ func (s *Service) Status() Status {
 		st.Skipped[k] = v
 	}
 	machine := s.set.Enabled && s.set.MachineID != ""
+	removeOn := s.machineOnLocked() && s.set.RemoveProtected
 	s.mu.Unlock()
 	st.Alerts, st.AlertError = "off", ""
 	if machine {
 		st.Alerts, st.AlertError = s.alerts.status()
 	}
+	st.ProtectedRemoved24h, st.ProtectedError = s.prot.status(s.now(), removeOn)
 	return st
 }
 
@@ -1107,6 +1122,7 @@ func (s *Service) step(ctx context.Context) time.Duration {
 	fullFiles := full && ask && err == nil
 	tab := s.tab
 	captchaOn := s.captchaOnLocked()
+	removeOn := s.machineOnLocked() && s.set.RemoveProtected
 	for a, until := range s.grace {
 		if !now.Before(until) {
 			delete(s.grace, a)
@@ -1146,6 +1162,12 @@ func (s *Service) step(ctx context.Context) time.Duration {
 		s.mu.Unlock()
 		if ask && err == nil {
 			s.recordStep(set, stream, fullFiles, tab, now)
+		}
+		if removeOn {
+			// decisions of exact never-banned addresses: deleted at the LAPI by the RunProtected worker (throttled per
+			// address); every step queues them, so a new never-ban entry (allow list, resolved hostname) and a failed
+			// delete are handled here too
+			s.queueProtected(p.protected, now)
 		}
 	} else {
 		s.pruneKept()

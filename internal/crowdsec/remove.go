@@ -9,7 +9,10 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
+
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
 )
 
 // Removing CrowdSec blocks from npme: with the machine login (the watcher JWT of the alert push) npme deletes decisions
@@ -208,4 +211,192 @@ func (c *Client) DeleteDecisions(ctx context.Context, token, value string) (int,
 		return 0, err
 	}
 	return out.count()
+}
+
+// Never-ban removal (F6 goal 4): a ban or captcha decision of exactly one address (scope ip) that the never-ban set
+// protects (own and fleet addresses, resolved hostname entries, allow list) is deleted at the LAPI by value, so the
+// firewall bouncers of the same LAPI drop it too. Ranges are never deleted, only skipped. Step queues the decisions
+// (never blocks), RunProtected deletes them outside the service lock, at most once per address per 5 minutes.
+
+const (
+	protectedQueueSize = 1024
+	protectedThrottle  = 5 * time.Minute
+	maxProtectedSeen   = 10000
+)
+
+// protectedActor is the audit actor of a removal.
+var protectedActor = authz.Principal{Kind: authz.PrincipalSystem, Label: "CrowdSec never-ban removal"}
+
+// protectedDecision is a current decision of a never-banned address.
+type protectedDecision struct {
+	id                      int64
+	addr                    netip.Addr
+	value, scenario, origin string
+}
+
+// protectedReq are the decisions of one address to delete.
+type protectedReq struct {
+	addr netip.Addr
+	decs []protectedDecision
+}
+
+type protectedState struct {
+	queue chan protectedReq
+
+	mu        sync.Mutex
+	last      map[netip.Addr]time.Time // last queued delete per address (throttle)
+	hours     map[int64]int            // unix hour → decisions removed
+	lastError string
+}
+
+func newProtectedState() protectedState {
+	return protectedState{queue: make(chan protectedReq, protectedQueueSize), last: map[netip.Addr]time.Time{}, hours: map[int64]int{}}
+}
+
+// status returns the removals of the last 24 hours and the last error ("" while the removal is off).
+func (p *protectedState) status(now time.Time, on bool) (int, string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	h := now.Unix() / 3600
+	n := 0
+	for k, v := range p.hours {
+		if k > h-24 {
+			n += v
+		}
+	}
+	if !on {
+		return n, ""
+	}
+	return n, p.lastError
+}
+
+// take reports whether a delete of a may be queued now (none within the throttle) and records it. Entries older than
+// the throttle are pruned when the map is full; a full map of recent entries refuses a.
+func (p *protectedState) take(a netip.Addr, now time.Time) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if t, ok := p.last[a]; ok && now.Sub(t) < protectedThrottle {
+		return false
+	}
+	if _, ok := p.last[a]; !ok && len(p.last) >= maxProtectedSeen {
+		for k, t := range p.last {
+			if now.Sub(t) >= protectedThrottle {
+				delete(p.last, k)
+			}
+		}
+		if len(p.last) >= maxProtectedSeen {
+			return false
+		}
+	}
+	p.last[a] = now
+	return true
+}
+
+// queueProtected queues the deletes of list, one request per address that is not throttled. It never blocks: a full
+// queue drops the request (its address is tried again at a later step).
+func (s *Service) queueProtected(list []protectedDecision, now time.Time) {
+	if len(list) == 0 {
+		return
+	}
+	by := map[netip.Addr][]protectedDecision{}
+	var order []netip.Addr
+	for _, d := range list {
+		if _, ok := by[d.addr]; !ok {
+			order = append(order, d.addr)
+		}
+		by[d.addr] = append(by[d.addr], d)
+	}
+	for _, a := range order {
+		if !s.prot.take(a, now) {
+			continue
+		}
+		select {
+		case s.prot.queue <- protectedReq{addr: a, decs: by[a]}:
+		default:
+			s.prot.mu.Lock()
+			delete(s.prot.last, a)
+			s.prot.mu.Unlock()
+		}
+	}
+}
+
+// RunProtected deletes the queued decisions of never-banned addresses until ctx ends.
+func (s *Service) RunProtected(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case r := <-s.prot.queue:
+			s.removeProtected(ctx, r)
+		}
+	}
+}
+
+// removeProtected deletes every value of r at the LAPI with the machine login (DELETE /v1/decisions?value=). It checks
+// again that the removal is on and that the address is still never banned. A failure sets protected_error; the
+// address is tried again at a step after the throttle.
+func (s *Service) removeProtected(ctx context.Context, r protectedReq) {
+	s.mu.Lock()
+	on := s.machineOnLocked() && s.set.RemoveProtected
+	s.mu.Unlock()
+	if !on || builtinProtected(r.addr) || s.blockable(r.addr) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, deleteTimeout)
+	defer cancel()
+	done := map[string]bool{}
+	for _, d := range r.decs {
+		if done[d.value] {
+			continue
+		}
+		done[d.value] = true
+		n := 0
+		err := s.withMachine(ctx, func(c *Client, token string) error {
+			var err error
+			n, err = c.DeleteDecisions(ctx, token, d.value)
+			return err
+		})
+		if err != nil {
+			if ctx.Err() != nil && errors.Is(ctx.Err(), context.Canceled) {
+				return // shutdown
+			}
+			class := ErrorClass(err)
+			s.prot.mu.Lock()
+			if s.prot.lastError != class {
+				s.log.Warn("crowdsec: deleting a decision of a never-banned address failed; retrying in 5 minutes", "error", class)
+			}
+			s.prot.lastError = class
+			s.prot.mu.Unlock()
+			return
+		}
+		var ids []int64
+		s.mu.Lock()
+		for id, x := range s.tab.byID {
+			if x.d.Value == d.value {
+				s.markRemovedLocked(id)
+				ids = append(ids, id)
+			}
+		}
+		s.mu.Unlock()
+		s.recordRemoved(ids)
+		s.prot.mu.Lock()
+		s.prot.lastError = ""
+		if n > 0 {
+			h := s.now().Unix() / 3600
+			s.prot.hours[h] += n
+			for k := range s.prot.hours {
+				if k <= h-24 {
+					delete(s.prot.hours, k)
+				}
+			}
+		}
+		s.prot.mu.Unlock()
+		if n > 0 && s.o.Audit != nil {
+			if err := s.o.Audit.Record(context.WithoutCancel(ctx), protectedActor, "local", "crowdsec.decision_removed_protected",
+				"crowdsec_decision", strconv.FormatInt(d.id, 10), map[string]any{"value": d.value, "scenario": d.scenario, "origin": d.origin}); err != nil {
+				s.log.Error("writing audit entry failed", "action", "crowdsec.decision_removed_protected", "error", err)
+			}
+		}
+	}
+	s.signal()
 }

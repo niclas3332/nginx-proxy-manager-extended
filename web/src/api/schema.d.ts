@@ -6718,6 +6718,8 @@ export interface components {
              * @example 10
              */
             poll_seconds: number;
+            /** @description With machine_id and machine_password: npme deletes CrowdSec decisions of exact addresses it never bans (own and fleet addresses, resolved hostname entries, allow list) at the LAPI, at most once per address per 5 minutes; ranges are never deleted */
+            remove_protected: boolean;
             /** @description true when the stored settings could not be read: CrowdSec is off until valid settings are saved; always false after a save */
             stored_invalid: boolean;
         };
@@ -6759,6 +6761,13 @@ export interface components {
              * @description Last sync attempt; absent before the first
              */
             last_sync_at?: string;
+            /** @description Reason of the last failed delete of such a decision (retried after 5 minutes); empty after a success or while remove_protected is off */
+            protected_error: string;
+            /**
+             * Format: int64
+             * @description Decisions of never-banned addresses npme deleted at the LAPI in the last 24 hours (remove_protected)
+             */
+            protected_removed_24h: number;
             /**
              * Format: int64
              * @description Blocked ranges too large to expand (in nginx's range file, at most 10000)
@@ -11420,6 +11429,13 @@ export interface components {
              * @description Last sync attempt; absent before the first
              */
             last_sync_at?: string;
+            /** @description Reason of the last failed delete of such a decision (retried after 5 minutes); empty after a success or while remove_protected is off */
+            protected_error: string;
+            /**
+             * Format: int64
+             * @description Decisions of never-banned addresses npme deleted at the LAPI in the last 24 hours (remove_protected)
+             */
+            protected_removed_24h: number;
             /**
              * Format: int64
              * @description Blocked ranges too large to expand (in nginx's range file, at most 10000)
@@ -11832,6 +11848,8 @@ export interface components {
              * @example 10
              */
             poll_seconds?: number;
+            /** @description Delete CrowdSec decisions of never-banned addresses at the LAPI (needs the machine login); absent: true */
+            remove_protected?: boolean;
         };
         UpdateCrowdSecSettingsOutputBody: {
             /**
@@ -11896,6 +11914,8 @@ export interface components {
              * @example 10
              */
             poll_seconds: number;
+            /** @description With machine_id and machine_password: npme deletes CrowdSec decisions of exact addresses it never bans (own and fleet addresses, resolved hostname entries, allow list) at the LAPI, at most once per address per 5 minutes; ranges are never deleted */
+            remove_protected: boolean;
             /** @description true when the stored settings could not be read: CrowdSec is off until valid settings are saved; always false after a save */
             stored_invalid: boolean;
         };

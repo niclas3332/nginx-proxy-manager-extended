@@ -41,6 +41,7 @@ type Values = {
   machine_password: string;
   appsec_url: string;
   access_log_file: boolean;
+  remove_protected: boolean;
   captcha_provider: Provider;
   captcha_site_id: string;
   captcha_secret_action: SecretAction;
@@ -62,6 +63,7 @@ const toValues = (s: CrowdSecSettings): Values => ({
   machine_password: "",
   appsec_url: s.appsec_url,
   access_log_file: s.access_log_file,
+  remove_protected: s.remove_protected,
   captcha_provider: (s.captcha_provider || "none") as Provider,
   captcha_site_id: s.captcha_site_id,
   captcha_secret_action: "keep",
@@ -101,6 +103,14 @@ function StatusLine({ s }: { s: CrowdSecStatus }) {
       </p>
       {s.last_error && <p className="text-danger">Last sync failed: {s.last_error}. The current blocks stay.</p>}
       {s.alerts === "failing" && <p className="text-danger">Pushing scanner blocks failed: {s.alert_error}. npme retries.</p>}
+      {s.protected_error && (
+        <p className="text-danger">Removing a decision of a never-blocked address failed: {s.protected_error}. npme retries in 5 minutes.</p>
+      )}
+      {s.protected_removed_24h > 0 && (
+        <p className="text-[13px] text-muted">
+          {s.protected_removed_24h.toLocaleString()} decision{s.protected_removed_24h === 1 ? "" : "s"} of never-blocked addresses removed in the last 24 hours
+        </p>
+      )}
       {skipped.length > 0 && (
         <p className="text-[13px] text-muted">Skipped: {skipped.map(([k, n]) => `${n} ${skipText[k] ?? k}`).join(", ")}</p>
       )}
@@ -220,6 +230,7 @@ function CrowdSecForm({ saved, readOnly }: { saved: CrowdSecSettings; readOnly: 
         machine_password: secretValue(v.machine_password_action, v.machine_password),
         appsec_url: v.appsec_url.trim(),
         access_log_file: v.access_log_file,
+        remove_protected: v.remove_protected,
         captcha_provider: v.captcha_provider,
         captcha_site_id: v.captcha_provider === "none" ? "" : v.captcha_site_id.trim(),
         captcha_secret: secretValue(v.captcha_secret_action, v.captcha_secret),
@@ -345,6 +356,19 @@ function CrowdSecForm({ saved, readOnly }: { saved: CrowdSecSettings; readOnly: 
                 </>
               }
             />
+            <SwitchRow
+              id={`${id}-removeprotected`}
+              label="Remove CrowdSec decisions for never-blocked addresses"
+              help="Needs the machine login. When a CrowdSec decision bans exactly one address that npme never blocks (your allow list and hostname entries, fleet addresses), npme deletes it at the Local API, so your other bouncers drop it too. At most once per address every 5 minutes; ranges are never deleted."
+            >
+              <Controller
+                control={form.control}
+                name="remove_protected"
+                render={({ field }) => (
+                  <Switch id={`${id}-removeprotected`} checked={field.value} onCheckedChange={field.onChange} disabled={readOnly} className="mt-0.5" />
+                )}
+              />
+            </SwitchRow>
           </div>
 
           <div className="space-y-5 border-t border-line pt-5">

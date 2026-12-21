@@ -207,6 +207,9 @@ type plan struct {
 	skipped      map[string]int          // current decisions that block nothing, by reason
 	scopes       map[string]int          // current decisions by lowercased scope (ip, range, other)
 	decisions    int
+	// protected are the decisions of exactly one address (scope ip) skipped as protected by the never-ban set; ranges
+	// are never in it (they are only skipped)
+	protected []protectedDecision
 }
 
 // planOptions are the inputs of plan besides the table: which addresses and ranges may be blocked and whether
@@ -309,6 +312,10 @@ func (t *table) plan(now time.Time, o planOptions) plan {
 		}
 		if skip != "" {
 			p.skipped[skip]++
+		}
+		if skip == SkipProtected && !x.net && strings.EqualFold(x.d.Scope, "ip") && x.prefix.IsSingleIP() && !builtinProtected(x.prefix.Addr()) {
+			p.protected = append(p.protected, protectedDecision{id: it.id, addr: x.prefix.Addr(), value: x.d.Value,
+				scenario: x.d.Scenario, origin: x.d.Origin})
 		}
 		sc := strings.ToLower(x.d.Scope)
 		if sc != "ip" && sc != "range" {

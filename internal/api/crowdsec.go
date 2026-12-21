@@ -31,6 +31,7 @@ type CrowdSecSettingsBody struct {
 	CaptchaSecretSet   bool   `json:"captcha_secret_set" doc:"True when a captcha secret is stored; it is never returned"`
 	AppSecEffectiveURL string `json:"appsec_effective_url" doc:"The AppSec URL npme uses: appsec_url, or http://<LAPI host>:7422/"`
 	AccessLogPath      string `json:"access_log_path" doc:"Path of the access log file inside the container"`
+	RemoveProtected    bool   `json:"remove_protected" doc:"With machine_id and machine_password: npme deletes CrowdSec decisions of exact addresses it never bans (own and fleet addresses, resolved hostname entries, allow list) at the LAPI, at most once per address per 5 minutes; ranges are never deleted"`
 }
 
 // CrowdSecExtraFields are the P18 settings: alert push, AppSec, access log file and captcha.
@@ -63,6 +64,7 @@ type updateCrowdSecSettingsInput struct {
 		CaptchaSiteID       string  `json:"captcha_site_id,omitempty" maxLength:"255" doc:"Public site key of the captcha provider; required with a provider"`
 		CaptchaSecret       *string `json:"captcha_secret,omitempty" maxLength:"512" doc:"Secret key of the captcha provider. Absent: keep; empty: remove; required with a provider"`
 		CaptchaGraceMinutes int     `json:"captcha_grace_minutes,omitempty" minimum:"0" maximum:"10080" doc:"Minutes a solved captcha is not asked again (5..10080); 0 or absent: 240"`
+		RemoveProtected     *bool   `json:"remove_protected,omitempty" doc:"Delete CrowdSec decisions of never-banned addresses at the LAPI (needs the machine login); absent: true"`
 	}
 }
 
@@ -74,17 +76,19 @@ type updateCrowdSecSettingsOutput struct {
 }
 
 type CrowdSecStatusBody struct {
-	State         string         `json:"state" doc:"off, starting (no sync yet), ok or failing (the current blocks stay)"`
-	LastSyncAt    time.Time      `json:"last_sync_at,omitzero" doc:"Last sync attempt; absent before the first"`
-	LastSuccessAt time.Time      `json:"last_success_at,omitzero" doc:"Last successful sync; absent before the first"`
-	LastError     string         `json:"last_error" doc:"Reason of the last failed sync: timeout, connection failed, TLS error, redirect not followed, HTTP <status>, invalid response, bouncer key rejected bouncer key unreadable; save the key again, or response too large; empty after a success"`
-	Decisions     int            `json:"decisions" doc:"Current decisions"`
-	Addresses     int            `json:"addresses" doc:"Blocked addresses (at most 100000 together with captcha)"`
-	Ranges        int            `json:"ranges" doc:"Blocked ranges too large to expand (in nginx's range file, at most 10000)"`
-	Captcha       int            `json:"captcha" doc:"Addresses that get the captcha page"`
-	Alerts        string         `json:"alerts" doc:"Alert push: off (no machine credentials or CrowdSec off), ok or failing"`
-	AlertError    string         `json:"alert_error" doc:"Reason of the last failed alert push; empty when ok"`
-	Skipped       map[string]int `json:"skipped" doc:"Current decisions that block nothing, by reason: unsupported_type (not ban), unsupported_scope (not ip or range), invalid_value, range_too_large (a ban range shorter than IPv4 /16 or IPv6 /48, a captcha range shorter than IPv4 /24 or IPv6 /120), protected (never blocked: loopback, trusted proxy, allow list, private network), limit (100000 addresses reached)"`
+	State               string         `json:"state" doc:"off, starting (no sync yet), ok or failing (the current blocks stay)"`
+	LastSyncAt          time.Time      `json:"last_sync_at,omitzero" doc:"Last sync attempt; absent before the first"`
+	LastSuccessAt       time.Time      `json:"last_success_at,omitzero" doc:"Last successful sync; absent before the first"`
+	LastError           string         `json:"last_error" doc:"Reason of the last failed sync: timeout, connection failed, TLS error, redirect not followed, HTTP <status>, invalid response, bouncer key rejected bouncer key unreadable; save the key again, or response too large; empty after a success"`
+	Decisions           int            `json:"decisions" doc:"Current decisions"`
+	Addresses           int            `json:"addresses" doc:"Blocked addresses (at most 100000 together with captcha)"`
+	Ranges              int            `json:"ranges" doc:"Blocked ranges too large to expand (in nginx's range file, at most 10000)"`
+	Captcha             int            `json:"captcha" doc:"Addresses that get the captcha page"`
+	Alerts              string         `json:"alerts" doc:"Alert push: off (no machine credentials or CrowdSec off), ok or failing"`
+	AlertError          string         `json:"alert_error" doc:"Reason of the last failed alert push; empty when ok"`
+	Skipped             map[string]int `json:"skipped" doc:"Current decisions that block nothing, by reason: unsupported_type (not ban), unsupported_scope (not ip or range), invalid_value, range_too_large (a ban range shorter than IPv4 /16 or IPv6 /48, a captcha range shorter than IPv4 /24 or IPv6 /120), protected (never blocked: loopback, trusted proxy, allow list, private network), limit (100000 addresses reached)"`
+	ProtectedRemoved24h int            `json:"protected_removed_24h" doc:"Decisions of never-banned addresses npme deleted at the LAPI in the last 24 hours (remove_protected)"`
+	ProtectedError      string         `json:"protected_error" doc:"Reason of the last failed delete of such a decision (retried after 5 minutes); empty after a success or while remove_protected is off"`
 }
 
 type crowdsecStatusOutput struct{ Body CrowdSecStatusBody }
@@ -174,7 +178,8 @@ func crowdsecDecisionOf(x crowdsec.DecisionView) crowdsecDecisionBody {
 
 func crowdsecStatusOf(s crowdsec.Status) CrowdSecStatusBody {
 	b := CrowdSecStatusBody{State: s.State, LastError: s.LastError, Decisions: s.Decisions, Addresses: s.Addresses, Skipped: s.Skipped,
-		Ranges: s.Ranges, Captcha: s.Captcha, Alerts: s.Alerts, AlertError: s.AlertError}
+		Ranges: s.Ranges, Captcha: s.Captcha, Alerts: s.Alerts, AlertError: s.AlertError,
+		ProtectedRemoved24h: s.ProtectedRemoved24h, ProtectedError: s.ProtectedError}
 	if s.LastSyncAt > 0 {
 		b.LastSyncAt = time.UnixMilli(s.LastSyncAt).UTC()
 	}
@@ -197,7 +202,7 @@ func crowdsecSettingsOf(d Deps, s crowdsec.Settings, sec crowdsec.SecretsSet, st
 		CrowdSecExtraFields: CrowdSecExtraFields{MachineID: s.MachineID, AppSecURL: s.AppSecURL, AccessLogFile: s.AccessLogFile,
 			CaptchaProvider: provider, CaptchaSiteID: s.CaptchaSiteID, CaptchaGraceMinutes: s.Grace()},
 		MachinePasswordSet: sec.MachinePassword, CaptchaSecretSet: sec.CaptchaSecret, AppSecEffectiveURL: s.EffectiveAppSecURL(),
-		AccessLogPath: d.CrowdSecAccessLogPath}
+		AccessLogPath: d.CrowdSecAccessLogPath, RemoveProtected: s.RemoveProtected}
 }
 
 func registerCrowdSec(h huma.API, d Deps) {
@@ -259,9 +264,11 @@ func registerCrowdSec(h huma.API, d Deps) {
 			return nil, noCrowdSec()
 		}
 		b := in.Body
+		removeProtected := b.RemoveProtected == nil || *b.RemoveProtected
 		before, after, changed, err := d.CrowdSec.Save(ctx, crowdsec.Settings{Enabled: b.Enabled, LAPIURL: b.LAPIURL,
 			PollSeconds: b.PollSeconds, Origins: b.Origins, MachineID: b.MachineID, AppSecURL: b.AppSecURL, AccessLogFile: b.AccessLogFile,
-			CaptchaProvider: b.CaptchaProvider, CaptchaSiteID: b.CaptchaSiteID, CaptchaGraceMinutes: b.CaptchaGraceMinutes},
+			CaptchaProvider: b.CaptchaProvider, CaptchaSiteID: b.CaptchaSiteID, CaptchaGraceMinutes: b.CaptchaGraceMinutes,
+			RemoveProtected: removeProtected},
 			crowdsec.Secrets{Key: b.Key, MachinePassword: b.MachinePassword, CaptchaSecret: b.CaptchaSecret}, true, in.DryRun)
 		var verr *hosts.ValidationError
 		var cerr *crowdsec.CheckError
