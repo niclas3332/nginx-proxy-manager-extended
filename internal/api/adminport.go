@@ -160,7 +160,7 @@ func registerAdminPort(h huma.API, d Deps) {
 		Summary: "Change the admin port access", Tags: []string{"settings"},
 		Description: "loopback limits the admin port (8081) to this machine. It needs an enabled admin host whose certificate is valid and " +
 			"not expired, and the request must come through the admin host or from this machine (else 409 admin_host_required). npme reset-admin --admin-port-only sets network again. Recorded in the audit log as settings.admin_port_updated.",
-	}, OpMeta{SessionOnly: true, Scope: authz.ScopeSettingsWrite}, func(ctx context.Context, in *updateAdminPortSettingsInput) (*adminPortSettingsOutput, error) {
+	}, OpMeta{SessionOnly: true, FleetSession: true, Scope: authz.ScopeSettingsWrite}, func(ctx context.Context, in *updateAdminPortSettingsInput) (*adminPortSettingsOutput, error) {
 		p, _ := authz.FromContext(ctx)
 		a := adminnet.Access(in.Body.Access)
 		if a == adminnet.AccessLoopback {

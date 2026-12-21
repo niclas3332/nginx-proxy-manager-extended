@@ -191,9 +191,9 @@ func registerAuth(h huma.API, d Deps) {
 		Method:      http.MethodPost,
 		Path:        "/api/v1/auth/password",
 		Summary:     "Change the password of the logged-in user",
-		Description: "Ends every session of the user, including other browsers, and returns a new session cookie. API tokens stay valid; revoke them on the Tokens page if needed.",
+		Description: "Ends every session of the user, including other browsers, and returns a new session cookie. API tokens stay valid; revoke them on the Tokens page if needed. Through the fleet proxy (a controller user logged in with a session) it changes the password of this instance's user and returns no cookie.",
 		Tags:        []string{"auth"},
-	}, OpMeta{SessionOnly: true}, func(ctx context.Context, in *changePasswordInput) (*sessionOutput, error) {
+	}, OpMeta{SessionOnly: true, FleetSession: true}, func(ctx context.Context, in *changePasswordInput) (*sessionOutput, error) {
 		p, _ := authz.FromContext(ctx)
 		// The password check runs argon2, so the attempt is reserved first.
 		done, wait, ok := d.Limiter.Reserve(limitKey(in.ip))
@@ -243,6 +243,12 @@ func registerAuth(h huma.API, d Deps) {
 			return nil, internalError()
 		}
 		d.record(ctx, p, in.ip, "auth.password_changed", "user", user.ID, nil)
+		if p.Kind == authz.PrincipalFleet {
+			// a controller user changed it through the fleet: no session here (the proxy drops cookies anyway)
+			out := &sessionOutput{}
+			out.Body.Username = user.Username
+			return out, nil
+		}
 		return d.startSession(ctx, user, in.ip, in.ua)
 	})
 
@@ -260,6 +266,15 @@ func registerAuth(h huma.API, d Deps) {
 		out.Body.Grants = make([]grantBody, 0, len(p.Grants))
 		for _, g := range p.Grants {
 			out.Body.Grants = append(out.Body.Grants, grantBody{Scope: string(g.Scope), Kind: string(g.Kind), ID: g.ID})
+		}
+		if p.Kind == authz.PrincipalFleet && p.ControllerSession {
+			// a controller user through the fleet: the account of this instance's user, for its Account page
+			if user, err := d.Users.GetByID(ctx, p.UserID); err == nil {
+				out.Body.Username = user.Username
+				out.Body.TOTPEnabled = &user.TOTPEnabled
+			} else {
+				d.Log.Warn("me: load the user of the fleet token", "error", err)
+			}
 		}
 		if p.Kind == authz.PrincipalSession {
 			user, err := d.Users.GetByID(ctx, p.UserID)
@@ -338,7 +353,7 @@ func registerAuth(h huma.API, d Deps) {
 		Summary:       "Disable TOTP with a current code",
 		Tags:          []string{"auth"},
 		DefaultStatus: http.StatusNoContent,
-	}, OpMeta{SessionOnly: true}, func(ctx context.Context, in *codeInput) (*struct{}, error) {
+	}, OpMeta{SessionOnly: true, FleetSession: true}, func(ctx context.Context, in *codeInput) (*struct{}, error) {
 		p, _ := authz.FromContext(ctx)
 		done, wait, ok := d.Limiter.Reserve(limitKey(in.ip))
 		if !ok {

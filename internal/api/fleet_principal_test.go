@@ -49,3 +49,33 @@ func TestFleetSessionOnlyFleetSessionOps(t *testing.T) {
 		t.Fatalf("another session-only operation: %s", b)
 	}
 }
+
+// TestFleetSessionAccountAndRestore: the account, restore and wizard operations admit a controller session with their
+// scope; pairing steps never.
+func TestFleetSessionAccountAndRestore(t *testing.T) {
+	f := newFixture(t)
+	do := func(method, path string, p authz.Principal) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, nil)
+		req.Header.Set("X-NPME-Request", "1")
+		rec := httptest.NewRecorder()
+		f.handler.ServeHTTP(rec, req.WithContext(WithInProcessPrincipal(req.Context(), p)))
+		return rec
+	}
+	sess := authz.Principal{Kind: authz.PrincipalFleet, UserID: "u1", TokenID: "t1", Label: "ctl (alice)",
+		Grants: []authz.Grant{{Scope: authz.ScopeSettingsWrite, Kind: authz.KindAll, ID: "*"}}, ControllerSession: true}
+	if rec := do("GET", "/api/v1/auth/passkeys", sess); rec.Code != http.StatusOK {
+		t.Fatalf("passkeys with a controller session: %d %s", rec.Code, rec.Body)
+	}
+	for _, path := range []string{"/api/v1/auth/passkeys/registration", "/api/v1/auth/totp/confirm", "/api/v1/auth/logout"} {
+		if rec := do("POST", path, sess); rec.Code != http.StatusForbidden || decode(t, rec)["code"] != "session_required" {
+			t.Fatalf("%s with a controller session: %d %s", path, rec.Code, rec.Body)
+		}
+	}
+	none := sess
+	none.Grants = nil
+	for _, c := range [][2]string{{"GET", "/api/v1/backups/restore"}, {"POST", "/api/v1/setup/wizard/domain-check"}} {
+		if rec := do(c[0], c[1], none); rec.Code != http.StatusForbidden || decode(t, rec)["code"] != "missing_scope" {
+			t.Fatalf("%s without settings:write: %d %s", c[1], rec.Code, rec.Body)
+		}
+	}
+}

@@ -16,7 +16,9 @@ type OpMeta struct {
 	Public      bool        // no authentication needed
 	SessionOnly bool        // API tokens are rejected
 	// FleetSession: a SessionOnly operation that a fleet controller may run for a user logged in on the controller
-	// with a session (authz.Principal.ControllerSession); other fleet principals are still rejected.
+	// with a session (authz.Principal.ControllerSession); other fleet principals are still rejected. Its scope still
+	// applies, cut down to what the instance allows the controller. Pairing steps (TOTP enroll, passkey registration,
+	// OIDC link, OAuth consent, push subscription) and logout never get it.
 	FleetSession bool
 }
 

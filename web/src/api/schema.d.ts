@@ -946,7 +946,7 @@ export interface paths {
         put?: never;
         /**
          * Change the password of the logged-in user
-         * @description Ends every session of the user, including other browsers, and returns a new session cookie. API tokens stay valid; revoke them on the Tokens page if needed.
+         * @description Ends every session of the user, including other browsers, and returns a new session cookie. API tokens stay valid; revoke them on the Tokens page if needed. Through the fleet proxy (a controller user logged in with a session) it changes the password of this instance's user and returns no cookie.
          */
         post: operations["change-password"];
         delete?: never;

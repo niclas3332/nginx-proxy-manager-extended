@@ -243,7 +243,7 @@ func registerPasskeys(h huma.API, d Deps) {
 		Path:        "/api/v1/auth/passkeys",
 		Summary:     "List the passkeys of the logged-in user",
 		Tags:        []string{"auth"},
-	}, OpMeta{SessionOnly: true}, func(ctx context.Context, _ *struct{}) (*passkeyListOutput, error) {
+	}, OpMeta{SessionOnly: true, FleetSession: true}, func(ctx context.Context, _ *struct{}) (*passkeyListOutput, error) {
 		p, _ := authz.FromContext(ctx)
 		out := &passkeyListOutput{}
 		out.Body.Passkeys = []passkeyBody{}
@@ -271,7 +271,7 @@ func registerPasskeys(h huma.API, d Deps) {
 		Summary:     "Rename a passkey",
 		Description: "Errors: 404 passkey_not_found, 422 invalid_input (bad name).",
 		Tags:        []string{"auth"},
-	}, OpMeta{SessionOnly: true}, func(ctx context.Context, in *renamePasskeyInput) (*passkeyOutput, error) {
+	}, OpMeta{SessionOnly: true, FleetSession: true}, func(ctx context.Context, in *renamePasskeyInput) (*passkeyOutput, error) {
 		p, _ := authz.FromContext(ctx)
 		if d.Passkeys == nil {
 			return nil, passkeyNotFound()
@@ -298,7 +298,7 @@ func registerPasskeys(h huma.API, d Deps) {
 		Description:   "Errors: 404 passkey_not_found.",
 		Tags:          []string{"auth"},
 		DefaultStatus: http.StatusNoContent,
-	}, OpMeta{SessionOnly: true}, func(ctx context.Context, in *passkeyIDInput) (*struct{}, error) {
+	}, OpMeta{SessionOnly: true, FleetSession: true}, func(ctx context.Context, in *passkeyIDInput) (*struct{}, error) {
 		p, _ := authz.FromContext(ctx)
 		if d.Passkeys == nil {
 			return nil, passkeyNotFound()

@@ -720,7 +720,7 @@ func registerBackups(h huma.API, d Deps) {
 		Description: "Unpacks the backup into a staging area and checks it (master key, schema version) in the background; nothing of the " +
 			"running instance changes. Poll get-restore until the state is ready, then call confirm-restore within an hour. " +
 			"Only a logged-in user can restore: a restore replaces users and tokens.",
-	}, OpMeta{Scope: authz.ScopeSettingsWrite, SessionOnly: true}, func(ctx context.Context, in *backupNameInput) (*restoreStatusOutput, error) {
+	}, OpMeta{Scope: authz.ScopeSettingsWrite, SessionOnly: true, FleetSession: true}, func(ctx context.Context, in *backupNameInput) (*restoreStatusOutput, error) {
 		if d.Backups == nil {
 			return nil, noBackups()
 		}
@@ -735,7 +735,7 @@ func registerBackups(h huma.API, d Deps) {
 		Summary: "Get the restore state", Tags: []string{tag},
 		Description: "The progress of the prepared restore: none, preparing, ready (with the summary), restarting or failed. " +
 			"While npme restarts to apply the restore, the API does not answer for a short time.",
-	}, OpMeta{Scope: authz.ScopeSettingsWrite, SessionOnly: true}, func(ctx context.Context, _ *struct{}) (*restoreStatusOutput, error) {
+	}, OpMeta{Scope: authz.ScopeSettingsWrite, SessionOnly: true, FleetSession: true}, func(ctx context.Context, _ *struct{}) (*restoreStatusOutput, error) {
 		if d.Backups == nil {
 			return nil, noBackups()
 		}
@@ -750,7 +750,7 @@ func registerBackups(h huma.API, d Deps) {
 			"Everybody has to log in again afterwards. Poll get-restore until the state is restarting. 409 restore_not_prepared without " +
 			"a ready preparation, 409 backup_busy while another job runs. With dry_run=true it only checks and returns the summary. " +
 			"Recorded in the audit log as backup.restore_requested.",
-	}, OpMeta{Scope: authz.ScopeSettingsWrite, SessionOnly: true}, func(ctx context.Context, in *confirmRestoreInput) (*confirmRestoreOutput, error) {
+	}, OpMeta{Scope: authz.ScopeSettingsWrite, SessionOnly: true, FleetSession: true}, func(ctx context.Context, in *confirmRestoreInput) (*confirmRestoreOutput, error) {
 		if d.Backups == nil {
 			return nil, noBackups()
 		}
@@ -776,7 +776,7 @@ func registerBackups(h huma.API, d Deps) {
 		OperationID: "cancel-restore", Method: http.MethodDelete, Path: "/api/v1/backups/restore",
 		Summary: "Cancel the restore", Tags: []string{tag}, DefaultStatus: http.StatusNoContent,
 		Description: "Discards a prepared or failed restore. 409 backup_busy while the preparation runs or npme is restarting.",
-	}, OpMeta{Scope: authz.ScopeSettingsWrite, SessionOnly: true}, func(ctx context.Context, _ *struct{}) (*struct{}, error) {
+	}, OpMeta{Scope: authz.ScopeSettingsWrite, SessionOnly: true, FleetSession: true}, func(ctx context.Context, _ *struct{}) (*struct{}, error) {
 		if d.Backups == nil {
 			return nil, noBackups()
 		}

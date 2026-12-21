@@ -212,7 +212,7 @@ func registerWizard(h huma.API, d Deps) {
 		Summary: "Get the setup wizard state", Tags: []string{"setup"},
 		Description: "Combines the stored wizard state with live facts (TOTP, admin host, its certificate, admin port access), " +
 			"so a reload or a second browser resumes at the right step.",
-	}, OpMeta{SessionOnly: true}, func(ctx context.Context, _ *struct{}) (*wizardOutput, error) {
+	}, OpMeta{SessionOnly: true, FleetSession: true}, func(ctx context.Context, _ *struct{}) (*wizardOutput, error) {
 		st, err := d.loadWizard(ctx)
 		if err != nil {
 			d.Log.Error("get setup wizard", "error", err)
@@ -231,7 +231,7 @@ func registerWizard(h huma.API, d Deps) {
 		Summary: "Update the setup wizard state", Tags: []string{"setup"},
 		Description: "Stores the wizard state, the chosen domain and the certificate. skipped and completed end the wizard; " +
 			"in_progress starts it again. Recorded in the audit log as setup.wizard_updated.",
-	}, OpMeta{SessionOnly: true, Scope: authz.ScopeSettingsWrite}, func(ctx context.Context, in *updateWizardInput) (*wizardOutput, error) {
+	}, OpMeta{SessionOnly: true, FleetSession: true, Scope: authz.ScopeSettingsWrite}, func(ctx context.Context, in *updateWizardInput) (*wizardOutput, error) {
 		p, _ := authz.FromContext(ctx)
 		st, err := d.loadWizard(ctx)
 		if err != nil {
@@ -285,7 +285,7 @@ func registerWizard(h huma.API, d Deps) {
 		Description: "Resolves the domain, writes a random probe file into the ACME webroot and fetches it through " +
 			"http://<domain>/.well-known/acme-challenge/ (10 s, no redirects, at most 1 KiB read). The result is advisory: " +
 			"a router without NAT loopback makes a working setup fail this check.",
-	}, OpMeta{SessionOnly: true, Scope: authz.ScopeSettingsWrite}, func(ctx context.Context, in *wizardDomainInput) (*domainCheckOutput, error) {
+	}, OpMeta{SessionOnly: true, FleetSession: true, Scope: authz.ScopeSettingsWrite}, func(ctx context.Context, in *wizardDomainInput) (*domainCheckOutput, error) {
 		domain, err := wizardDomain(in.Body.Domain)
 		if err != nil {
 			return nil, err
@@ -305,7 +305,7 @@ func registerWizard(h huma.API, d Deps) {
 		Summary: "Check that nginx serves a trusted certificate for a domain", Tags: []string{"setup"},
 		Description: "Connects to nginx's HTTPS port on this machine with the domain as SNI, verifies the certificate " +
 			"against the system roots and fetches /healthz through the admin host. 503 means the certificate is not issued yet.",
-	}, OpMeta{SessionOnly: true, Scope: authz.ScopeSettingsWrite}, func(ctx context.Context, in *wizardDomainInput) (*httpsCheckOutput, error) {
+	}, OpMeta{SessionOnly: true, FleetSession: true, Scope: authz.ScopeSettingsWrite}, func(ctx context.Context, in *wizardDomainInput) (*httpsCheckOutput, error) {
 		domain, err := wizardDomain(in.Body.Domain)
 		if err != nil {
 			return nil, err
