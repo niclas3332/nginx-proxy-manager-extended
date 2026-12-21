@@ -46,6 +46,9 @@ type Suspect struct {
 	LastHit        time.Time
 	// Rule is the rule a block of the address names (reason rule:<Rule>): the rule with the most hits.
 	Rule string
+	// Fleet marks a suspect of the controller's union host sweep (ObserveFleetSweep): it becomes a fleet block once a
+	// fleet blocker is set; until then it is blocked here like any other suspect.
+	Fleet bool
 }
 
 // tracker scores addresses in memory. It is not safe for concurrent use: the caller holds its lock.

@@ -710,3 +710,81 @@ func TestUpdateRefusedWithFleetRules(t *testing.T) {
 		}
 	})
 }
+
+func TestHostSweepBlocks(t *testing.T) {
+	t0 := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+	admin := authz.SessionPrincipal("u1", "admin")
+	storetest.ForEachDialect(t, func(t *testing.T, st *store.Store) {
+		ctx := context.Background()
+		s := newLoaded(t, st, nil, func() time.Time { return t0 })
+		var hl []hosts.Host
+		for i := range 8 {
+			hl = append(hl, hosts.Host{ID: "h" + strconv.Itoa(i), Kind: hosts.KindProxy, Domains: []string{"h" + strconv.Itoa(i) + ".example.com"}})
+		}
+		s.SetHosts(hosts.State{Hosts: hl})
+		set := DefaultSettings()
+		set.AllowCIDRs = []string{"198.51.100.0/24"}
+		if _, err := s.UpdateSettings(ctx, admin, "192.0.2.1", set, false); err != nil {
+			t.Fatal(err)
+		}
+		for _, ip := range []string{"203.0.113.90", "198.51.100.7"} {
+			for i := range 8 {
+				s.Observe(&analytics.Request{TS: t0.UnixMilli(), HostID: "h" + strconv.Itoa(i), Domain: "h" + strconv.Itoa(i) + ".example.com",
+					Path: "/", Status: 200, UA: "x", IP: netip.MustParseAddr(ip)})
+			}
+		}
+		s.mu.Lock()
+		allowTracked := s.sw.m[netip.MustParseAddr("198.51.100.7")] != nil
+		s.mu.Unlock()
+		if allowTracked {
+			t.Fatal("allow-listed address tracked")
+		}
+		s.processQueue(ctx)
+		l := activeBlocks(t, s)
+		if len(l) != 1 || l[0].IP != netip.MustParseAddr("203.0.113.90") || l[0].Reason != "rule:host_sweep" || len(l[0].Patterns) != 5 {
+			t.Fatalf("host sweep block = %+v", l)
+		}
+	})
+}
+
+func TestFleetSweepUnion(t *testing.T) {
+	t0 := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+	storetest.ForEachDialect(t, func(t *testing.T, st *store.Store) {
+		ctx := context.Background()
+		s := newLoaded(t, st, nil, func() time.Time { return t0 })
+		report := func(from int) []SweepReport {
+			r := SweepReport{IP: "203.0.113.91"}
+			for i := from; i < from+4; i++ {
+				r.Hosts = append(r.Hosts, SweepHost{Name: "h" + strconv.Itoa(i) + ".example.com", AgeMS: 30000})
+			}
+			return []SweepReport{r, {IP: "192.168.1.5", Hosts: r.Hosts}}
+		}
+		s.ObserveFleetSweep(report(0), t0)
+		s.ObserveFleetSweep(report(4), t0)
+		sus := <-s.queue
+		if sus.IP != netip.MustParseAddr("203.0.113.91") || sus.Rule != RuleHostSweep || !sus.Fleet {
+			t.Fatalf("fleet suspect = %+v", sus)
+		}
+		s.autoBlock(ctx, sus) // no fleet blocker: blocked here
+		if l := activeBlocks(t, s); len(l) != 1 || l[0].Reason != "rule:host_sweep" {
+			t.Fatalf("fleet sweep block = %+v", l)
+		}
+	})
+}
+
+func TestDefaultServerACMECleaned(t *testing.T) {
+	t0 := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+	s := sweepService(func() time.Time { return t0 }, hosts.State{})
+	for _, p := range []string{"/.well-known/acme-challenge/../x", "/.well-known/acme-challenge/%2e%2e/x"} {
+		s.Observe(&analytics.Request{TS: t0.UnixMilli(), Path: p, Status: 404, UA: "x", IP: netip.MustParseAddr("203.0.113.92")})
+	}
+	if v := s.EffectiveSettings(); !v.DefaultServer.Enabled {
+		t.Fatal("default_server off")
+	}
+	s.mu.Lock()
+	n := s.stats.sum(RuleDefaultServer, t0)
+	s.mu.Unlock()
+	if n != 2 {
+		t.Fatalf("ACME path with .. skipped the default server hit: %d hits", n)
+	}
+}

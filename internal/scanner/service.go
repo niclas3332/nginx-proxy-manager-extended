@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"log/slog"
 	"net/netip"
+	"net/url"
+	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -87,6 +89,8 @@ type config struct {
 	invalid bool
 	match   *matcher
 	allow   *allowSet
+	// ident is the host sweep identity of hosts that do not count by request domain (hostIdent).
+	ident map[string]string
 }
 
 // activeBlock is the in-memory entry of one active block.
@@ -140,12 +144,16 @@ type Service struct {
 
 	mu      sync.Mutex // the hot state below; held only for short in-memory work
 	tr      tracker
+	sw      sweepTracker // distinct hosts per address of this instance's requests
+	fleetSw sweepTracker // the union of the fleet's sweep reports (controller)
 	active  map[netip.Addr]activeBlock
 	nets    map[netip.Prefix]activeBlock // range blocks (enforced through blocknet, not marker files)
 	queued  map[netip.Addr]struct{}
 	agg     aggregate
 	refused uint64 // tracker.refused at the last tracker sweep
-	stats   ruleStats
+	// swRefused are the refused addresses and names of both sweep trackers at the last tracker sweep.
+	swRefused uint64
+	stats     ruleStats
 
 	lastQueueWarn atomic.Int64
 	lastCapWarn   atomic.Int64
@@ -194,7 +202,7 @@ func buildConfigWith(set Settings, invalid bool, st hosts.State, shared []string
 		patterns = append(patterns, Builtin...)
 	}
 	patterns = append(patterns, eff.CustomPatterns...)
-	return &config{set: set, eff: eff, invalid: invalid, match: compile(patterns), allow: newAllowSet(st, set, shared...)}
+	return &config{set: set, eff: eff, invalid: invalid, match: compile(patterns), allow: newAllowSet(st, set, shared...), ident: hostIdent(st)}
 }
 
 // buildLocked builds the config of set with the current hosts, shared entries, fleet rules and overrides. The caller
@@ -309,8 +317,8 @@ func (s *Service) coveredLocked(ip netip.Addr) bool {
 	return false
 }
 
-// SetHosts rebuilds the never-block set from the enabled proxy profiles and tells Run to release blocks inside
-// it. It does not block: it is part of the proxy's onApplied hook.
+// SetHosts rebuilds the never-block set from the enabled proxy profiles and the host sweep identities of the hosts
+// and tells Run to release blocks inside the set. It does not block: it is part of the proxy's onApplied hook.
 func (s *Service) SetHosts(st hosts.State) {
 	s.cfgMu.Lock()
 	s.state = st
@@ -375,7 +383,8 @@ func (s *Service) signalRecheck() {
 // Hit sources: a 444 of the user-agent check (blk "ua") is one hit ua:<pattern> while user_agents is on (a pattern
 // with ban queues the block at once); other 444s are only counted. Otherwise a path pattern of a 401/403/404
 // (attack_paths), a request to the default server except 421 and ACME challenges (rule:default_server), a request
-// without User-Agent (rule:no_user_agent) are one hit each, and a 404 counts for many_404s.
+// without User-Agent (rule:no_user_agent) are one hit each, and a 404 counts for many_404s. Every other request of a
+// host counts for host_sweep (sweepName).
 func (s *Service) Observe(r *analytics.Request) {
 	c := s.cfg.Load()
 	eff := &c.eff
@@ -383,6 +392,7 @@ func (s *Service) Observe(r *analytics.Request) {
 		hits     []string
 		notFound bool
 		ban      bool
+		sweep    string
 	)
 	if r.Status == 444 {
 		// only the block checks (scanner, CrowdSec, user agents) answer 444; counted also while the blocker is off
@@ -404,14 +414,15 @@ func (s *Service) Observe(r *analytics.Request) {
 				hits = append(hits, pattern)
 			}
 		}
-		if eff.DefaultServer.Enabled && r.HostID == "" && r.Status != 421 && !strings.HasPrefix(r.Path, acmePathPrefix) {
+		if eff.DefaultServer.Enabled && r.HostID == "" && r.Status != 421 && !isACME(r.Path) {
 			hits = append(hits, hitRulePrefix+RuleDefaultServer)
 		}
 		if eff.NoUserAgent.Enabled && r.UA == "" {
 			hits = append(hits, hitRulePrefix+RuleNoUserAgent)
 		}
 		notFound = r.Status == 404 && eff.NotFoundThreshold > 0
-		if len(hits) == 0 && !notFound {
+		sweep = c.sweepName(r)
+		if len(hits) == 0 && !notFound && sweep == "" {
 			return // cannot score
 		}
 	}
@@ -434,10 +445,25 @@ func (s *Service) Observe(r *analytics.Request) {
 	if notFound {
 		s.stats.add(RuleMany404s, at)
 	}
-	blocked := s.coveredLocked(ip)
+	var blocked bool
+	if len(hits) > 0 || notFound {
+		blocked = s.coveredLocked(ip)
+	} else {
+		// a request that only counts for the host sweep: an address inside a blocked range gets 444 from nginx and
+		// never reaches this point, so the range scan (O(ranges)) is left out of the path every request takes
+		_, blocked = s.active[ip]
+	}
 	_, queued := s.queued[ip]
 	if !blocked && !queued {
 		sus, reached := s.tr.observeHits(ip, at, hits, r.HostID, notFound, *eff)
+		if sweep != "" {
+			window := sweepWindow(*eff)
+			if n, ok := s.sw.observe(ip, sweep, at, window, eff.HostSweep.Hosts); ok && !reached {
+				sus, reached = s.sw.sweepSuspect(ip, n, at, window), true
+				sus.HostIDs = []string{r.HostID}
+				s.stats.add(RuleHostSweep, at)
+			}
+		}
 		if ban {
 			sus, reached = s.tr.snapshotOf(ip, at, *eff), true
 			sus.Rule = RuleUserAgents
@@ -466,6 +492,17 @@ func (s *Service) once(last *atomic.Int64, every time.Duration) bool {
 	now := s.now().UnixMilli()
 	prev := last.Load()
 	return (prev == 0 || now-prev >= every.Milliseconds()) && last.CompareAndSwap(prev, now)
+}
+
+// isACME reports whether the request path is an ACME HTTP-01 challenge, after percent-decoding and cleaning it like
+// nginx does before it matches locations (so /.well-known/acme-challenge/../x is not one).
+func isACME(p string) bool {
+	if strings.Contains(p, "%") {
+		if u, err := url.PathUnescape(p); err == nil {
+			p = u
+		}
+	}
+	return strings.HasPrefix(path.Clean(p), acmePathPrefix)
 }
 
 // logError logs at most once per minute.
@@ -548,7 +585,7 @@ func (s *Service) autoBlock(ctx context.Context, sus Suspect) {
 		s.mu.Lock()
 		delete(s.queued, ip)
 		if forget {
-			s.tr.forget(ip)
+			s.forgetLocked(ip)
 		}
 		s.mu.Unlock()
 	}
@@ -607,7 +644,7 @@ func (s *Service) autoBlock(ctx context.Context, sus Suspect) {
 		s.active[ip] = activeBlock{id: b.ID, expires: b.ExpiresAt}
 	}
 	delete(s.queued, ip)
-	s.tr.forget(ip)
+	s.forgetLocked(ip)
 	s.addAggregate(b, now)
 	s.mu.Unlock()
 	if net.IsValid() {
@@ -825,15 +862,31 @@ func (s *Service) syncNow() {
 // tracker was full.
 func (s *Service) sweepTracker() {
 	c := s.cfg.Load()
+	now := s.now()
 	s.mu.Lock()
-	s.tr.sweep(s.now(), time.Duration(clampWindow(c.eff.WindowMinutes))*time.Minute)
+	s.tr.sweep(now, time.Duration(clampWindow(c.eff.WindowMinutes))*time.Minute)
 	refused := s.tr.refused - s.refused
 	s.refused = s.tr.refused
+	s.sw.sweep(now, sweepWindow(c.eff))
+	s.fleetSw.sweep(now, sweepWindow(c.eff))
+	swAll := s.sw.refused + s.sw.namesRefused + s.fleetSw.refused + s.fleetSw.namesRefused
+	swRefused := swAll - s.swRefused
+	s.swRefused = swAll
 	s.mu.Unlock()
 	if refused > 0 {
 		s.m.ScannerTrackerFull(refused)
 		s.log.Warn("scanner: addresses were not scored because 50000 addresses are tracked", "refused", refused)
 	}
+	if swRefused > 0 {
+		s.log.Warn("scanner: requests were not counted for the host sweep because its tables are full", "refused", swRefused)
+	}
+}
+
+// forgetLocked drops the scores and host sweep entries of ip. The caller holds s.mu.
+func (s *Service) forgetLocked(ip netip.Addr) {
+	s.tr.forget(ip)
+	s.sw.forget(ip)
+	s.fleetSw.forget(ip)
 }
 
 // Settings returns this instance's stored settings (without the fleet's rules; see EffectiveSettings) and whether
@@ -1032,7 +1085,7 @@ func (s *Service) Block(ctx context.Context, actor authz.Principal, ip string, i
 		s.nets[net] = activeBlock{id: b.ID, expires: b.ExpiresAt}
 	} else {
 		s.active[addr] = activeBlock{id: b.ID, expires: b.ExpiresAt}
-		s.tr.forget(addr)
+		s.forgetLocked(addr)
 	}
 	s.mu.Unlock()
 	if net.IsValid() {
@@ -1089,7 +1142,7 @@ func (s *Service) UnblockWith(ctx context.Context, actor authz.Principal, ip, id
 		if s.active[b.IP].id == b.ID {
 			delete(s.active, b.IP)
 		}
-		s.tr.forget(b.IP)
+		s.forgetLocked(b.IP)
 	}
 	s.mu.Unlock()
 	if b.Net.IsValid() {
@@ -1132,9 +1185,9 @@ func (s *Service) Forget(ctx context.Context, actor authz.Principal, ip string, 
 		return false, &hosts.ValidationError{Field: "ip", Reason: "must be an IP address"}
 	}
 	s.mu.Lock()
-	_, ok := s.tr.m[addr]
+	_, ok := s.tr.m[addr] // the watch list: the host sweep holds every visitor, so it does not make an address "tracked"
 	if ok && !dryRun {
-		s.tr.forget(addr)
+		s.forgetLocked(addr)
 		delete(s.queued, addr)
 	}
 	s.mu.Unlock()
