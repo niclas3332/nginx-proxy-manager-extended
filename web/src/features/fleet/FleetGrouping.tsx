@@ -8,6 +8,7 @@
 import { useId, useState } from "react";
 import { Link } from "react-router";
 import { Badge } from "../../components/ui/badge";
+import { Button } from "../../components/ui/button";
 import { Switch } from "../../components/ui/switch";
 import type { FilterDef, GroupDef } from "../../lib/dataTable";
 import { answeredInstances, groupByFleet, instanceKeys, instancesLabel, instanceTotal, type FleetEntry } from "./fleetGroup";
@@ -106,5 +107,17 @@ export function InstancesCell({ entry, total, href }: { entry: Pick<FleetEntry<u
           : names}
       </span>
     </span>
+  );
+}
+
+/**
+ * Action cell of an entry on several instances: switches the list to "Show per instance", where every copy has its
+ * own row with its edit and delete actions.
+ */
+export function EditPerInstanceButton<T>({ grouping, name }: { grouping: FleetGrouping<T>; name: string }) {
+  return (
+    <Button variant="ghost" size="sm" className="relative z-10" aria-label={`Edit ${name} per instance`} title="Lists every instance's copy on its own row" onClick={() => grouping.setPerInstance(true)}>
+      Edit per instance
+    </Button>
   );
 }

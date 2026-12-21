@@ -7,6 +7,7 @@ import { QueryState } from "../../components/QueryState";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "../../components/ui/dropdown-menu";
+import { DataTableRows, DataTableToolbar, NoMatch, SortTH, useDataTable } from "../../components/ui/data-table";
 import { Table, TBody, TD, TH, THead, TR } from "../../components/ui/table";
 import { toast } from "../../components/ui/toast";
 import { cn } from "../../lib/cn";
@@ -14,7 +15,9 @@ import { toProblem } from "../../lib/problem";
 import { useCan } from "../auth/useMe";
 import { InstanceBanners } from "../fleet/InstanceBanners";
 import { InstanceProvider } from "../fleet/instance";
-import { InstanceGroupSelect, InstanceRows, useGroupedByInstance, useReadOnlyInstances } from "../fleet/listUtil";
+import { useReadOnlyInstances } from "../fleet/listUtil";
+import { instanceNames, instancesLabel } from "../fleet/fleetGroup";
+import { EditPerInstanceButton, InstancesCell, PerInstanceToggle, useFleetGrouping } from "../fleet/FleetGrouping";
 import { rowKey, useFleetInstances, useMergedList, useSelection, type Tagged } from "../fleet/lists";
 import { hostsQuery, type Host } from "../hosts/api";
 import { proxyProfilesQuery, useDeleteProxyProfile, type ProxyProfile } from "./api";
@@ -95,7 +98,6 @@ export function ProxyProfilesPage() {
     pick: (b) => (b as { hosts?: Host[] | null }).hosts ?? [],
   });
   const readOnlyInstances = useReadOnlyInstances(instances);
-  const grouped = useGroupedByInstance();
   const showInstance = fleet.isController && selection.value === "all";
   // Key of the opened profile ("new" = create); the dialog gets the latest copy from the list. The dialogs sit outside the row providers.
   const [editing, setEditing] = useState<Row | "new" | null>(null);
@@ -113,6 +115,26 @@ export function ProxyProfilesPage() {
   const opened = editing && editing !== "new" ? profiles.data?.find((p) => rowKey(p) === rowKey(editing)) : undefined;
   const picked = deleting ? (hosts.data ?? []).filter((h) => h._instance === deleting._instance && h.proxy_profile_ids?.includes(deleting.id)) : [];
   const columns = 4 + (showInstance ? 1 : 0) + 1;
+  const g = useFleetGrouping(profiles.data, (p) => `${p.name}|${p.kind}|${p.header}|${p.enabled}|${[...(p.cidrs ?? [])].sort().join(",")}`, instances);
+  const usedOf = (p: Row) => (hosts.data ? appliesTo(p, hosts.data).length : null);
+  const table = useDataTable(g.entries, {
+    search: (e) => [e.row.name, kindLabel(e.row.kind), e.row.header, e.row.cidrs ?? [], instanceNames(e)],
+    filters: [
+      { key: "kind", label: "Kind", value: (e) => e.row.kind, labelOf: kindLabel },
+      { key: "state", label: "State", value: (e) => (e.row.enabled ? "on" : "off"), options: [{ value: "on", label: "On" }, { value: "off", label: "Off" }], kind: "chips" },
+      ...(showInstance ? [g.instanceFilter] : []),
+    ],
+    sorts: {
+      name: (e) => e.row.name,
+      instance: (e) => (e.all ? "" : instancesLabel(e, g.total)),
+      header: (e) => e.row.header,
+      ranges: { value: (e) => e.row.cidrs?.length ?? 0, desc: true },
+      used: { value: (e) => usedOf(e.row), desc: true },
+    },
+    groups: [{ key: "kind", label: "Group by kind", value: (e) => kindLabel(e.row.kind) }, { key: "state", label: "Group by state", value: (e) => (e.row.enabled ? "On" : "Off") }, ...(showInstance ? [g.instanceGroup] : [])],
+    initial: { sort: { key: "name", dir: "asc" } },
+    url: true,
+  });
 
   return (
     <>
@@ -123,11 +145,6 @@ export function ProxyProfilesPage() {
       />
       <ProxySuggestions />
       <InstanceBanners instances={instances} what="proxy profiles" />
-      {fleet.isController && (
-        <div className="mb-4 flex justify-end">
-          <InstanceGroupSelect />
-        </div>
-      )}
       <QueryState
         query={profiles}
         empty={
@@ -139,31 +156,37 @@ export function ProxyProfilesPage() {
           />
         }
       >
-        {(list) => (
+        {() => (
+          <>
+          <DataTableToolbar table={table} label="Search proxy profiles" placeholder="Search name, header or address range">
+            {showInstance && <PerInstanceToggle grouping={g} />}
+          </DataTableToolbar>
+          {table.empty ? <NoMatch table={table} what="proxy profiles" /> : (
           <Table>
             <THead>
               <tr>
-                <TH>Name</TH>
-                {showInstance && <TH>Instance</TH>}
-                <TH className="hidden md:table-cell">Header</TH>
-                <TH>Trusted addresses</TH>
-                <TH className="hidden sm:table-cell">Applies to</TH>
+                <SortTH table={table} sortKey="name">Name</SortTH>
+                {showInstance && <SortTH table={table} sortKey="instance">Instance</SortTH>}
+                <SortTH table={table} sortKey="header" className="hidden md:table-cell">Header</SortTH>
+                <SortTH table={table} sortKey="ranges">Trusted addresses</SortTH>
+                <SortTH table={table} sortKey="used" className="hidden sm:table-cell">Applies to</SortTH>
                 <TH>
                   <span className="sr-only">Actions</span>
                 </TH>
               </tr>
             </THead>
             <TBody>
-              <InstanceRows
-                items={[...list].sort((a, b) => a.name.localeCompare(b.name) || a._instanceName.localeCompare(b._instanceName))}
-                grouped={grouped}
+              <DataTableRows
+                table={table}
                 colSpan={columns}
-                row={(p) => {
+                row={(e) => {
+                  const p = e.row;
+                  const multi = e.rows.length > 1;
                   const n = p.cidrs?.length ?? 0;
-                  const used = hosts.data ? appliesTo(p, hosts.data) : undefined;
-                  const readOnly = readOnlyInstances.has(p._instance ?? "local");
+                  const used = hosts.data ? e.rows.flatMap((r) => appliesTo(r, hosts.data)) : undefined;
+                  const readOnly = multi || readOnlyInstances.has(p._instance ?? "local");
                   return (
-                    <TR key={rowKey(p)} className={cn("relative", !p.enabled && "text-muted")}>
+                    <TR key={multi ? `group:${e.key}` : rowKey(p)} className={cn("relative", !p.enabled && "text-muted")}>
                       <TD className="max-w-40 sm:max-w-64">
                         <InstanceProvider value={p._instance}>
                           <RowControls profile={p} readOnly={readOnly} part="name" onEdit={() => setEditing(p)} onDelete={() => setDeleting(p)} />
@@ -179,7 +202,7 @@ export function ProxyProfilesPage() {
                       </TD>
                       {showInstance && (
                         <TD className="max-w-28 sm:max-w-40">
-                          <span className="block truncate text-[13px]">{p._instanceName}</span>
+                          <InstancesCell entry={e} total={g.total} />
                         </TD>
                       )}
                       <TD className="hidden font-mono text-[12.5px] md:table-cell">{p.header}</TD>
@@ -207,9 +230,13 @@ export function ProxyProfilesPage() {
                         )}
                       </TD>
                       <TD className="w-10 pr-2 text-right">
-                        <InstanceProvider value={p._instance}>
-                          <RowControls profile={p} readOnly={readOnly} part="menu" onEdit={() => setEditing(p)} onDelete={() => setDeleting(p)} />
-                        </InstanceProvider>
+                        {multi ? (
+                          <EditPerInstanceButton grouping={g} name={p.name} />
+                        ) : (
+                          <InstanceProvider value={p._instance}>
+                            <RowControls profile={p} readOnly={readOnly} part="menu" onEdit={() => setEditing(p)} onDelete={() => setDeleting(p)} />
+                          </InstanceProvider>
+                        )}
                       </TD>
                     </TR>
                   );
@@ -217,6 +244,8 @@ export function ProxyProfilesPage() {
               />
             </TBody>
           </Table>
+          )}
+          </>
         )}
       </QueryState>
       {!write && profiles.isSuccess && profiles.data.length > 0 && (

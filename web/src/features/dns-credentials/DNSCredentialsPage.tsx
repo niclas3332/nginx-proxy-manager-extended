@@ -7,6 +7,7 @@ import { PageHeader } from "../../components/PageHeader";
 import { QueryState } from "../../components/QueryState";
 import { Button } from "../../components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "../../components/ui/dropdown-menu";
+import { DataTableRows, DataTableToolbar, NoMatch, SortTH, useDataTable } from "../../components/ui/data-table";
 import { Table, TBody, TD, TH, THead, TR } from "../../components/ui/table";
 import { toast } from "../../components/ui/toast";
 import { toProblem } from "../../lib/problem";
@@ -14,7 +15,9 @@ import { useCan } from "../auth/useMe";
 import { certificatesQuery, type Certificate } from "../certificates/api";
 import { InstanceBanners } from "../fleet/InstanceBanners";
 import { InstanceProvider, instancePath } from "../fleet/instance";
-import { InstanceGroupSelect, InstanceRows, useGroupedByInstance, useReadOnlyInstances } from "../fleet/listUtil";
+import { useReadOnlyInstances } from "../fleet/listUtil";
+import { instanceNames, instancesLabel } from "../fleet/fleetGroup";
+import { EditPerInstanceButton, InstancesCell, PerInstanceToggle, useFleetGrouping } from "../fleet/FleetGrouping";
 import { SharedBadge } from "../fleet/ShareCard";
 import { rowKey, useFleetInstances, useMergedList, useSelection, type Tagged } from "../fleet/lists";
 import { dnsCredentialsQuery, useDeleteDNSCredential, useDNSProviders, type DNSCredential } from "./api";
@@ -127,6 +130,15 @@ function NameCell({ credential, readOnly, onEdit }: { credential: DNSCredential;
   return <span className="block truncate font-medium">{credential.name}</span>;
 }
 
+const checkOptions = [
+  { value: "ok", label: "Works" },
+  { value: "invalid", label: "Invalid" },
+  { value: "untested", label: "Not tested" },
+];
+
+/** Same credential on several instances (shared by the fleet): same name, provider and stored fields. */
+const credKey = (c: DNSCredential) => `${c.name}|${c.provider}|${[...(c.fields ?? [])].sort().join(",")}`;
+
 export function DNSCredentialsPage() {
   const can = useCan();
   const fleet = useFleetInstances();
@@ -143,7 +155,6 @@ export function DNSCredentialsPage() {
   });
   const providers = useDNSProviders();
   const readOnlyInstances = useReadOnlyInstances(instances);
-  const grouped = useGroupedByInstance();
   const showInstance = fleet.isController && selection.value === "all";
   // The dialogs sit outside the row providers, so they get the instance of the credential they act on.
   const [editing, setEditing] = useState<Row | "new" | null>(null);
@@ -168,6 +179,30 @@ export function DNSCredentialsPage() {
   );
   const deletingUsers = deleting ? usersOf(deleting) : undefined;
   const columns = 5 + (showInstance ? 1 : 0) + 1;
+  const g = useFleetGrouping(creds.data, credKey, instances);
+  const table = useDataTable(g.entries, {
+    search: (e) => [e.row.name, providerName(e.row.provider), e.row.provider, e.row.fields ?? [], (usersOf(e.row) ?? []).map((c) => c.name), instanceNames(e)],
+    filters: [
+      { key: "provider", label: "Provider", value: (e) => e.row.provider, labelOf: providerName },
+      { key: "check", label: "Status", value: (e) => e.row.check.state, options: checkOptions, kind: "chips" },
+      { key: "use", label: "Use", value: (e) => (certs.data ? ((usersOf(e.row)?.length ?? 0) > 0 ? "used" : "unused") : null), options: [{ value: "used", label: "Used by a certificate" }, { value: "unused", label: "Not used" }] },
+      ...(showInstance ? [g.instanceFilter] : []),
+    ],
+    sorts: {
+      name: (e) => e.row.name,
+      instance: (e) => (e.all ? "" : instancesLabel(e, g.total)),
+      provider: (e) => providerName(e.row.provider),
+      check: (e) => e.row.check.state,
+      used: { value: (e) => usersOf(e.row)?.length ?? null, desc: true },
+    },
+    groups: [
+      { key: "provider", label: "Group by provider", value: (e) => providerName(e.row.provider) },
+      { key: "check", label: "Group by status", value: (e) => checkOptions.find((o) => o.value === e.row.check.state)?.label ?? e.row.check.state },
+      ...(showInstance ? [g.instanceGroup] : []),
+    ],
+    initial: { sort: { key: "name", dir: "asc" } },
+    url: true,
+  });
 
   return (
     <>
@@ -177,11 +212,6 @@ export function DNSCredentialsPage() {
         actions={addButton}
       />
       <InstanceBanners instances={instances} what="DNS credentials" />
-      {fleet.isController && (
-        <div className="mb-4 flex justify-end">
-          <InstanceGroupSelect />
-        </div>
-      )}
       <QueryState
         query={creds}
         empty={
@@ -193,31 +223,37 @@ export function DNSCredentialsPage() {
           />
         }
       >
-        {(list) => (
+        {() => (
+          <>
+          <DataTableToolbar table={table} label="Search DNS credentials" placeholder="Search name, provider or certificate">
+            {showInstance && <PerInstanceToggle grouping={g} />}
+          </DataTableToolbar>
+          {table.empty ? <NoMatch table={table} what="DNS credentials" /> : (
           <Table>
             <THead>
               <tr>
-                <TH>Name</TH>
-                {showInstance && <TH>Instance</TH>}
-                <TH className="hidden sm:table-cell">Provider</TH>
-                <TH>Status</TH>
+                <SortTH table={table} sortKey="name">Name</SortTH>
+                {showInstance && <SortTH table={table} sortKey="instance">Instance</SortTH>}
+                <SortTH table={table} sortKey="provider" className="hidden sm:table-cell">Provider</SortTH>
+                <SortTH table={table} sortKey="check">Status</SortTH>
                 <TH className="hidden md:table-cell">Settings stored</TH>
-                <TH className="hidden sm:table-cell">Used by</TH>
+                <SortTH table={table} sortKey="used" className="hidden sm:table-cell">Used by</SortTH>
                 <TH>
                   <span className="sr-only">Actions</span>
                 </TH>
               </tr>
             </THead>
             <TBody>
-              <InstanceRows
-                items={[...list].sort((a, b) => a.name.localeCompare(b.name) || a._instanceName.localeCompare(b._instanceName))}
-                grouped={grouped}
+              <DataTableRows
+                table={table}
                 colSpan={columns}
-                row={(c) => {
-                  const readOnly = readOnlyInstances.has(c._instance ?? "local");
-                  const users = usersOf(c);
+                row={(e) => {
+                  const c = e.row;
+                  const multi = e.rows.length > 1;
+                  const readOnly = multi || readOnlyInstances.has(c._instance ?? "local");
+                  const users = multi ? e.rows.flatMap((r) => usersOf(r) ?? []) : usersOf(c);
                   return (
-                    <TR key={rowKey(c)} className="relative">
+                    <TR key={multi ? `group:${e.key}` : rowKey(c)} className="relative">
                       <InstanceProvider value={c._instance}>
                         <TD className="max-w-48 sm:max-w-60">
                           <NameCell credential={c} readOnly={readOnly} onEdit={() => setEditing(c)} />
@@ -226,7 +262,7 @@ export function DNSCredentialsPage() {
                         </TD>
                         {showInstance && (
                           <TD className="max-w-28 sm:max-w-40">
-                            <span className="block truncate text-[13px]">{c._instanceName}</span>
+                            <InstancesCell entry={e} total={g.total} />
                           </TD>
                         )}
                         <TD className="hidden sm:table-cell">{providerName(c.provider)}</TD>
@@ -245,7 +281,7 @@ export function DNSCredentialsPage() {
                           <UsedBy certs={users} />
                         </TD>
                         <TD className="w-10 pr-2 text-right">
-                          <RowActions
+                          {multi ? <EditPerInstanceButton grouping={g} name={c.name} /> : <RowActions
                             credential={c}
                             readOnly={readOnly}
                             canMove={(users?.length ?? 0) > 0}
@@ -253,7 +289,7 @@ export function DNSCredentialsPage() {
                             onTest={() => setTesting(c)}
                             onMove={() => setMoving(c)}
                             onDelete={() => setDeleting(c)}
-                          />
+                          />}
                         </TD>
                       </InstanceProvider>
                     </TR>
@@ -262,6 +298,8 @@ export function DNSCredentialsPage() {
               />
             </TBody>
           </Table>
+          )}
+          </>
         )}
       </QueryState>
 

@@ -7,13 +7,16 @@ import { PageHeader } from "../../components/PageHeader";
 import { QueryState } from "../../components/QueryState";
 import { Button } from "../../components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "../../components/ui/dropdown-menu";
+import { DataTableRows, DataTableToolbar, NoMatch, SortTH, useDataTable } from "../../components/ui/data-table";
 import { Table, TBody, TD, TH, THead, TR } from "../../components/ui/table";
 import { toast } from "../../components/ui/toast";
 import { toProblem } from "../../lib/problem";
 import { useCan } from "../auth/useMe";
 import { InstanceBanners } from "../fleet/InstanceBanners";
 import { InstanceProvider, instancePath } from "../fleet/instance";
-import { InstanceGroupSelect, InstanceRows, useGroupedByInstance, useReadOnlyInstances } from "../fleet/listUtil";
+import { useReadOnlyInstances } from "../fleet/listUtil";
+import { instanceNames, instancesLabel } from "../fleet/fleetGroup";
+import { EditPerInstanceButton, InstancesCell, PerInstanceToggle, useFleetGrouping } from "../fleet/FleetGrouping";
 import { rowKey, useFleetInstances, useMergedList, useSelection, type Tagged } from "../fleet/lists";
 import { hostsQuery, type Host } from "../hosts/api";
 import { networksQuery, useDeleteNetwork, type Network } from "./api";
@@ -152,7 +155,6 @@ export function NetworksPage() {
     pick: (b) => (b as { hosts?: Host[] | null }).hosts ?? [],
   });
   const readOnlyInstances = useReadOnlyInstances(instances);
-  const grouped = useGroupedByInstance();
   const showInstance = fleet.isController && selection.value === "all";
   // Key of the opened network ("new" = create); the dialog gets the latest copy from the list. The dialogs sit outside the row providers.
   const [editing, setEditing] = useState<Row | "new" | null>(null);
@@ -171,6 +173,24 @@ export function NetworksPage() {
   // Latest copy of the opened network; undefined once it is deleted elsewhere (the dialog closes).
   const opened = editing && editing !== "new" ? networks.data?.find((n) => rowKey(n) === rowKey(editing)) : undefined;
   const columns = 3 + (showInstance ? 1 : 0) + 1;
+  const g = useFleetGrouping(networks.data, (n) => `${n.name}|${[...(n.cidrs ?? [])].sort().join(",")}`, instances);
+  const table = useDataTable(g.entries, {
+    search: (e) => [e.row.name, e.row.cidrs ?? [], (usersOf(e.row) ?? []).map((h) => h.name), instanceNames(e)],
+    filters: [
+      { key: "use", label: "Use", value: (e) => (hosts.data ? ((usersOf(e.row)?.length ?? 0) > 0 ? "used" : "unused") : null), options: [{ value: "used", label: "Used by a host" }, { value: "unused", label: "Not used" }] },
+      { key: "family", label: "Addresses", value: (e) => [...new Set((e.row.cidrs ?? []).map((x) => (x.includes(":") ? "ipv6" : "ipv4")))], options: [{ value: "ipv4", label: "IPv4" }, { value: "ipv6", label: "IPv6" }], kind: "chips" },
+      ...(showInstance ? [g.instanceFilter] : []),
+    ],
+    sorts: {
+      name: (e) => e.row.name,
+      instance: (e) => (e.all ? "" : instancesLabel(e, g.total)),
+      ranges: { value: (e) => e.row.cidrs?.length ?? 0, desc: true },
+      used: { value: (e) => usersOf(e.row)?.length ?? null, desc: true },
+    },
+    groups: showInstance ? [g.instanceGroup] : [],
+    initial: { sort: { key: "name", dir: "asc" } },
+    url: true,
+  });
 
   return (
     <>
@@ -181,11 +201,6 @@ export function NetworksPage() {
       />
       <HowItWorks />
       <InstanceBanners instances={instances} what="networks" />
-      {fleet.isController && (
-        <div className="mb-4 flex justify-end">
-          <InstanceGroupSelect />
-        </div>
-      )}
       <QueryState
         query={networks}
         empty={
@@ -197,29 +212,35 @@ export function NetworksPage() {
           />
         }
       >
-        {(list) => (
+        {() => (
+          <>
+          <DataTableToolbar table={table} label="Search networks" placeholder="Search name, address range or host">
+            {showInstance && <PerInstanceToggle grouping={g} />}
+          </DataTableToolbar>
+          {table.empty ? <NoMatch table={table} what="networks" /> : (
           <Table>
             <THead>
               <tr>
-                <TH>Name</TH>
-                {showInstance && <TH>Instance</TH>}
-                <TH>Address ranges</TH>
-                <TH className="hidden sm:table-cell">Used by</TH>
+                <SortTH table={table} sortKey="name">Name</SortTH>
+                {showInstance && <SortTH table={table} sortKey="instance">Instance</SortTH>}
+                <SortTH table={table} sortKey="ranges">Address ranges</SortTH>
+                <SortTH table={table} sortKey="used" className="hidden sm:table-cell">Used by</SortTH>
                 <TH>
                   <span className="sr-only">Actions</span>
                 </TH>
               </tr>
             </THead>
             <TBody>
-              <InstanceRows
-                items={[...list].sort((a, b) => a.name.localeCompare(b.name) || a._instanceName.localeCompare(b._instanceName))}
-                grouped={grouped}
+              <DataTableRows
+                table={table}
                 colSpan={columns}
-                row={(n) => {
-                  const readOnly = readOnlyInstances.has(n._instance ?? "local");
-                  const users = usersOf(n);
+                row={(e) => {
+                  const n = e.row;
+                  const multi = e.rows.length > 1;
+                  const readOnly = multi || readOnlyInstances.has(n._instance ?? "local");
+                  const users = multi ? e.rows.flatMap((r) => usersOf(r) ?? []) : usersOf(n);
                   return (
-                    <TR key={rowKey(n)} className="relative">
+                    <TR key={multi ? `group:${e.key}` : rowKey(n)} className="relative">
                       <TD className="max-w-40 sm:max-w-56">
                         <InstanceProvider value={n._instance}>
                           <RowControls network={n} readOnly={readOnly} part="name" onEdit={() => setEditing(n)} onDelete={() => setDeleting(n)} />
@@ -230,7 +251,7 @@ export function NetworksPage() {
                       </TD>
                       {showInstance && (
                         <TD className="max-w-28 sm:max-w-40">
-                          <span className="block truncate text-[13px]">{n._instanceName}</span>
+                          <InstancesCell entry={e} total={g.total} />
                         </TD>
                       )}
                       <TD>
@@ -240,9 +261,13 @@ export function NetworksPage() {
                         <UsedBy hosts={users} />
                       </TD>
                       <TD className="w-10 pr-2 text-right">
-                        <InstanceProvider value={n._instance}>
-                          <RowControls network={n} readOnly={readOnly} part="menu" onEdit={() => setEditing(n)} onDelete={() => setDeleting(n)} />
-                        </InstanceProvider>
+                        {multi ? (
+                          <EditPerInstanceButton grouping={g} name={n.name} />
+                        ) : (
+                          <InstanceProvider value={n._instance}>
+                            <RowControls network={n} readOnly={readOnly} part="menu" onEdit={() => setEditing(n)} onDelete={() => setDeleting(n)} />
+                          </InstanceProvider>
+                        )}
                       </TD>
                     </TR>
                   );
@@ -250,6 +275,8 @@ export function NetworksPage() {
               />
             </TBody>
           </Table>
+          )}
+          </>
         )}
       </QueryState>
 

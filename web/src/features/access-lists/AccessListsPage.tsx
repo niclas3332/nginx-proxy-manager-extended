@@ -7,13 +7,16 @@ import { PageHeader } from "../../components/PageHeader";
 import { QueryState } from "../../components/QueryState";
 import { Button } from "../../components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "../../components/ui/dropdown-menu";
+import { DataTableRows, DataTableToolbar, NoMatch, SortTH, useDataTable } from "../../components/ui/data-table";
 import { Table, TBody, TD, TH, THead, TR } from "../../components/ui/table";
 import { toast } from "../../components/ui/toast";
 import { toProblem } from "../../lib/problem";
 import { useCan } from "../auth/useMe";
 import { InstanceBanners } from "../fleet/InstanceBanners";
 import { InstanceProvider, instancePath, useInstancePath } from "../fleet/instance";
-import { InstanceGroupSelect, InstanceRows, useGroupedByInstance, useReadOnlyInstances } from "../fleet/listUtil";
+import { useReadOnlyInstances } from "../fleet/listUtil";
+import { instanceNames, instancesLabel } from "../fleet/fleetGroup";
+import { EditPerInstanceButton, InstancesCell, PerInstanceToggle, useFleetGrouping } from "../fleet/FleetGrouping";
 import { rowKey, useFleetInstances, useMergedList, useSelection, type Tagged } from "../fleet/lists";
 import { NewOnInstanceButton } from "../fleet/RunsOn";
 import { SharedBadge } from "../fleet/ShareCard";
@@ -81,6 +84,10 @@ function RowMenu({ list, readOnly, onDelete }: { list: AccessList; readOnly: boo
   );
 }
 
+/** Same list on several instances (shared by the fleet): same name, logins and rules. */
+const listKey = (a: AccessList) =>
+  `${a.name}|${a.satisfy}|${a.pass_auth}|${(a.users ?? []).map((u) => u.username).sort().join(",")}|${(a.rules ?? []).map((r) => `${r.action}:${r.cidr}`).join(",")}`;
+
 export function AccessListsPage() {
   const can = useCan();
   const fleet = useFleetInstances();
@@ -96,7 +103,6 @@ export function AccessListsPage() {
     pick: (b) => (b as { hosts?: Host[] | null }).hosts ?? [],
   });
   const readOnlyInstances = useReadOnlyInstances(instances);
-  const grouped = useGroupedByInstance();
   const showInstance = fleet.isController && selection.value === "all";
   // The dialog sits outside the row providers, so it gets the instance of the list it deletes.
   const [deleting, setDeleting] = useState<Row | null>(null);
@@ -104,6 +110,25 @@ export function AccessListsPage() {
   const usersOf = (a: Row) => hosts.data?.filter((h) => h._instance === a._instance && h.access_list_id === a.id);
   const deletingUsers = deleting ? usersOf(deleting) : undefined;
   const columns = 4 + (showInstance ? 1 : 0) + 1;
+  const g = useFleetGrouping(lists.data, listKey, instances);
+  const table = useDataTable(g.entries, {
+    search: (e) => [e.row.name, (e.row.users ?? []).map((u) => u.username), (e.row.rules ?? []).map((r) => r.cidr), (usersOf(e.row) ?? []).map((h) => h.name), instanceNames(e)],
+    filters: [
+      { key: "kind", label: "Checks", value: (e) => [...((e.row.users?.length ?? 0) > 0 ? ["logins"] : []), ...((e.row.rules?.length ?? 0) > 0 ? ["rules"] : [])], options: [{ value: "logins", label: "Logins" }, { value: "rules", label: "IP rules" }], kind: "chips" },
+      { key: "use", label: "Use", value: (e) => (hosts.data ? ((usersOf(e.row)?.length ?? 0) > 0 ? "used" : "unused") : null), options: [{ value: "used", label: "Used by a host" }, { value: "unused", label: "Not used" }] },
+      ...(showInstance ? [g.instanceFilter] : []),
+    ],
+    sorts: {
+      name: (e) => e.row.name,
+      instance: (e) => (e.all ? "" : instancesLabel(e, g.total)),
+      logins: { value: (e) => e.row.users?.length ?? 0, desc: true },
+      rules: { value: (e) => e.row.rules?.length ?? 0, desc: true },
+      used: { value: (e) => usersOf(e.row)?.length ?? null, desc: true },
+    },
+    groups: showInstance ? [g.instanceGroup] : [],
+    initial: { sort: { key: "name", dir: "asc" } },
+    url: true,
+  });
 
   const addButton = can("hosts:write") && <NewOnInstanceButton to="/access-lists/new" label="Add access list" />;
 
@@ -115,11 +140,6 @@ export function AccessListsPage() {
         actions={addButton}
       />
       <InstanceBanners instances={instances} what="access lists" />
-      {fleet.isController && (
-        <div className="mb-4 flex justify-end">
-          <InstanceGroupSelect />
-        </div>
-      )}
       <QueryState
         query={lists}
         empty={
@@ -131,30 +151,36 @@ export function AccessListsPage() {
           />
         }
       >
-        {(list) => (
+        {() => (
+          <>
+          <DataTableToolbar table={table} label="Search access lists" placeholder="Search name, login, rule or host">
+            {showInstance && <PerInstanceToggle grouping={g} />}
+          </DataTableToolbar>
+          {table.empty ? <NoMatch table={table} what="access lists" /> : (
           <Table>
             <THead>
               <tr>
-                <TH>Name</TH>
-                {showInstance && <TH>Instance</TH>}
-                <TH className="hidden sm:table-cell">Logins</TH>
-                <TH className="hidden sm:table-cell">IP rules</TH>
-                <TH>Used by</TH>
+                <SortTH table={table} sortKey="name">Name</SortTH>
+                {showInstance && <SortTH table={table} sortKey="instance">Instance</SortTH>}
+                <SortTH table={table} sortKey="logins" className="hidden sm:table-cell">Logins</SortTH>
+                <SortTH table={table} sortKey="rules" className="hidden sm:table-cell">IP rules</SortTH>
+                <SortTH table={table} sortKey="used">Used by</SortTH>
                 <TH>
                   <span className="sr-only">Actions</span>
                 </TH>
               </tr>
             </THead>
             <TBody>
-              <InstanceRows
-                items={[...list].sort((a, b) => a.name.localeCompare(b.name) || a._instanceName.localeCompare(b._instanceName))}
-                grouped={grouped}
+              <DataTableRows
+                table={table}
                 colSpan={columns}
-                row={(a) => {
+                row={(e) => {
+                  const a = e.row;
+                  const multi = e.rows.length > 1;
                   const users = a.users?.length ?? 0;
                   const rules = a.rules?.length ?? 0;
                   return (
-                    <TR key={rowKey(a)} className="relative">
+                    <TR key={multi ? `group:${e.key}` : rowKey(a)} className="relative">
                       <TD className="max-w-40 sm:max-w-64">
                         <Link
                           to={instancePath(a._instance, `/access-lists/${a.id}`)}
@@ -177,18 +203,22 @@ export function AccessListsPage() {
                       </TD>
                       {showInstance && (
                         <TD className="max-w-28 sm:max-w-40">
-                          <span className="block truncate text-[13px]">{a._instanceName}</span>
+                          <InstancesCell entry={e} total={g.total} href={(ref) => instancePath(ref, `/access-lists/${e.rows.find((r) => r._instance === ref)?.id ?? a.id}`)} />
                         </TD>
                       )}
                       <TD className="hidden text-[13px] tabular-nums sm:table-cell">{users || <span className="text-muted">–</span>}</TD>
                       <TD className="hidden text-[13px] tabular-nums sm:table-cell">{rules || <span className="text-muted">–</span>}</TD>
                       <TD className="max-w-40 sm:max-w-72">
-                        <UsedBy hosts={usersOf(a)} />
+                        <UsedBy hosts={multi ? e.rows.flatMap((r) => usersOf(r) ?? []) : usersOf(a)} />
                       </TD>
                       <TD className="w-10 pr-2 text-right">
-                        <InstanceProvider value={a._instance}>
-                          <RowMenu list={a} readOnly={readOnlyInstances.has(a._instance ?? "local")} onDelete={() => setDeleting(a)} />
-                        </InstanceProvider>
+                        {multi ? (
+                          <EditPerInstanceButton grouping={g} name={a.name} />
+                        ) : (
+                          <InstanceProvider value={a._instance}>
+                            <RowMenu list={a} readOnly={readOnlyInstances.has(a._instance ?? "local")} onDelete={() => setDeleting(a)} />
+                          </InstanceProvider>
+                        )}
                       </TD>
                     </TR>
                   );
@@ -196,6 +226,8 @@ export function AccessListsPage() {
               />
             </TBody>
           </Table>
+          )}
+          </>
         )}
       </QueryState>
       <ConfirmDialog
