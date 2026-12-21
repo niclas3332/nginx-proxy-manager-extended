@@ -1,4 +1,4 @@
-import { ExternalLink, Radar, X } from "lucide-react";
+import { Radar, X } from "lucide-react";
 import { Dialog as D } from "radix-ui";
 import { useMemo, useState } from "react";
 import { Link, useParams } from "react-router";
@@ -16,14 +16,16 @@ import { toProblem } from "../../lib/problem";
 import { analyticsOff } from "../analytics/api";
 import { validAddress } from "../analytics/conds";
 import { countryName } from "../analytics/isoNumeric";
-import { DEFAULT_STATE } from "../analytics/state";
+import { DAY_MS } from "../analytics/state";
 import { useCan } from "../auth/useMe";
 import { originLabel } from "../crowdsec/merge";
 import { InstanceBanners } from "../fleet/InstanceBanners";
-import { useFleetInstances, useSelection, type Selection } from "../fleet/lists";
+import { selectionRef, useSelection, type Selection } from "../fleet/lists";
 import { scenarioLabel } from "../rules/model";
 import { AnalyticsOff } from "../settings/AnalyticsSettingsForm";
-import { requestsHref, THREAT_RANGES, threatRangeNames, useThreatProfile, type ThreatRange } from "./api";
+import { THREAT_RANGES, threatRangeNames, useThreatProfile, type ThreatRange } from "./api";
+import { AddressLinks } from "./AddressLinks";
+import { BlockStatePanel } from "./BlockState";
 import { blockReasonLabel, refusedLabel, ruleLabel } from "./labels";
 import { mergeProfiles, type MergedProfile, type ThreatProfilePoint } from "./merge";
 import { bucketFormat } from "./RejectionsChart";
@@ -70,6 +72,8 @@ function bucketOf(points: ThreatProfilePoint[], t: number, to: number): number |
   }
   return found;
 }
+
+const rangeMs: Record<ThreatRange, number> = { "24h": DAY_MS, "7d": 7 * DAY_MS, "30d": 30 * DAY_MS };
 
 const sum = (m: Record<string, number> | undefined) => Object.values(m ?? {}).reduce((n, v) => n + v, 0);
 
@@ -296,7 +300,6 @@ function Facts({ p }: { p: MergedProfile }) {
 export function AddressProfile({ ip, selection }: { ip: string; selection?: Selection }) {
   const can = useCan();
   const sel = useSelection();
-  const fleet = useFleetInstances();
   const [range, setRange] = useState<ThreatRange>("7d");
   const allowed = can("logs:read", "*") && can("analytics:read", "*");
   const valid = validAddress(ip);
@@ -310,7 +313,6 @@ export function AddressProfile({ ip, selection }: { ip: string; selection?: Sele
   if (!allowed) return <p className="text-sm text-muted">You need the read rights for logs and analytics on all resources to see address profiles.</p>;
   if (!valid) return <p className="text-sm text-muted">“{ip}” is not a single IP address.</p>;
   const off = analyticsOff(q.query.error, q.instances);
-  const href = requestsHref({ ...DEFAULT_STATE, traffic: "all" }, range, { conds: [{ field: "ip", op: "is", values: [ip] }] }, fleet.isController ? target : undefined);
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -323,11 +325,9 @@ export function AddressProfile({ ip, selection }: { ip: string; selection?: Sele
             ))}
           </TabsList>
         </Tabs>
-        <Link to={href} className="inline-flex items-center gap-1.5 text-[13px] font-medium text-accent hover:underline">
-          Show its requests
-          <ExternalLink className="size-3.5" aria-hidden />
-        </Link>
+        <AddressLinks ip={ip} skip="profile" traffic={selectionRef(target)} list={selectionRef(target)} since={now ? now - rangeMs[range] : undefined} />
       </div>
+      <BlockStatePanel ip={ip} selection={target} p={p ?? undefined} />
       <InstanceBanners instances={q.instances} what="address profiles" />
       {off ? (
         <AnalyticsOff hint={toProblem(q.query.error).hint} />
