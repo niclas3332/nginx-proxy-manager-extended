@@ -4923,7 +4923,7 @@ components:
             - invalid
           type: string
         zone:
-          description: The registrable domain
+          description: "The zone of the domain: the longest label suffix with NS records (a delegated sub-zone such as dev.example.com wins), else the registrable domain"
           type: string
       required:
         - domain
@@ -22757,7 +22757,7 @@ paths:
         - dns-credentials
   /api/v1/dns-credentials/{id}/dns-management:
     put:
-      description: Turns DNS management with this credential on or off on this instance (Cloudflare credentials only; also on a copy the fleet controller shares). Turning it on lists the zones once to check the token (502 dns_provider_error). Recorded as dns_credential.dns_management_updated.
+      description: Turns DNS management with this credential on or off on this instance (Cloudflare credentials only; also on a copy the fleet controller shares). It is the same link as the Cloudflare credentials of the host DNS check (update-dns-check-settings), at most 10. Turning it on lists the zones once to check the token (502 dns_provider_error). Recorded as dns_credential.dns_management_updated.
       operationId: set-dns-credential-management
       parameters:
         - in: path
@@ -28080,7 +28080,7 @@ paths:
       tags:
         - settings
     put:
-      description: "Replaces the linked Cloudflare DNS credentials. With a link, the host DNS check asks Cloudflare for the records of zones whose nameservers are Cloudflare's (read-only: GET /zones, GET /zones/{id}/dns_records); the credential's values never leave this instance. Each ID must be a DNS credential with provider cloudflare and an API token or API key (422 invalid_input). Recorded in the audit log as settings.dns_check_updated (names only)."
+      description: "Replaces the linked Cloudflare DNS credentials. With a link, the host DNS check asks Cloudflare for the records of zones whose nameservers are Cloudflare's (read-only: GET /zones, GET /zones/{id}/dns_records); the credential's values never leave this instance. The same links are the credentials used for DNS management (set-dns-credential-management, DNS page). Each ID must be a DNS credential with provider cloudflare and an API token or API key (422 invalid_input). Recorded in the audit log as settings.dns_check_updated (names only)."
       operationId: update-dns-check-settings
       parameters:
         - description: Validate without saving

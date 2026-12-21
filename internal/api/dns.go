@@ -528,7 +528,8 @@ func registerDNS(h huma.API, d Deps) {
 		OperationID: "set-dns-credential-management", Method: http.MethodPut, Path: "/api/v1/dns-credentials/{id}/dns-management",
 		Summary: "Use a DNS credential for DNS management", Tags: []string{"dns-credentials"},
 		Description: "Turns DNS management with this credential on or off on this instance (Cloudflare credentials only; also on a copy " +
-			"the fleet controller shares). Turning it on lists the zones once to check the token (502 dns_provider_error). " +
+			"the fleet controller shares). It is the same link as the Cloudflare credentials of the host DNS check (update-dns-check-settings), " +
+			"at most 10. Turning it on lists the zones once to check the token (502 dns_provider_error). " +
 			"Recorded as dns_credential.dns_management_updated.",
 	}, OpMeta{Scope: authz.ScopeCertsWrite}, func(ctx context.Context, in *setDNSManagementInput) (*setDNSManagementOutput, error) {
 		if err := requireGlobal(ctx, authz.ScopeCertsWrite); err != nil {

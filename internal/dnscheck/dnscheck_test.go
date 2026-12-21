@@ -119,3 +119,28 @@ func TestCheckCloudflareAPI(t *testing.T) {
 		t.Errorf("unreachable API: %+v", g)
 	}
 }
+
+// A delegated sub-zone at Cloudflare (dev.example.com) under a parent elsewhere is found by walking the labels.
+func TestCheckSubZone(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/zones" && r.URL.Query().Get("name") == "dev.example.com":
+			_, _ = w.Write([]byte(`{"success":true,"result":[{"id":"z2","name":"dev.example.com"}]}`))
+		case r.URL.Path == "/zones/z2/dns_records" && r.URL.Query().Get("name") == "app.dev.example.com":
+			_, _ = w.Write([]byte(`{"success":true,"result":[{"type":"A","name":"app.dev.example.com","content":"192.0.2.10","proxied":true}]}`))
+		default:
+			_, _ = w.Write([]byte(`{"success":true,"result":[]}`))
+		}
+	}))
+	defer srv.Close()
+	cl, _ := cfapi.New(map[string]string{"CF_DNS_API_TOKEN": "tok"}, cfapi.WithBaseURL(srv.URL))
+	r := fakeResolver{
+		ips: map[string][]string{"app.dev.example.com": {"104.16.1.1"}},
+		ns:  map[string][]string{"dev.example.com": {"ana.ns.cloudflare.com"}, "example.com": {"ns1.example.org"}},
+	}
+	c := &Checker{Resolver: r, Cloudflare: &Cloudflare{Clients: []*cfapi.Client{cl}}}
+	g := c.Check(context.Background(), []string{"app.dev.example.com"}, []string{"192.0.2.10"})[0]
+	if g.Zone != "dev.example.com" || g.Nameservers != "cloudflare" || g.Source != "cloudflare_api" || g.Verdict != PointsHere {
+		t.Errorf("sub-zone: %+v", g)
+	}
+}

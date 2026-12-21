@@ -1,7 +1,7 @@
 // Package dnsmgmt manages the DNS records of the zones that DNS credentials can reach (DNS page, host DNS records).
 //
 // Only Cloudflare in this version, behind Provider so other providers can follow. A credential is used only after
-// the explicit opt-in "Use for DNS management" (kv dns.management). npme marks the records it creates in the
+// the explicit opt-in "Use for DNS management" (kv hosts.dns_check, the same link the host DNS check reads). npme marks the records it creates in the
 // record's comment ("npme" on the DNS page, "npme:<instance id>:<host id>" for a host) and changes other records only
 // on an explicit request (confirm). Cloudflare Tunnel records (CNAME to *.cfargotunnel.com) are never changed.
 package dnsmgmt
@@ -21,12 +21,14 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/audit"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/certs"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/cfapi"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
 )
 
 const (
-	settingsKey = "dns.management"
+	// settingsKey is the kv key of the linked credentials (the same key as the host DNS check).
+	settingsKey = "hosts.dns_check"
 
 	// ProviderCloudflare is the only provider DNS management supports so far.
 	ProviderCloudflare = "cloudflare"
@@ -189,9 +191,14 @@ func New(o Options) *Service {
 	return s
 }
 
+// settings is kv hosts.dns_check, shared with the host DNS check (internal/api/dnscheck.go): one link per credential
+// serves both the DNS check (read) and DNS management.
 type settings struct {
-	Credentials []string `json:"credentials"`
+	Credentials []string `json:"cloudflare_credential_ids"`
 }
+
+// MaxLinked is the most credentials used for DNS management (and the DNS check).
+const MaxLinked = 10
 
 func (s *Service) settings(ctx context.Context) (settings, error) {
 	var st settings
@@ -252,6 +259,9 @@ func (s *Service) SetLinked(ctx context.Context, a Actor, credID string, on, dry
 		return nil
 	}
 	if on {
+		if len(st.Credentials) >= MaxLinked {
+			return invalid("enabled", "at most %d DNS credentials can be used for DNS management", MaxLinked)
+		}
 		st.Credentials = append(st.Credentials, credID)
 	} else {
 		st.Credentials = slices.DeleteFunc(st.Credentials, func(id string) bool { return id == credID })
@@ -435,17 +445,19 @@ func (v view) byID(id string) (linkedZone, bool) {
 	return linkedZone{}, false
 }
 
-// forName is the zone of a domain: the longest zone name the domain ends with.
+// forName is the zone of a domain: the first of its label suffixes, longest first (cfapi.ZoneCandidates), that is a
+// zone, so a delegated sub-zone (dev.example.com) wins over its parent.
 func (v view) forName(name string) (linkedZone, bool) {
-	name = normName(name)
-	best, found := linkedZone{}, false
+	byName := make(map[string]linkedZone, len(v.zones))
 	for _, z := range v.zones {
-		zn := normName(z.Name)
-		if (name == zn || strings.HasSuffix(name, "."+zn)) && (!found || len(zn) > len(best.Name)) {
-			best, found = z, true
+		byName[normName(z.Name)] = z
+	}
+	for _, c := range cfapi.ZoneCandidates(name) {
+		if z, ok := byName[c]; ok {
+			return z, true
 		}
 	}
-	return best, found
+	return linkedZone{}, false
 }
 
 func normName(n string) string { return strings.ToLower(strings.TrimSuffix(strings.TrimSpace(n), ".")) }

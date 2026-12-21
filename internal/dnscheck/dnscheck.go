@@ -18,6 +18,7 @@ import (
 
 	"golang.org/x/net/publicsuffix"
 
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/cfapi"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
 )
 
@@ -65,7 +66,8 @@ type Result struct {
 	Error string
 	// Nameservers is "cloudflare" when the registrable domain's NS records are Cloudflare's, else "".
 	Nameservers string
-	// Zone is the registrable domain.
+	// Zone is the zone of the domain: the longest label suffix with NS records (a delegated sub-zone wins), else the
+	// registrable domain.
 	Zone string
 	// Source is "dns" or "cloudflare_api" (the records came from the Cloudflare API).
 	Source string
@@ -178,34 +180,32 @@ func (c *Checker) Check(ctx context.Context, domains []string, here []string) []
 		hereSet[netip.MustParseAddr(s)] = true
 	}
 	out := make([]Result, len(domains))
-	zones := map[string]*zoneInfo{}
 	for i, raw := range domains {
 		out[i].Domain = raw
-		d := normalize(raw)
-		if d == "" {
+		if normalize(raw) == "" {
 			out[i].Verdict = Invalid
 			out[i].Error = "not a domain name"
-			continue
-		}
-		out[i].Zone = Zone(d)
-		if out[i].Zone != "" && zones[out[i].Zone] == nil {
-			zones[out[i].Zone] = &zoneInfo{}
 		}
 	}
-	// nameservers of every zone first (in parallel), then the domains
+	// per domain: its zone and nameservers first (shared lookups), then the records
+	ns := &nsCache{m: map[string]*nsEntry{}}
 	var wg sync.WaitGroup
-	for z, zi := range zones {
-		wg.Go(func() { zi.cloudflare = c.cloudflareNS(ctx, z) })
-	}
-	wg.Wait()
 	for i := range out {
 		if out[i].Verdict == Invalid {
 			continue
 		}
 		wg.Go(func() {
 			r := &out[i]
-			if zi := zones[r.Zone]; zi != nil && zi.cloudflare {
-				r.Nameservers = "cloudflare"
+			d := normalize(r.Domain)
+			r.Zone = Zone(d)
+			for _, cand := range cfapi.ZoneCandidates(d) {
+				if found, cf := c.nameservers(ctx, ns, cand); found {
+					r.Zone = cand
+					if cf {
+						r.Nameservers = "cloudflare"
+					}
+					break
+				}
 			}
 			c.checkOne(ctx, r, hereSet)
 		})
@@ -214,22 +214,42 @@ func (c *Checker) Check(ctx context.Context, domains []string, here []string) []
 	return out
 }
 
-type zoneInfo struct{ cloudflare bool }
+// nsCache shares the NS lookups of one check between its domains.
+type nsCache struct {
+	mu sync.Mutex
+	m  map[string]*nsEntry
+}
 
-// cloudflareNS reports whether the zone's nameservers are Cloudflare's (*.ns.cloudflare.com).
-func (c *Checker) cloudflareNS(ctx context.Context, zone string) bool {
-	lctx, cancel := context.WithTimeout(ctx, LookupTimeout)
-	defer cancel()
-	ns, err := c.resolver().LookupNS(lctx, zone)
-	if err != nil || len(ns) == 0 {
-		return false
+type nsEntry struct {
+	once        sync.Once
+	found, cfNS bool
+}
+
+// nameservers reports whether name has NS records (it is a zone) and whether all of them are Cloudflare's
+// (*.ns.cloudflare.com).
+func (c *Checker) nameservers(ctx context.Context, cache *nsCache, name string) (found, cloudflare bool) {
+	cache.mu.Lock()
+	e := cache.m[name]
+	if e == nil {
+		e = &nsEntry{}
+		cache.m[name] = e
 	}
-	for _, n := range ns {
-		if !strings.HasSuffix(strings.ToLower(strings.TrimSuffix(n.Host, ".")), ".ns.cloudflare.com") {
-			return false
+	cache.mu.Unlock()
+	e.once.Do(func() {
+		lctx, cancel := context.WithTimeout(ctx, LookupTimeout)
+		defer cancel()
+		ns, err := c.resolver().LookupNS(lctx, name)
+		if err != nil || len(ns) == 0 {
+			return
 		}
-	}
-	return true
+		e.found, e.cfNS = true, true
+		for _, n := range ns {
+			if !strings.HasSuffix(strings.ToLower(strings.TrimSuffix(n.Host, ".")), ".ns.cloudflare.com") {
+				e.cfNS = false
+			}
+		}
+	})
+	return e.found, e.cfNS
 }
 
 // randomLabel returns a label that no one has a record for (wildcard domains are checked with it).
@@ -247,7 +267,7 @@ func (c *Checker) checkOne(ctx context.Context, r *Result, here map[netip.Addr]b
 	}
 	r.Source = "dns"
 	if r.Nameservers == "cloudflare" && c.Cloudflare != nil && c.Cloudflare.Linked() {
-		recs, proxied, err := c.Cloudflare.Records(ctx, r.Zone, d, c.resolver())
+		recs, proxied, err := c.Cloudflare.Records(ctx, d, c.resolver())
 		switch {
 		case err != nil:
 			r.CloudflareError = err.Error()

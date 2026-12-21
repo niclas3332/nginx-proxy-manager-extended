@@ -77,3 +77,13 @@ func TestWrites(t *testing.T) {
 		t.Fatalf("error not scrubbed: %q", err.Error())
 	}
 }
+
+func TestZoneCandidates(t *testing.T) {
+	got := strings.Join(ZoneCandidates("*.a.dev.Example.co.uk."), ",")
+	if got != "a.dev.example.co.uk,dev.example.co.uk,example.co.uk" {
+		t.Fatalf("ZoneCandidates = %s", got)
+	}
+	if len(ZoneCandidates("localhost")) != 0 || len(ZoneCandidates("co.uk")) != 0 {
+		t.Fatal("no registrable domain: want no candidates")
+	}
+}

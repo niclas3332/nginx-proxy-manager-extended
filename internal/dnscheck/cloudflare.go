@@ -23,6 +23,7 @@ type Cloudflare struct {
 type cfZone struct {
 	client *cfapi.Client
 	id     string
+	name   string
 }
 
 // Linked reports whether a credential is linked.
@@ -30,29 +31,30 @@ func (cf *Cloudflare) Linked() bool { return cf != nil && len(cf.Clients) > 0 }
 
 var errCFZone = errors.New("no linked Cloudflare credential can read this zone")
 
-// zone returns the client and ID of zone, asking each linked credential in turn (cached for this check).
-func (cf *Cloudflare) zone(ctx context.Context, zone string) (cfZone, error) {
+// zone returns the client, ID and name of the zone that holds name (the longest label suffix that is a zone, so a
+// delegated sub-zone wins: cfapi.ZoneFor), asking each linked credential in turn (cached for this check).
+func (cf *Cloudflare) zone(ctx context.Context, name string) (cfZone, error) {
 	cf.mu.Lock()
-	z, ok := cf.zones[zone]
+	z, ok := cf.zones[name]
 	cf.mu.Unlock()
 	if ok {
 		return z, nil
 	}
 	var firstErr error
 	for _, c := range cf.Clients {
-		got, err := c.ZoneByName(ctx, zone)
+		got, err := c.ZoneFor(ctx, name)
 		if err != nil {
 			if firstErr == nil && !errors.Is(err, cfapi.ErrNotFound) {
 				firstErr = err
 			}
 			continue
 		}
-		z = cfZone{client: c, id: got.ID}
+		z = cfZone{client: c, id: got.ID, name: strings.ToLower(got.Name)}
 		cf.mu.Lock()
 		if cf.zones == nil {
 			cf.zones = map[string]cfZone{}
 		}
-		cf.zones[zone] = z
+		cf.zones[name] = z
 		cf.mu.Unlock()
 		return z, nil
 	}
@@ -62,16 +64,16 @@ func (cf *Cloudflare) zone(ctx context.Context, zone string) (cfZone, error) {
 	return cfZone{}, errCFZone
 }
 
-// Records returns the origin addresses of name in zone as the Cloudflare zone holds them (A/AAAA contents; a CNAME
+// Records returns the origin addresses of name as the Cloudflare zone that holds it has them (A/AAAA contents; a CNAME
 // target is resolved with r) and whether one of the records is proxied. A name without records falls back to the
 // zone's wildcard record one level up. No records at all is no error (empty list).
-func (cf *Cloudflare) Records(ctx context.Context, zone, name string, r Resolver) ([]netip.Addr, bool, error) {
-	z, err := cf.zone(ctx, zone)
+func (cf *Cloudflare) Records(ctx context.Context, name string, r Resolver) ([]netip.Addr, bool, error) {
+	z, err := cf.zone(ctx, name)
 	if err != nil {
 		return nil, false, err
 	}
 	names := []string{name}
-	if i := strings.IndexByte(name, '.'); i > 0 && !strings.HasPrefix(name, "*.") && name != zone {
+	if i := strings.IndexByte(name, '.'); i > 0 && !strings.HasPrefix(name, "*.") && name != z.name {
 		names = append(names, "*"+name[i:])
 	}
 	for _, n := range names {

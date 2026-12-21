@@ -22,7 +22,8 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
 )
 
-// dnsCheckKey is kv hosts.dns_check: the Cloudflare DNS credentials linked for the host DNS check.
+// dnsCheckKey is kv hosts.dns_check: the Cloudflare DNS credentials linked for the host DNS check and DNS management
+// (internal/dnsmgmt reads and writes the same key: one link per credential).
 const dnsCheckKey = "hosts.dns_check"
 
 // maxCFLinks is the most linked Cloudflare credentials.
@@ -112,7 +113,7 @@ type dnsCheckResultBody struct {
 	Records           []string `json:"records" doc:"The A/AAAA addresses (with source cloudflare_api: the origin addresses of the zone's records)"`
 	Other             []string `json:"other" doc:"With points_here: records that do not point here (for example an old AAAA record)"`
 	Error             string   `json:"error,omitempty"`
-	Zone              string   `json:"zone" doc:"The registrable domain"`
+	Zone              string   `json:"zone" doc:"The zone of the domain: the longest label suffix with NS records (a delegated sub-zone such as dev.example.com wins), else the registrable domain"`
 	Nameservers       string   `json:"nameservers" doc:"cloudflare when the zone's NS records are Cloudflare's"`
 	Source            string   `json:"source" doc:"Empty for an invalid domain; dns: this instance's resolver; cloudflare_api: the zone's records read with a linked Cloudflare credential"`
 	CloudflareProxied bool     `json:"cloudflare_proxied" doc:"The Cloudflare API reports a record as proxied"`
@@ -323,7 +324,8 @@ func registerDNSCheck(h huma.API, d Deps) {
 		Summary: "Link Cloudflare credentials for the DNS check", Tags: []string{"settings"},
 		Description: "Replaces the linked Cloudflare DNS credentials. With a link, the host DNS check asks Cloudflare for the records " +
 			"of zones whose nameservers are Cloudflare's (read-only: GET /zones, GET /zones/{id}/dns_records); the credential's values " +
-			"never leave this instance. Each ID must be a DNS credential with provider cloudflare and an API token or API key " +
+			"never leave this instance. The same links are the credentials used for DNS management (set-dns-credential-management, " +
+			"DNS page). Each ID must be a DNS credential with provider cloudflare and an API token or API key " +
 			"(422 invalid_input). Recorded in the audit log as settings.dns_check_updated (names only).",
 	}, OpMeta{Scope: authz.ScopeSettingsWrite}, func(ctx context.Context, in *updateDNSCheckSettingsInput) (*updateDNSCheckSettingsOutput, error) {
 		if err := requireGlobal(ctx, authz.ScopeSettingsWrite); err != nil {

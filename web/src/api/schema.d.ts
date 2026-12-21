@@ -1623,7 +1623,7 @@ export interface paths {
         get?: never;
         /**
          * Use a DNS credential for DNS management
-         * @description Turns DNS management with this credential on or off on this instance (Cloudflare credentials only; also on a copy the fleet controller shares). Turning it on lists the zones once to check the token (502 dns_provider_error). Recorded as dns_credential.dns_management_updated.
+         * @description Turns DNS management with this credential on or off on this instance (Cloudflare credentials only; also on a copy the fleet controller shares). It is the same link as the Cloudflare credentials of the host DNS check (update-dns-check-settings), at most 10. Turning it on lists the zones once to check the token (502 dns_provider_error). Recorded as dns_credential.dns_management_updated.
          */
         put: operations["set-dns-credential-management"];
         post?: never;
@@ -3750,7 +3750,7 @@ export interface paths {
         get: operations["get-dns-check-settings"];
         /**
          * Link Cloudflare credentials for the DNS check
-         * @description Replaces the linked Cloudflare DNS credentials. With a link, the host DNS check asks Cloudflare for the records of zones whose nameservers are Cloudflare's (read-only: GET /zones, GET /zones/{id}/dns_records); the credential's values never leave this instance. Each ID must be a DNS credential with provider cloudflare and an API token or API key (422 invalid_input). Recorded in the audit log as settings.dns_check_updated (names only).
+         * @description Replaces the linked Cloudflare DNS credentials. With a link, the host DNS check asks Cloudflare for the records of zones whose nameservers are Cloudflare's (read-only: GET /zones, GET /zones/{id}/dns_records); the credential's values never leave this instance. The same links are the credentials used for DNS management (set-dns-credential-management, DNS page). Each ID must be a DNS credential with provider cloudflare and an API token or API key (422 invalid_input). Recorded in the audit log as settings.dns_check_updated (names only).
          */
         put: operations["update-dns-check-settings"];
         post?: never;
@@ -7764,7 +7764,7 @@ export interface components {
              * @enum {string}
              */
             verdict: "points_here" | "proxied" | "elsewhere" | "resolves" | "none" | "error" | "invalid";
-            /** @description The registrable domain */
+            /** @description The zone of the domain: the longest label suffix with NS records (a delegated sub-zone such as dev.example.com wins), else the registrable domain */
             zone: string;
         };
         DnsCheckSettingsOutputBody: {
