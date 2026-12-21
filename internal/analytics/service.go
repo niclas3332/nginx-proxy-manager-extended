@@ -54,7 +54,8 @@ type Service struct {
 	salts *Salts
 	jobs  *Jobs
 	p     *Pipeline
-	live  *Live // nil when storage is off
+	live  *Live      // nil when storage is off
+	cs    *CSHistory // nil when storage is off
 
 	settings atomic.Pointer[Settings]
 	// invalid: the stored settings did not parse or validate; until
@@ -128,6 +129,7 @@ func NewService(ctx context.Context, o Options) (*Service, error) {
 		s.w = NewWriter(o.DB, s.m, s.log)
 		s.salts = NewSalts(s.w, s.now)
 		s.jobs = NewJobs(o.DB, s.w, s.now, s.Settings, s.log)
+		s.cs = NewCSHistory(o.DB, s.w, o.GeoIP, s.now, s.log)
 	} else {
 		close(s.ready)
 	}
@@ -268,6 +270,10 @@ func (s *Service) History() *HistoryDeps {
 	}
 }
 
+// CSHistory returns the CrowdSec decision history, or nil when storage is off (Ruling R7: stored only while analytics
+// storage runs, at every privacy level).
+func (s *Service) CSHistory() *CSHistory { return s.cs }
+
 // Live returns the live request stream hub, or nil when storage is off.
 func (s *Service) Live() *Live { return s.live }
 
@@ -313,6 +319,7 @@ func (s *Service) Run(ctx context.Context) {
 	wg.Go(func() { s.every(ctx, minuteInterval, nil, s.minuteJobs) })
 	wg.Go(func() { s.every(ctx, hourlyInterval, s.kick, s.hourlyJobs) })
 	wg.Go(func() { s.fixLoop(ctx) })
+	wg.Go(func() { s.cs.Run(ctx) }) // its last changes and counters are stored before the writer stops
 	if s.o.GeoUpdater != nil {
 		wg.Go(func() { s.every(ctx, geoInterval, nil, s.geoJobs) })
 	}

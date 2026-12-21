@@ -263,6 +263,8 @@ var catalog = []catalogEntry{
 	{op: "sync-crowdsec"},
 	{op: "list-crowdsec-decisions", notes: []string{noteDecisions}},
 	{op: "delete-crowdsec-decision", notes: []string{noteDelete}},
+	{op: "get-crowdsec-analytics"},
+	{op: "list-crowdsec-history"},
 
 	{op: "list-audit"},
 	{op: "nginx-status"},

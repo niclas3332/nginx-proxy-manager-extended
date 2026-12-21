@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/analytics"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
 )
 
@@ -225,5 +226,76 @@ func TestCrowdSecRemove(t *testing.T) {
 		if strings.Contains(b, key) || strings.Contains(b, password) || strings.Contains(b, "jwt-") {
 			t.Fatalf("a secret leaked: %s", b)
 		}
+	}
+}
+
+// TestCrowdSecHistoryEndpoints: get-crowdsec-analytics and list-crowdsec-history answer 409 while CrowdSec is off and
+// the history in their shape while it is on.
+func TestCrowdSecHistoryEndpoints(t *testing.T) {
+	f := newFixture(t)
+	cookie, csrf := f.sessionCookie(t), map[string]string{"X-NPME-Request": "1"}
+	do := func(method, path, body string, want int) map[string]any {
+		t.Helper()
+		rec := f.do(method, path, body, csrf, cookie)
+		if rec.Code != want {
+			t.Fatalf("%s %s: %d %s", method, path, rec.Code, rec.Body)
+		}
+		return decode(t, rec)
+	}
+	if m := do("GET", "/api/v1/crowdsec/analytics", "", 409); m["code"] != "crowdsec_disabled" {
+		t.Fatalf("analytics while off %v", m)
+	}
+	const key = "fake-bouncer-key-for-tests-0003"
+	lapi := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "null") }))
+	defer lapi.Close()
+	do("PUT", "/api/v1/settings/crowdsec", fmt.Sprintf(`{"enabled":true,"lapi_url":%q,"key":%q}`, lapi.URL, key), 200)
+	if m := do("GET", "/api/v1/crowdsec/history", "", 503); m["code"] != "analytics_unavailable" {
+		t.Fatalf("history without analytics %v", m)
+	}
+
+	_, svc := analyticsHosts(t, f, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { svc.Run(ctx); close(done) }()
+	t.Cleanup(func() { cancel(); <-done })
+	<-svc.Ready()
+	lkey, lurl := analytics.CSLAPIKey(lapi.URL, nil)
+	svc.CSHistory().Record(analytics.CSDelta{LAPIKey: lkey, LAPI: lurl, At: time.Now(), Full: true, New: []analytics.CSDecision{
+		{ID: 7, Origin: "cscli", Scenario: "manual", Scope: "Ip", Type: "ban", Value: "203.0.113.7", Until: time.Now().Add(time.Hour), Applied: true},
+	}})
+	var items []any
+	for i := 0; len(items) == 0; i++ {
+		if i == 100 {
+			t.Fatal("the history row was not stored")
+		}
+		time.Sleep(20 * time.Millisecond)
+		items, _ = do("GET", "/api/v1/crowdsec/history?active=true", "", 200)["items"].([]any)
+	}
+	if it := items[0].(map[string]any); it["value"] != "203.0.113.7" || it["origin_class"] != "cscli" || it["active"] != true ||
+		it["decision_id"] != float64(7) || it["lapi_key"] != lkey || it["ended_at"] != float64(0) {
+		t.Fatalf("history item %v", it)
+	}
+	m := do("GET", "/api/v1/crowdsec/analytics?range=7d", "", 200)
+	if m["lapi_key"] != lkey || m["lapi"] != lurl || m["step"] != "hour" || m["to"].(float64)-m["from"].(float64) != 7*24*3600*1000 {
+		t.Fatalf("analytics %v", m)
+	}
+	kpis := m["kpis"].(map[string]any)
+	if kpis["active_bans"] != float64(1) || kpis["new_bans"] != float64(1) || kpis["refused"] != float64(0) {
+		t.Fatalf("kpis %v", kpis)
+	}
+	series := m["bans_over_time"].([]any)
+	if len(series) != 1 || series[0].(map[string]any)["origin_class"] != "cscli" || len(series[0].(map[string]any)["points"].([]any)) < 168 {
+		t.Fatalf("bans_over_time %v", series)
+	}
+	for _, k := range []string{"countries", "scenarios", "asns", "hosts"} {
+		if _, ok := m[k].([]any); !ok {
+			t.Fatalf("%s is not a list: %v", k, m)
+		}
+	}
+	if m := do("GET", "/api/v1/crowdsec/analytics?range=30d", "", 200); m["step"] != "day" {
+		t.Fatalf("30d step %v", m["step"])
+	}
+	if m := do("GET", "/api/v1/crowdsec/history?cursor=x", "", 422); m["code"] != "invalid_input" {
+		t.Fatalf("bad cursor %v", m)
 	}
 }

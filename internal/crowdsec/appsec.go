@@ -7,6 +7,8 @@ import (
 	"net/netip"
 	"strings"
 	"time"
+
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/analytics"
 )
 
 // AppSec (P18 g3a #4): a host with CrowdSec AppSec sends every request through nginx auth_request to the AppSec
@@ -34,6 +36,7 @@ func (s *Service) AppSecHandler(client *http.Client) http.Handler {
 		switch s.appsecCheck(r, client) {
 		case http.StatusForbidden:
 			s.m.CrowdSecAppSec("block")
+			s.count(analytics.CSAppSecBlock)
 			w.WriteHeader(http.StatusForbidden)
 		case http.StatusOK:
 			s.m.CrowdSecAppSec("allow")

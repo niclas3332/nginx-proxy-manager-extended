@@ -96,6 +96,7 @@ func (s *Service) DeleteDecision(ctx context.Context, id int64, dryRun bool) (De
 	s.mu.Lock()
 	s.markRemovedLocked(id)
 	s.mu.Unlock()
+	s.recordRemoved([]int64{id})
 	s.signal()
 	return view, nil
 }
@@ -157,13 +158,16 @@ func (s *Service) Unblocked(ctx context.Context, target netip.Prefix) (int, erro
 			return 0, ctx.Err()
 		}
 	}
+	var ids []int64
 	s.mu.Lock()
 	for id, x := range s.tab.byID {
 		if x.d.Value == value {
 			s.markRemovedLocked(id)
+			ids = append(ids, id)
 		}
 	}
 	s.mu.Unlock()
+	s.recordRemoved(ids)
 	s.signal()
 	return n, nil
 }

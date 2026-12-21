@@ -11,6 +11,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/analytics"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/crowdsec"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
@@ -431,4 +432,242 @@ func registerCrowdSec(h huma.API, d Deps) {
 		}
 		return out, nil
 	})
+
+	registerCrowdSecHistory(h, d)
+}
+
+type crowdsecAnalyticsInput struct {
+	Range string `query:"range" enum:"24h,7d,30d" default:"24h" doc:"Range ending now: 24h and 7d in hour buckets, 30d in day buckets (UTC)"`
+}
+
+type crowdsecKPIsBody struct {
+	ActiveBans    int64 `json:"active_bans" doc:"Ban episodes open now"`
+	NewBans       int64 `json:"new_bans" doc:"Ban episodes that started in the range"`
+	Refused       int64 `json:"refused" doc:"Requests refused by CrowdSec blocks (444)"`
+	AppSecBlocks  int64 `json:"appsec_blocks" doc:"Requests the CrowdSec AppSec component blocked (403)"`
+	CaptchaSolved int64 `json:"captcha_solved" doc:"Captchas solved"`
+	CaptchaFailed int64 `json:"captcha_failed" doc:"Captcha answers the provider rejected"`
+}
+
+type crowdsecPointBody struct {
+	T     int64 `json:"t" doc:"Bucket start (unix ms)"`
+	Count int64 `json:"count"`
+}
+
+type crowdsecSeriesBody struct {
+	OriginClass string              `json:"origin_class" example:"capi" doc:"npme (scenario npme/…), capi, lists:<list>, cscli, console, crowdsec or other"`
+	Points      []crowdsecPointBody `json:"points" doc:"Every bucket of the range, also empty ones"`
+}
+
+type crowdsecCountryBody struct {
+	Country string `json:"country" example:"DE" doc:"ISO 3166-1 alpha-2 code of the decision's address (GeoIP)"`
+	Count   int64  `json:"count" doc:"Decision episodes active in the range"`
+}
+
+type crowdsecScenarioBody struct {
+	Scenario string `json:"scenario" example:"crowdsecurity/http-probing"`
+	Count    int64  `json:"count" doc:"Decision episodes active in the range"`
+}
+
+type crowdsecASNBody struct {
+	ASN   int64  `json:"asn" example:"64500"`
+	Org   string `json:"org" doc:"Name of the autonomous system; empty when unknown"`
+	Count int64  `json:"count" doc:"Decision episodes active in the range"`
+}
+
+type crowdsecHostBody struct {
+	HostID string `json:"host_id" doc:"Host ID; _ is the default server"`
+	Count  int64  `json:"count" doc:"Requests refused by CrowdSec blocks"`
+}
+
+type crowdsecAnalyticsOutput struct {
+	Body struct {
+		LAPI         string                 `json:"lapi" doc:"The Local API of the current settings (normalized URL)"`
+		LAPIKey      string                 `json:"lapi_key" doc:"History key of that Local API and origin filter"`
+		From         int64                  `json:"from" doc:"Start of the range (unix ms)"`
+		To           int64                  `json:"to" doc:"End of the range (unix ms, exclusive)"`
+		Step         string                 `json:"step" enum:"hour,day" doc:"Bucket size of bans_over_time"`
+		KPIs         crowdsecKPIsBody       `json:"kpis"`
+		BansOverTime []crowdsecSeriesBody   `json:"bans_over_time" doc:"New ban episodes per bucket by origin class"`
+		Countries    []crowdsecCountryBody  `json:"countries" doc:"Top 10 countries"`
+		Scenarios    []crowdsecScenarioBody `json:"scenarios" doc:"Top 10 scenarios"`
+		ASNs         []crowdsecASNBody      `json:"asns" doc:"Top 10 autonomous systems"`
+		Hosts        []crowdsecHostBody     `json:"hosts" doc:"Top 10 hosts by requests refused by CrowdSec blocks"`
+	}
+}
+
+type listCrowdSecHistoryInput struct {
+	Country     string `query:"country" maxLength:"8" example:"DE" doc:"Only decisions of addresses in this country"`
+	Scenario    string `query:"scenario" maxLength:"512" doc:"Only this scenario"`
+	OriginClass string `query:"origin_class" maxLength:"512" example:"capi" doc:"Only this origin class (npme, capi, lists:<list>, cscli, console, crowdsec, other)"`
+	Type        string `query:"type" maxLength:"64" example:"ban" doc:"Only this decision type"`
+	Q           string `query:"q" maxLength:"128" example:"203.0.113" doc:"Only values (address, range, …) that contain this text"`
+	Active      string `query:"active" enum:"true,false" doc:"true: only episodes open now; false: only ended ones"`
+	Cursor      string `query:"cursor" maxLength:"64" doc:"next_cursor of the previous page"`
+	Limit       int    `query:"limit" default:"100" minimum:"1" maximum:"500" doc:"Maximum number of entries"`
+}
+
+type crowdsecHistoryItemBody struct {
+	ID          int64  `json:"id" doc:"History row ID"`
+	DecisionID  int64  `json:"decision_id" doc:"ID of the latest LAPI decision of this episode"`
+	LAPIKey     string `json:"lapi_key"`
+	Origin      string `json:"origin" example:"CAPI"`
+	OriginClass string `json:"origin_class" example:"capi"`
+	Scenario    string `json:"scenario" example:"crowdsecurity/ssh-bf"`
+	Scope       string `json:"scope" example:"Ip"`
+	Value       string `json:"value" example:"203.0.113.9"`
+	Type        string `json:"type" example:"ban"`
+	Country     string `json:"country" doc:"GeoIP country of the value (a range: of its first address); empty when unknown"`
+	ASN         int64  `json:"asn" doc:"GeoIP autonomous system of the value; 0 when unknown"`
+	ASNOrg      string `json:"asn_org"`
+	FirstSeen   int64  `json:"first_seen" doc:"When npme first saw the episode (unix ms)"`
+	LastSeen    int64  `json:"last_seen" doc:"When the LAPI last listed one of its decisions (unix ms)"`
+	Until       int64  `json:"until" doc:"End of its latest decision (unix ms)"`
+	EndedAt     int64  `json:"ended_at" doc:"When it ended (unix ms); 0 while active"`
+	EndReason   string `json:"end_reason" doc:"deleted (by the LAPI), removed (by npme), gone (no longer listed), stopped (CrowdSec off or another Local API), expired; empty while active"`
+	Applied     bool   `json:"applied" doc:"True when its latest decision blocked at least one address"`
+	SkipReason  string `json:"skip_reason" doc:"Why its latest decision blocked nothing (see the status's skipped); empty when applied"`
+	Active      bool   `json:"active"`
+}
+
+type listCrowdSecHistoryOutput struct {
+	Body struct {
+		Items      []crowdsecHistoryItemBody `json:"items" doc:"Newest first (first_seen)"`
+		NextCursor string                    `json:"next_cursor" doc:"Pass as cursor to get the next page; empty on the last page"`
+	}
+}
+
+// crowdsecHistory returns the history after the common checks: logs:read on all resources, CrowdSec set up and on,
+// analytics storage running.
+func crowdsecHistory(ctx context.Context, d Deps) (*analytics.CSHistory, error) {
+	if err := requireGlobal(ctx, authz.ScopeLogsRead); err != nil {
+		return nil, err
+	}
+	if d.CrowdSec == nil {
+		return nil, noCrowdSec()
+	}
+	if !d.CrowdSec.Enabled() {
+		return nil, crowdsecDisabled()
+	}
+	if d.Analytics == nil || d.Analytics.CSHistory() == nil {
+		return nil, analyticsUnavailable()
+	}
+	return d.Analytics.CSHistory(), nil
+}
+
+func registerCrowdSecHistory(h huma.API, d Deps) {
+	const tag = "crowdsec"
+	Register(h, huma.Operation{
+		OperationID: "get-crowdsec-analytics", Method: http.MethodGet, Path: "/api/v1/crowdsec/analytics",
+		Summary: "Get the CrowdSec analytics", Tags: []string{tag},
+		Description: "KPIs, new ban episodes over time by origin class, and the top countries, scenarios, autonomous systems and hosts " +
+			"of the range (24h, 7d or 30d ending now), from the decision history npme keeps for 30 days and its own counters. " +
+			"An episode is one row per scope, value, type, origin class and scenario: a decision that comes back within an hour " +
+			"(a community list refresh with new IDs) continues it. Counters are stored every minute. 409 crowdsec_disabled while " +
+			"CrowdSec is off, 503 analytics_unavailable without analytics storage. Needs logs:read on all resources.",
+	}, OpMeta{Scope: authz.ScopeLogsRead}, func(ctx context.Context, in *crowdsecAnalyticsInput) (*crowdsecAnalyticsOutput, error) {
+		hist, err := crowdsecHistory(ctx, d)
+		if err != nil {
+			return nil, err
+		}
+		to := d.Now()
+		span, step := 24*time.Hour, "hour"
+		switch in.Range {
+		case "7d":
+			span = 7 * 24 * time.Hour
+		case "30d":
+			span, step = 30*24*time.Hour, "day"
+		}
+		sum, err := hist.Summary(ctx, to.Add(-span), to, step)
+		if err != nil {
+			return nil, crowdsecHistoryError(ctx, d, err)
+		}
+		set, _, err := d.CrowdSec.Settings(ctx)
+		if err != nil {
+			d.Log.Error("read crowdsec settings", "error", err)
+			return nil, internalError()
+		}
+		out := &crowdsecAnalyticsOutput{}
+		b := &out.Body
+		b.LAPIKey, b.LAPI = analytics.CSLAPIKey(set.LAPIURL, set.Origins)
+		b.From, b.To, b.Step = sum.From, sum.To, sum.Step
+		k := sum.KPIs
+		b.KPIs = crowdsecKPIsBody{ActiveBans: k.ActiveBans, NewBans: k.NewBans, Refused: k.Refused, AppSecBlocks: k.AppSecBlocks,
+			CaptchaSolved: k.CaptchaSolved, CaptchaFailed: k.CaptchaFailed}
+		b.BansOverTime = make([]crowdsecSeriesBody, len(sum.BansOverTime))
+		for i, s := range sum.BansOverTime {
+			pts := make([]crowdsecPointBody, len(s.Points))
+			for j, p := range s.Points {
+				pts[j] = crowdsecPointBody{T: p.T, Count: p.Count}
+			}
+			b.BansOverTime[i] = crowdsecSeriesBody{OriginClass: s.OriginClass, Points: pts}
+		}
+		b.Countries = make([]crowdsecCountryBody, len(sum.Countries))
+		for i, c := range sum.Countries {
+			b.Countries[i] = crowdsecCountryBody{Country: c.Key, Count: c.Count}
+		}
+		b.Scenarios = make([]crowdsecScenarioBody, len(sum.Scenarios))
+		for i, c := range sum.Scenarios {
+			b.Scenarios[i] = crowdsecScenarioBody{Scenario: c.Key, Count: c.Count}
+		}
+		b.ASNs = make([]crowdsecASNBody, len(sum.ASNs))
+		for i, a := range sum.ASNs {
+			b.ASNs[i] = crowdsecASNBody{ASN: a.ASN, Org: a.Org, Count: a.Count}
+		}
+		b.Hosts = make([]crowdsecHostBody, len(sum.Hosts))
+		for i, c := range sum.Hosts {
+			b.Hosts[i] = crowdsecHostBody{HostID: c.Key, Count: c.Count}
+		}
+		return out, nil
+	})
+
+	Register(h, huma.Operation{
+		OperationID: "list-crowdsec-history", Method: http.MethodGet, Path: "/api/v1/crowdsec/history",
+		Summary: "List the CrowdSec decision history, newest first", Tags: []string{tag},
+		Description: "The decision episodes npme saw in the last 30 days (at most 1 000 000 rows) with country and autonomous system " +
+			"from npme's GeoIP data, first and last seen, end and why it ended. Filter by country, scenario, origin_class, type, " +
+			"q (value contains) and active; page with cursor. 409 crowdsec_disabled while CrowdSec is off, 503 analytics_unavailable " +
+			"without analytics storage. Needs logs:read on all resources.",
+	}, OpMeta{Scope: authz.ScopeLogsRead}, func(ctx context.Context, in *listCrowdSecHistoryInput) (*listCrowdSecHistoryOutput, error) {
+		hist, err := crowdsecHistory(ctx, d)
+		if err != nil {
+			return nil, err
+		}
+		f := analytics.CSFilter{Country: strings.TrimSpace(in.Country), Scenario: in.Scenario, OriginClass: in.OriginClass,
+			Type: in.Type, Q: strings.TrimSpace(in.Q), Cursor: in.Cursor, Limit: in.Limit}
+		if in.Active != "" {
+			active := in.Active == "true"
+			f.Active = &active
+		}
+		page, err := hist.List(ctx, f)
+		if err != nil {
+			return nil, crowdsecHistoryError(ctx, d, err)
+		}
+		out := &listCrowdSecHistoryOutput{}
+		out.Body.Items = make([]crowdsecHistoryItemBody, len(page.Items))
+		for i, x := range page.Items {
+			out.Body.Items[i] = crowdsecHistoryItemBody{ID: x.ID, DecisionID: x.DecisionID, LAPIKey: x.LAPIKey, Origin: x.Origin,
+				OriginClass: x.OriginClass, Scenario: x.Scenario, Scope: x.Scope, Value: x.Value, Type: x.Type, Country: x.Country,
+				ASN: x.ASN, ASNOrg: x.ASNOrg, FirstSeen: x.FirstSeen, LastSeen: x.LastSeen, Until: x.Until, EndedAt: x.EndedAt,
+				EndReason: x.EndReason, Applied: x.Applied, SkipReason: x.SkipReason, Active: x.Active}
+		}
+		out.Body.NextCursor = page.NextCursor
+		return out, nil
+	})
+}
+
+// crowdsecHistoryError maps an error of the history queries to an API problem. Unknown errors are logged and become a 500.
+func crowdsecHistoryError(ctx context.Context, d Deps, err error) error {
+	var verr *hosts.ValidationError
+	switch {
+	case errors.As(err, &verr):
+		return invalidAnalyticsInput(verr.Field, verr.Reason)
+	case errors.Is(err, analytics.ErrQueryTimeout):
+		return Err(http.StatusServiceUnavailable, "analytics_query_timeout", "The CrowdSec history query took longer than 15 seconds.",
+			"Choose a shorter range or add filters, then try again.")
+	}
+	if ctx.Err() == nil {
+		d.Log.Error("crowdsec history query", "error", err)
+	}
+	return internalError()
 }

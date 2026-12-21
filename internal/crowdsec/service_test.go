@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/analytics"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/config"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/events"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/secretbox"
@@ -391,4 +392,66 @@ func TestSync(t *testing.T) {
 			t.Fatalf("decisions %d %v %+v", len(l), tr, l[0])
 		}
 	})
+}
+
+type historyRec struct {
+	mu     sync.Mutex
+	deltas []analytics.CSDelta
+}
+
+func (r *historyRec) Record(d analytics.CSDelta) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.deltas = append(r.deltas, d)
+}
+
+func (r *historyRec) Count(string, string) {}
+
+// TestHistorySink: every applied stream answer goes to the history with the applied state or skip reason of each
+// decision; turning off records Off.
+func TestHistorySink(t *testing.T) {
+	ctx := context.Background()
+	dir := filepath.Join(t.TempDir(), "blocks-cs")
+	f := newFixture(t, sqliteStore(t), dir)
+	rec := &historyRec{}
+	f.svc.o.History = rec
+	f.svc.step(ctx) // off
+	f.enable(t, testKey)
+	f.lapi.set(0, stream([]string{
+		dec(1, "Ip", "ban", "203.0.113.5", "4h"),
+		dec(2, "Ip", "ban", "192.0.2.200", "4h"),
+		dec(3, "Country", "ban", "DE", "4h"),
+	}, nil), stream([]string{dec(4, "Ip", "ban", "203.0.113.6", "4h")}, []string{dec(1, "Ip", "ban", "203.0.113.5", "-1s")}))
+	f.svc.step(ctx) // full
+	f.svc.step(ctx) // delta
+	key, lapi := analytics.CSLAPIKey(f.url, nil)
+	if len(rec.deltas) != 3 || !rec.deltas[0].Off {
+		t.Fatalf("deltas %+v", rec.deltas)
+	}
+	full := rec.deltas[1]
+	if !full.Full || full.LAPIKey != key || full.LAPI != lapi || len(full.New) != 3 || len(full.Ended) != 0 {
+		t.Fatalf("full %+v", full)
+	}
+	got := map[int64]string{}
+	for _, x := range full.New {
+		got[x.ID] = fmt.Sprint(x.Applied, x.SkipReason)
+		if x.Origin != "CAPI" || x.Until != f.clk.t.Add(4*time.Hour) {
+			t.Fatalf("decision %+v", x)
+		}
+	}
+	if want := map[int64]string{1: "true", 2: "false" + SkipProtected, 3: "false" + SkipUnsupportedScope}; fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("applied %v, want %v", got, want)
+	}
+	delta := rec.deltas[2]
+	if delta.Full || len(delta.New) != 1 || delta.New[0].ID != 4 || !delta.New[0].Applied ||
+		len(delta.Ended) != 1 || delta.Ended[0] != (analytics.CSEnded{ID: 1, Reason: analytics.CSEndDeleted}) {
+		t.Fatalf("delta %+v", delta)
+	}
+	if _, _, _, err := f.svc.SaveSettings(ctx, Settings{Enabled: false, LAPIURL: f.url}, nil, false, false); err != nil {
+		t.Fatal(err)
+	}
+	f.svc.step(ctx)
+	if len(rec.deltas) != 4 || !rec.deltas[3].Off {
+		t.Fatalf("after turning off %+v", rec.deltas)
+	}
 }

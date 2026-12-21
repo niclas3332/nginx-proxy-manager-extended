@@ -416,8 +416,13 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		csCaptchaDir = ""
 	}
 	// The CrowdSec service exists before the scanner: the scanner pushes its auto blocks to it (alert push).
+	// F6 goal 6: the decision history and counters, only while analytics storage runs (Ruling R7)
+	var csHistory crowdsec.HistorySink
+	if h := an.CSHistory(); h != nil {
+		csHistory = h
+	}
 	csSvc := crowdsec.New(crowdsec.Options{Store: st, Box: box, Dir: csBlockDir, CaptchaDir: csCaptchaDir, Nets: csNetSink,
-		AccessLog: accessLogFile, Events: notifySvc, Metrics: m, Version: version.Version, Now: now, Log: log})
+		AccessLog: accessLogFile, History: csHistory, Events: notifySvc, Metrics: m, Version: version.Version, Now: now, Log: log})
 	// Scanner blocker: Load creates the block directory and its marker files before nginx starts.
 	scan := scanner.New(scanner.Options{Store: st, Audit: auditLog, Events: notifySvc, Metrics: m, BlockDir: blockDir,
 		Nets: netSink, Alerts: csSvc, Now: now, Log: log})
@@ -608,7 +613,11 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	an.Pipeline().SetUpstreamObserver(up.Tracker())
 	// proxyHints: requests with a forwarding header from addresses no enabled proxy profile trusts (suggestions).
 	proxyHints := analytics.NewProxyHints(now)
-	an.Pipeline().SetRequestObservers(errs, scan, proxyHints, accessLogFile)
+	observers := []analytics.RequestObserver{errs, scan, proxyHints, accessLogFile}
+	if h := an.CSHistory(); h != nil {
+		observers = append(observers, h) // requests refused by CrowdSec markers per host
+	}
+	an.Pipeline().SetRequestObservers(observers...)
 	m.RegisterErrorSpikes(errs.OpenSpikes)
 	m.RegisterScannerBlocked(scan.ActiveCount)
 	m.RegisterUptime(up.MetricsStates)

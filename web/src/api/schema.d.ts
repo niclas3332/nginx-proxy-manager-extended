@@ -1359,6 +1359,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/crowdsec/analytics": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the CrowdSec analytics
+         * @description KPIs, new ban episodes over time by origin class, and the top countries, scenarios, autonomous systems and hosts of the range (24h, 7d or 30d ending now), from the decision history npme keeps for 30 days and its own counters. An episode is one row per scope, value, type, origin class and scenario: a decision that comes back within an hour (a community list refresh with new IDs) continues it. Counters are stored every minute. 409 crowdsec_disabled while CrowdSec is off, 503 analytics_unavailable without analytics storage. Needs logs:read on all resources.
+         */
+        get: operations["get-crowdsec-analytics"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/crowdsec/decisions": {
         parameters: {
             query?: never;
@@ -1394,6 +1414,26 @@ export interface paths {
          * @description Deletes the decision at the CrowdSec Local API with the machine login (DELETE /v1/decisions/{id}, like cscli decisions delete --id), so every bouncer of that Local API lets the address through again; npme drops its block at once. 409 crowdsec_disabled while CrowdSec is off, 409 crowdsec_machine_required without machine_id and machine_password, 404 not_found for a decision that is not in the current list or that the Local API does not know (npme then reloads the full list), 502 crowdsec_unreachable when the Local API fails or rejects the machine login. Recorded in the audit log as crowdsec.decision_deleted. Needs scanner:write on all resources.
          */
         delete: operations["delete-crowdsec-decision"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/crowdsec/history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the CrowdSec decision history, newest first
+         * @description The decision episodes npme saw in the last 30 days (at most 1 000 000 rows) with country and autonomous system from npme's GeoIP data, first and last seen, end and why it ended. Filter by country, scenario, origin_class, type, q (value contains) and active; page with cursor. 409 crowdsec_disabled while CrowdSec is off, 503 analytics_unavailable without analytics storage. Needs logs:read on all resources.
+         */
+        get: operations["list-crowdsec-history"];
+        put?: never;
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -1837,7 +1877,7 @@ export interface paths {
         };
         /**
          * Ask every instance now
-         * @description Runs a live read operation (get-analytics-summary, get-analytics-timeseries, get-analytics-top, list-analytics-requests, list-audit, list-errors, list-error-groups, get-error-timeseries, list-notification-events, list-security-findings, list-uptime-incidents, get-uptime-overview, get-scanner-status, list-scanner-blocks, check-ip-block, list-crowdsec-decisions, get-crowdsec-status, list-scanner-allow-list, list-tokens, list-builds, list-error-incidents, get-apps-system, list-runtimes, get-sites-settings, get-uptime-settings, list-backups, list-proxy-profile-suggestions) on this instance and, on a controller, on every selected online instance in parallel (5 s per instance, analytics 15 s; errors instance_offline, instance_timeout, response_too_large). Every query parameter except instance, cursors and dimension is passed to the operation. Remote instances run it with the caller's scopes on all resources.
+         * @description Runs a live read operation (get-analytics-summary, get-analytics-timeseries, get-analytics-top, list-analytics-requests, list-audit, list-errors, list-error-groups, get-error-timeseries, list-notification-events, list-security-findings, list-uptime-incidents, get-uptime-overview, get-scanner-status, list-scanner-blocks, check-ip-block, list-crowdsec-decisions, get-crowdsec-status, get-crowdsec-analytics, list-crowdsec-history, list-scanner-allow-list, list-tokens, list-builds, list-error-incidents, get-apps-system, list-runtimes, get-sites-settings, get-uptime-settings, list-backups, list-proxy-profile-suggestions) on this instance and, on a controller, on every selected online instance in parallel (5 s per instance, analytics 15 s; errors instance_offline, instance_timeout, response_too_large). Every query parameter except instance, cursors and dimension is passed to the operation. Remote instances run it with the caller's scopes on all resources.
          */
         get: operations["get-fleet-live"];
         put?: never;
@@ -6643,6 +6683,70 @@ export interface components {
             /** @description off, starting (no sync yet), ok or failing (the current blocks stay) */
             state: string;
         };
+        CrowdsecASNBody: {
+            /**
+             * Format: int64
+             * @example 64500
+             */
+            asn: number;
+            /**
+             * Format: int64
+             * @description Decision episodes active in the range
+             */
+            count: number;
+            /** @description Name of the autonomous system; empty when unknown */
+            org: string;
+        };
+        CrowdsecAnalyticsOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/CrowdsecAnalyticsOutputBody.json
+             */
+            readonly $schema?: string;
+            /** @description Top 10 autonomous systems */
+            asns: components["schemas"]["CrowdsecASNBody"][] | null;
+            /** @description New ban episodes per bucket by origin class */
+            bans_over_time: components["schemas"]["CrowdsecSeriesBody"][] | null;
+            /** @description Top 10 countries */
+            countries: components["schemas"]["CrowdsecCountryBody"][] | null;
+            /**
+             * Format: int64
+             * @description Start of the range (unix ms)
+             */
+            from: number;
+            /** @description Top 10 hosts by requests refused by CrowdSec blocks */
+            hosts: components["schemas"]["CrowdsecHostBody"][] | null;
+            kpis: components["schemas"]["CrowdsecKPIsBody"];
+            /** @description The Local API of the current settings (normalized URL) */
+            lapi: string;
+            /** @description History key of that Local API and origin filter */
+            lapi_key: string;
+            /** @description Top 10 scenarios */
+            scenarios: components["schemas"]["CrowdsecScenarioBody"][] | null;
+            /**
+             * @description Bucket size of bans_over_time
+             * @enum {string}
+             */
+            step: "hour" | "day";
+            /**
+             * Format: int64
+             * @description End of the range (unix ms, exclusive)
+             */
+            to: number;
+        };
+        CrowdsecCountryBody: {
+            /**
+             * Format: int64
+             * @description Decision episodes active in the range
+             */
+            count: number;
+            /**
+             * @description ISO 3166-1 alpha-2 code of the decision's address (GeoIP)
+             * @example DE
+             */
+            country: string;
+        };
         CrowdsecDecisionBody: {
             /** @description True when the decision blocks at least one address; with ip, when it blocks that address (a protected address in a blocking range shows false with skip_reason protected) */
             applied: boolean;
@@ -6671,6 +6775,134 @@ export interface components {
             until: string;
             /** @example 203.0.113.9 */
             value: string;
+        };
+        CrowdsecHistoryItemBody: {
+            active: boolean;
+            /** @description True when its latest decision blocked at least one address */
+            applied: boolean;
+            /**
+             * Format: int64
+             * @description GeoIP autonomous system of the value; 0 when unknown
+             */
+            asn: number;
+            asn_org: string;
+            /** @description GeoIP country of the value (a range: of its first address); empty when unknown */
+            country: string;
+            /**
+             * Format: int64
+             * @description ID of the latest LAPI decision of this episode
+             */
+            decision_id: number;
+            /** @description deleted (by the LAPI), removed (by npme), gone (no longer listed), stopped (CrowdSec off or another Local API), expired; empty while active */
+            end_reason: string;
+            /**
+             * Format: int64
+             * @description When it ended (unix ms); 0 while active
+             */
+            ended_at: number;
+            /**
+             * Format: int64
+             * @description When npme first saw the episode (unix ms)
+             */
+            first_seen: number;
+            /**
+             * Format: int64
+             * @description History row ID
+             */
+            id: number;
+            lapi_key: string;
+            /**
+             * Format: int64
+             * @description When the LAPI last listed one of its decisions (unix ms)
+             */
+            last_seen: number;
+            /** @example CAPI */
+            origin: string;
+            /** @example capi */
+            origin_class: string;
+            /** @example crowdsecurity/ssh-bf */
+            scenario: string;
+            /** @example Ip */
+            scope: string;
+            /** @description Why its latest decision blocked nothing (see the status's skipped); empty when applied */
+            skip_reason: string;
+            /** @example ban */
+            type: string;
+            /**
+             * Format: int64
+             * @description End of its latest decision (unix ms)
+             */
+            until: number;
+            /** @example 203.0.113.9 */
+            value: string;
+        };
+        CrowdsecHostBody: {
+            /**
+             * Format: int64
+             * @description Requests refused by CrowdSec blocks
+             */
+            count: number;
+            /** @description Host ID; _ is the default server */
+            host_id: string;
+        };
+        CrowdsecKPIsBody: {
+            /**
+             * Format: int64
+             * @description Ban episodes open now
+             */
+            active_bans: number;
+            /**
+             * Format: int64
+             * @description Requests the CrowdSec AppSec component blocked (403)
+             */
+            appsec_blocks: number;
+            /**
+             * Format: int64
+             * @description Captcha answers the provider rejected
+             */
+            captcha_failed: number;
+            /**
+             * Format: int64
+             * @description Captchas solved
+             */
+            captcha_solved: number;
+            /**
+             * Format: int64
+             * @description Ban episodes that started in the range
+             */
+            new_bans: number;
+            /**
+             * Format: int64
+             * @description Requests refused by CrowdSec blocks (444)
+             */
+            refused: number;
+        };
+        CrowdsecPointBody: {
+            /** Format: int64 */
+            count: number;
+            /**
+             * Format: int64
+             * @description Bucket start (unix ms)
+             */
+            t: number;
+        };
+        CrowdsecScenarioBody: {
+            /**
+             * Format: int64
+             * @description Decision episodes active in the range
+             */
+            count: number;
+            /** @example crowdsecurity/http-probing */
+            scenario: string;
+        };
+        CrowdsecSeriesBody: {
+            /**
+             * @description npme (scenario npme/…), capi, lists:<list>, cscli, console, crowdsec or other
+             * @example capi
+             */
+            origin_class: string;
+            /** @description Every bucket of the range, also empty ones */
+            points: components["schemas"]["CrowdsecPointBody"][] | null;
         };
         DeleteBackupOutputBody: {
             /**
@@ -8357,6 +8589,18 @@ export interface components {
             next_cursor: string;
             /** @description True when more decisions match than limit */
             truncated: boolean;
+        };
+        ListCrowdSecHistoryOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/ListCrowdSecHistoryOutputBody.json
+             */
+            readonly $schema?: string;
+            /** @description Newest first (first_seen) */
+            items: components["schemas"]["CrowdsecHistoryItemBody"][] | null;
+            /** @description Pass as cursor to get the next page; empty on the last page */
+            next_cursor: string;
         };
         ListDNSCredentialsOutputBody: {
             /**
@@ -15538,6 +15782,38 @@ export interface operations {
             };
         };
     };
+    "get-crowdsec-analytics": {
+        parameters: {
+            query?: {
+                /** @description Range ending now: 24h and 7d in hour buckets, 30d in day buckets (UTC) */
+                range?: "24h" | "7d" | "30d";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CrowdsecAnalyticsOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     "list-crowdsec-decisions": {
         parameters: {
             query?: {
@@ -15600,6 +15876,52 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DeleteCrowdSecDecisionOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "list-crowdsec-history": {
+        parameters: {
+            query?: {
+                /** @description Only decisions of addresses in this country */
+                country?: string;
+                /** @description Only this scenario */
+                scenario?: string;
+                /** @description Only this origin class (npme, capi, lists:<list>, cscli, console, crowdsec, other) */
+                origin_class?: string;
+                /** @description Only this decision type */
+                type?: string;
+                /** @description Only values (address, range, …) that contain this text */
+                q?: string;
+                /** @description true: only episodes open now; false: only ended ones */
+                active?: "true" | "false";
+                /** @description next_cursor of the previous page */
+                cursor?: string;
+                /** @description Maximum number of entries */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ListCrowdSecHistoryOutputBody"];
                 };
             };
             /** @description Error */

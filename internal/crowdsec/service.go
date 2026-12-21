@@ -21,6 +21,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/analytics"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/blocknet"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/events"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
@@ -185,6 +186,12 @@ type NetSink interface {
 	Kept(source string) []netip.Prefix
 }
 
+// HistorySink stores the decision history and the CrowdSec counters (analytics.CSHistory). Both calls never block.
+type HistorySink interface {
+	Record(analytics.CSDelta)
+	Count(kind, hostID string)
+}
+
 type Options struct {
 	Store *store.Store
 	Box   *secretbox.Box
@@ -197,12 +204,15 @@ type Options struct {
 	// AccessLog is the access log file for CrowdSec (nil = the setting has no effect).
 	AccessLog *AccessLog
 	Blocker   Blocker // nil = only the built-in protection (loopback, unspecified, multicast)
-	Events    events.Publisher
-	Metrics   *metrics.Metrics
-	HTTP      *http.Client // nil = NewHTTPClient()
-	Version   string
-	Now       func() time.Time
-	Log       *slog.Logger
+	// History gets every applied stream answer, the decisions npme removed, CrowdSec turned off and the AppSec and
+	// captcha outcomes; nil = none (analytics storage off).
+	History HistorySink
+	Events  events.Publisher
+	Metrics *metrics.Metrics
+	HTTP    *http.Client // nil = NewHTTPClient()
+	Version string
+	Now     func() time.Time
+	Log     *slog.Logger
 }
 
 // Service syncs CrowdSec decisions into marker files.
@@ -239,6 +249,7 @@ type Service struct {
 	files    map[netip.Addr]struct{} // addresses with marker files
 	dirDirty bool                    // the next file work syncs the whole directory
 	cleared  bool                    // the directory was emptied for the disabled state
+	histOff  bool                    // the history got Off since the last recorded answer
 
 	// fileMu serializes the captcha files between Run and Solved
 	fileMu   sync.Mutex
@@ -983,6 +994,10 @@ func (s *Service) step(ctx context.Context) time.Duration {
 		if resolve {
 			s.ev.Resolve(events.CrowdSecLAPIUnreachable, "lapi")
 		}
+		if !s.histOff && s.o.History != nil {
+			s.o.History.Record(analytics.CSDelta{At: s.now(), Off: true}) // every open episode ends as stopped
+			s.histOff = true
+		}
 		if !s.cleared {
 			if err := syncDir(s.o.Dir, nil); err != nil {
 				s.logError("crowdsec: emptying the block directory failed", err)
@@ -1129,10 +1144,70 @@ func (s *Service) step(ctx context.Context) time.Duration {
 		s.mu.Lock()
 		s.st.Addresses, s.st.Ranges, s.st.Captcha = len(s.files), ranges, capN
 		s.mu.Unlock()
+		if ask && err == nil {
+			s.recordStep(set, stream, fullFiles, tab, now)
+		}
 	} else {
 		s.pruneKept()
 	}
 	return wait
+}
+
+// recordStep hands a successful stream answer to the history after it was applied: a full answer with every current
+// decision, a delta with its new decisions (as the table holds them now: applied or the skip reason) and the IDs it
+// deleted. Runs on the Run goroutine (the only writer of the table).
+func (s *Service) recordStep(set Settings, st Stream, full bool, tab *table, now time.Time) {
+	if s.o.History == nil {
+		return
+	}
+	s.histOff = false
+	key, lapi := analytics.CSLAPIKey(set.LAPIURL, set.Origins)
+	d := analytics.CSDelta{LAPIKey: key, LAPI: lapi, At: now, Full: full}
+	add := func(id int64, x *decision) {
+		d.New = append(d.New, analytics.CSDecision{ID: id, Origin: x.d.Origin, Scenario: x.d.Scenario, Scope: x.d.Scope, Type: x.d.Type,
+			Value: x.d.Value, Until: x.until, Applied: x.skip == "", SkipReason: x.skip})
+	}
+	if full {
+		d.New = make([]analytics.CSDecision, 0, len(tab.byID))
+		for id, x := range tab.byID {
+			add(id, x)
+		}
+	} else {
+		for _, x := range st.Deleted {
+			d.Ended = append(d.Ended, analytics.CSEnded{ID: x.ID, Reason: analytics.CSEndDeleted})
+		}
+		for _, x := range st.New {
+			if y := tab.byID[x.ID]; y != nil {
+				add(x.ID, y)
+			}
+		}
+		if len(d.New) == 0 && len(d.Ended) == 0 {
+			return
+		}
+	}
+	s.o.History.Record(d)
+}
+
+// recordRemoved tells the history that npme deleted these decisions at the LAPI.
+func (s *Service) recordRemoved(ids []int64) {
+	if s.o.History == nil || len(ids) == 0 {
+		return
+	}
+	s.mu.Lock()
+	key, lapi := analytics.CSLAPIKey(s.set.LAPIURL, s.set.Origins)
+	s.mu.Unlock()
+	d := analytics.CSDelta{LAPIKey: key, LAPI: lapi, At: s.now()}
+	for _, id := range ids {
+		d.Ended = append(d.Ended, analytics.CSEnded{ID: id, Reason: analytics.CSEndRemoved})
+	}
+	s.o.History.Record(d)
+}
+
+// count counts an AppSec or captcha outcome (analytics.CSAppSecBlock, CSCaptchaSolved, CSCaptchaFailed).
+func (s *Service) count(kind string) {
+	if s.o.History != nil {
+		s.o.History.Count(kind, "") // the AppSec and captcha sockets do not know the host
+	}
 }
 
 func (s *Service) blockable(a netip.Addr) bool {

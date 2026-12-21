@@ -3843,6 +3843,122 @@ components:
         - alert_error
         - skipped
       type: object
+    CrowdsecASNBody:
+      additionalProperties: false
+      properties:
+        asn:
+          examples:
+            - 64500
+          format: int64
+          type: integer
+        count:
+          description: Decision episodes active in the range
+          format: int64
+          type: integer
+        org:
+          description: Name of the autonomous system; empty when unknown
+          type: string
+      required:
+        - asn
+        - org
+        - count
+      type: object
+    CrowdsecAnalyticsOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/CrowdsecAnalyticsOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        asns:
+          description: Top 10 autonomous systems
+          items:
+            $ref: "#/components/schemas/CrowdsecASNBody"
+          type:
+            - array
+            - "null"
+        bans_over_time:
+          description: New ban episodes per bucket by origin class
+          items:
+            $ref: "#/components/schemas/CrowdsecSeriesBody"
+          type:
+            - array
+            - "null"
+        countries:
+          description: Top 10 countries
+          items:
+            $ref: "#/components/schemas/CrowdsecCountryBody"
+          type:
+            - array
+            - "null"
+        from:
+          description: Start of the range (unix ms)
+          format: int64
+          type: integer
+        hosts:
+          description: Top 10 hosts by requests refused by CrowdSec blocks
+          items:
+            $ref: "#/components/schemas/CrowdsecHostBody"
+          type:
+            - array
+            - "null"
+        kpis:
+          $ref: "#/components/schemas/CrowdsecKPIsBody"
+        lapi:
+          description: The Local API of the current settings (normalized URL)
+          type: string
+        lapi_key:
+          description: History key of that Local API and origin filter
+          type: string
+        scenarios:
+          description: Top 10 scenarios
+          items:
+            $ref: "#/components/schemas/CrowdsecScenarioBody"
+          type:
+            - array
+            - "null"
+        step:
+          description: Bucket size of bans_over_time
+          enum:
+            - hour
+            - day
+          type: string
+        to:
+          description: End of the range (unix ms, exclusive)
+          format: int64
+          type: integer
+      required:
+        - lapi
+        - lapi_key
+        - from
+        - to
+        - step
+        - kpis
+        - bans_over_time
+        - countries
+        - scenarios
+        - asns
+        - hosts
+      type: object
+    CrowdsecCountryBody:
+      additionalProperties: false
+      properties:
+        count:
+          description: Decision episodes active in the range
+          format: int64
+          type: integer
+        country:
+          description: ISO 3166-1 alpha-2 code of the decision's address (GeoIP)
+          examples:
+            - DE
+          type: string
+      required:
+        - country
+        - count
+      type: object
     CrowdsecDecisionBody:
       additionalProperties: false
       properties:
@@ -3891,6 +4007,198 @@ components:
         - until
         - applied
         - skip_reason
+      type: object
+    CrowdsecHistoryItemBody:
+      additionalProperties: false
+      properties:
+        active:
+          type: boolean
+        applied:
+          description: True when its latest decision blocked at least one address
+          type: boolean
+        asn:
+          description: GeoIP autonomous system of the value; 0 when unknown
+          format: int64
+          type: integer
+        asn_org:
+          type: string
+        country:
+          description: "GeoIP country of the value (a range: of its first address); empty when unknown"
+          type: string
+        decision_id:
+          description: ID of the latest LAPI decision of this episode
+          format: int64
+          type: integer
+        end_reason:
+          description: deleted (by the LAPI), removed (by npme), gone (no longer listed), stopped (CrowdSec off or another Local API), expired; empty while active
+          type: string
+        ended_at:
+          description: When it ended (unix ms); 0 while active
+          format: int64
+          type: integer
+        first_seen:
+          description: When npme first saw the episode (unix ms)
+          format: int64
+          type: integer
+        id:
+          description: History row ID
+          format: int64
+          type: integer
+        lapi_key:
+          type: string
+        last_seen:
+          description: When the LAPI last listed one of its decisions (unix ms)
+          format: int64
+          type: integer
+        origin:
+          examples:
+            - CAPI
+          type: string
+        origin_class:
+          examples:
+            - capi
+          type: string
+        scenario:
+          examples:
+            - crowdsecurity/ssh-bf
+          type: string
+        scope:
+          examples:
+            - Ip
+          type: string
+        skip_reason:
+          description: Why its latest decision blocked nothing (see the status's skipped); empty when applied
+          type: string
+        type:
+          examples:
+            - ban
+          type: string
+        until:
+          description: End of its latest decision (unix ms)
+          format: int64
+          type: integer
+        value:
+          examples:
+            - 203.0.113.9
+          type: string
+      required:
+        - id
+        - decision_id
+        - lapi_key
+        - origin
+        - origin_class
+        - scenario
+        - scope
+        - value
+        - type
+        - country
+        - asn
+        - asn_org
+        - first_seen
+        - last_seen
+        - until
+        - ended_at
+        - end_reason
+        - applied
+        - skip_reason
+        - active
+      type: object
+    CrowdsecHostBody:
+      additionalProperties: false
+      properties:
+        count:
+          description: Requests refused by CrowdSec blocks
+          format: int64
+          type: integer
+        host_id:
+          description: Host ID; _ is the default server
+          type: string
+      required:
+        - host_id
+        - count
+      type: object
+    CrowdsecKPIsBody:
+      additionalProperties: false
+      properties:
+        active_bans:
+          description: Ban episodes open now
+          format: int64
+          type: integer
+        appsec_blocks:
+          description: Requests the CrowdSec AppSec component blocked (403)
+          format: int64
+          type: integer
+        captcha_failed:
+          description: Captcha answers the provider rejected
+          format: int64
+          type: integer
+        captcha_solved:
+          description: Captchas solved
+          format: int64
+          type: integer
+        new_bans:
+          description: Ban episodes that started in the range
+          format: int64
+          type: integer
+        refused:
+          description: Requests refused by CrowdSec blocks (444)
+          format: int64
+          type: integer
+      required:
+        - active_bans
+        - new_bans
+        - refused
+        - appsec_blocks
+        - captcha_solved
+        - captcha_failed
+      type: object
+    CrowdsecPointBody:
+      additionalProperties: false
+      properties:
+        count:
+          format: int64
+          type: integer
+        t:
+          description: Bucket start (unix ms)
+          format: int64
+          type: integer
+      required:
+        - t
+        - count
+      type: object
+    CrowdsecScenarioBody:
+      additionalProperties: false
+      properties:
+        count:
+          description: Decision episodes active in the range
+          format: int64
+          type: integer
+        scenario:
+          examples:
+            - crowdsecurity/http-probing
+          type: string
+      required:
+        - scenario
+        - count
+      type: object
+    CrowdsecSeriesBody:
+      additionalProperties: false
+      properties:
+        origin_class:
+          description: npme (scenario npme/…), capi, lists:<list>, cscli, console, crowdsec or other
+          examples:
+            - capi
+          type: string
+        points:
+          description: Every bucket of the range, also empty ones
+          items:
+            $ref: "#/components/schemas/CrowdsecPointBody"
+          type:
+            - array
+            - "null"
+      required:
+        - origin_class
+        - points
       type: object
     DeleteBackupOutputBody:
       additionalProperties: false
@@ -7112,6 +7420,30 @@ components:
       required:
         - decisions
         - truncated
+        - next_cursor
+      type: object
+    ListCrowdSecHistoryOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/ListCrowdSecHistoryOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        items:
+          description: Newest first (first_seen)
+          items:
+            $ref: "#/components/schemas/CrowdsecHistoryItemBody"
+          type:
+            - array
+            - "null"
+        next_cursor:
+          description: Pass as cursor to get the next page; empty on the last page
+          type: string
+      required:
+        - items
         - next_cursor
       type: object
     ListDNSCredentialsOutputBody:
@@ -18530,6 +18862,42 @@ paths:
       summary: Import a YAML configuration
       tags:
         - config
+  /api/v1/crowdsec/analytics:
+    get:
+      description: "KPIs, new ban episodes over time by origin class, and the top countries, scenarios, autonomous systems and hosts of the range (24h, 7d or 30d ending now), from the decision history npme keeps for 30 days and its own counters. An episode is one row per scope, value, type, origin class and scenario: a decision that comes back within an hour (a community list refresh with new IDs) continues it. Counters are stored every minute. 409 crowdsec_disabled while CrowdSec is off, 503 analytics_unavailable without analytics storage. Needs logs:read on all resources."
+      operationId: get-crowdsec-analytics
+      parameters:
+        - description: "Range ending now: 24h and 7d in hour buckets, 30d in day buckets (UTC)"
+          explode: false
+          in: query
+          name: range
+          schema:
+            default: 24h
+            description: "Range ending now: 24h and 7d in hour buckets, 30d in day buckets (UTC)"
+            enum:
+              - 24h
+              - 7d
+              - 30d
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CrowdsecAnalyticsOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Get the CrowdSec analytics
+      tags:
+        - crowdsec
   /api/v1/crowdsec/decisions:
     get:
       description: The decisions of the last sync (kept in memory) with whether each applies and why not. Filter by an address (ip), scope and type; page with cursor. Needs logs:read on all resources.
@@ -18643,6 +19011,107 @@ paths:
         - bearer: []
         - session: []
       summary: Remove a CrowdSec block
+      tags:
+        - crowdsec
+  /api/v1/crowdsec/history:
+    get:
+      description: The decision episodes npme saw in the last 30 days (at most 1 000 000 rows) with country and autonomous system from npme's GeoIP data, first and last seen, end and why it ended. Filter by country, scenario, origin_class, type, q (value contains) and active; page with cursor. 409 crowdsec_disabled while CrowdSec is off, 503 analytics_unavailable without analytics storage. Needs logs:read on all resources.
+      operationId: list-crowdsec-history
+      parameters:
+        - description: Only decisions of addresses in this country
+          explode: false
+          in: query
+          name: country
+          schema:
+            description: Only decisions of addresses in this country
+            examples:
+              - DE
+            maxLength: 8
+            type: string
+        - description: Only this scenario
+          explode: false
+          in: query
+          name: scenario
+          schema:
+            description: Only this scenario
+            maxLength: 512
+            type: string
+        - description: Only this origin class (npme, capi, lists:<list>, cscli, console, crowdsec, other)
+          explode: false
+          in: query
+          name: origin_class
+          schema:
+            description: Only this origin class (npme, capi, lists:<list>, cscli, console, crowdsec, other)
+            examples:
+              - capi
+            maxLength: 512
+            type: string
+        - description: Only this decision type
+          explode: false
+          in: query
+          name: type
+          schema:
+            description: Only this decision type
+            examples:
+              - ban
+            maxLength: 64
+            type: string
+        - description: Only values (address, range, …) that contain this text
+          explode: false
+          in: query
+          name: q
+          schema:
+            description: Only values (address, range, …) that contain this text
+            examples:
+              - 203.0.113
+            maxLength: 128
+            type: string
+        - description: "true: only episodes open now; false: only ended ones"
+          explode: false
+          in: query
+          name: active
+          schema:
+            description: "true: only episodes open now; false: only ended ones"
+            enum:
+              - "true"
+              - "false"
+            type: string
+        - description: next_cursor of the previous page
+          explode: false
+          in: query
+          name: cursor
+          schema:
+            description: next_cursor of the previous page
+            maxLength: 64
+            type: string
+        - description: Maximum number of entries
+          explode: false
+          in: query
+          name: limit
+          schema:
+            default: 100
+            description: Maximum number of entries
+            format: int64
+            maximum: 500
+            minimum: 1
+            type: integer
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListCrowdSecHistoryOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: List the CrowdSec decision history, newest first
       tags:
         - crowdsec
   /api/v1/crowdsec/status:
@@ -19917,7 +20386,7 @@ paths:
         - fleet
   /api/v1/fleet/live/{operation}:
     get:
-      description: Runs a live read operation (get-analytics-summary, get-analytics-timeseries, get-analytics-top, list-analytics-requests, list-audit, list-errors, list-error-groups, get-error-timeseries, list-notification-events, list-security-findings, list-uptime-incidents, get-uptime-overview, get-scanner-status, list-scanner-blocks, check-ip-block, list-crowdsec-decisions, get-crowdsec-status, list-scanner-allow-list, list-tokens, list-builds, list-error-incidents, get-apps-system, list-runtimes, get-sites-settings, get-uptime-settings, list-backups, list-proxy-profile-suggestions) on this instance and, on a controller, on every selected online instance in parallel (5 s per instance, analytics 15 s; errors instance_offline, instance_timeout, response_too_large). Every query parameter except instance, cursors and dimension is passed to the operation. Remote instances run it with the caller's scopes on all resources.
+      description: Runs a live read operation (get-analytics-summary, get-analytics-timeseries, get-analytics-top, list-analytics-requests, list-audit, list-errors, list-error-groups, get-error-timeseries, list-notification-events, list-security-findings, list-uptime-incidents, get-uptime-overview, get-scanner-status, list-scanner-blocks, check-ip-block, list-crowdsec-decisions, get-crowdsec-status, get-crowdsec-analytics, list-crowdsec-history, list-scanner-allow-list, list-tokens, list-builds, list-error-incidents, get-apps-system, list-runtimes, get-sites-settings, get-uptime-settings, list-backups, list-proxy-profile-suggestions) on this instance and, on a controller, on every selected online instance in parallel (5 s per instance, analytics 15 s; errors instance_offline, instance_timeout, response_too_large). Every query parameter except instance, cursors and dimension is passed to the operation. Remote instances run it with the caller's scopes on all resources.
       operationId: get-fleet-live
       parameters:
         - description: A live operation, for example get-analytics-summary

@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/analytics"
 )
 
 // Captcha page (P18 g3a #5): nginx sends every request of an address with a captcha marker file to the captcha
@@ -96,11 +98,13 @@ func (s *Service) CaptchaHandler(verifyClient *http.Client) http.Handler {
 					failed = true
 				case ok:
 					s.m.CrowdSecCaptcha("solved")
+					s.count(analytics.CSCaptchaSolved)
 					s.Solved(ip)
 					http.Redirect(w, r, target(r), http.StatusSeeOther)
 					return
 				default:
 					s.m.CrowdSecCaptcha("failed")
+					s.count(analytics.CSCaptchaFailed)
 					failed = true
 				}
 			}
