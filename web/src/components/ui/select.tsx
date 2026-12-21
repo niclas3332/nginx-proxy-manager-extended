@@ -55,6 +55,7 @@ type SelectProps = {
   disabled?: boolean;
   className?: string;
   "aria-invalid"?: boolean;
+  "aria-label"?: string;
   "aria-labelledby"?: string;
   "aria-describedby"?: string;
 };
@@ -69,6 +70,7 @@ export function Select({ value, onValueChange, options, placeholder = "Choose…
       <S.Trigger
         id={id}
         aria-invalid={rest["aria-invalid"]}
+        aria-label={rest["aria-label"]}
         aria-labelledby={rest["aria-labelledby"]}
         aria-describedby={rest["aria-describedby"]}
         className={cn(fieldClass, "flex h-9 items-center justify-between gap-2 text-left data-placeholder:text-muted", className)}
