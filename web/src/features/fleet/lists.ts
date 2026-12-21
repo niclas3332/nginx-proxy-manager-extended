@@ -77,6 +77,7 @@ const livePaths = {
   "list-backups": "/api/v1/backups",
   "get-backup-settings": "/api/v1/settings/backups",
   "list-orphaned-apps": "/api/v1/backups/orphaned-apps",
+  "get-notification-settings": "/api/v1/settings/notifications",
   "list-proxy-profile-suggestions": "/api/v1/proxy-profiles/suggestions",
   "list-domain-expiry": "/api/v1/domains/expiry",
   "get-system-status": "/api/v1/system/status",

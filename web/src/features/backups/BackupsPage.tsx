@@ -24,6 +24,7 @@ import {
   backupsLiveKey,
   orphanedLiveKey,
   uploadBackup,
+  saveBackupSettings,
   useBackups,
   useBackupSettings,
   useCreateBackup,
@@ -43,7 +44,7 @@ import { InstanceBanners } from "../fleet/InstanceBanners";
 import { InstanceProvider, useInstance, type InstanceRef } from "../fleet/instance";
 import { useReadOnlyInstances } from "../fleet/listUtil";
 import { rowKey, useFleetInstances, useLiveFleet, useSelection, type Tagged } from "../fleet/lists";
-import { Link } from "react-router";
+import { FleetSettingsCompare, type CompareField } from "../fleet/FleetSettingsCompare";
 import { RunsOnField, useSelectedRemote } from "../fleet/RunsOn";
 
 const kindMeta: Record<Backup["kind"], { label: string; tone: BadgeTone }> = {
@@ -438,23 +439,49 @@ const weekdayNames = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "F
 /** Zero time of Go ("0001-01-01…") means "never". */
 const realTime = (iso: string) => (iso && !iso.startsWith("0001") ? formatDateTime(iso) : null);
 
-function scheduleText(s: BackupSettingsOutput["settings"]): string {
-  if (s.schedule === "off") return "Off";
-  const when = s.schedule === "weekly" ? `Weekly on ${weekdayNames[s.weekday] ?? s.weekday} at ${s.time}` : `Daily at ${s.time}`;
-  return `${when}, keep ${s.keep}`;
+const onOff = (v: boolean) => (v ? "On" : "Off");
+
+/** The backup settings compared over every instance; the remote target stays per instance (it has secrets). */
+const settingFields: CompareField<BackupSettingsOutput>[] = [
+  { key: "schedule", label: "Schedule", show: (s) => (s.settings.schedule === "off" ? "Off" : s.settings.schedule === "weekly" ? `Weekly on ${weekdayNames[s.settings.weekday] ?? s.settings.weekday}` : "Daily") },
+  { key: "time", label: "Time", show: (s) => (s.settings.schedule === "off" ? "" : s.settings.time) },
+  { key: "keep", label: "Keep scheduled backups", show: (s) => String(s.settings.keep) },
+  { key: "include_analytics", label: "Include analytics", show: (s) => onOff(s.settings.include_analytics) },
+  { key: "include_apps", label: "Include app files", show: (s) => onOff(s.settings.include_apps) },
+  {
+    key: "remote",
+    label: "Remote copy",
+    perInstance: true,
+    show: (s) => {
+      const r = s.settings.remote;
+      if (r.type === "off") return "Off";
+      return r.type === "s3" ? `S3 ${r.bucket}${r.prefix ? `/${r.prefix}` : ""}` : `SFTP ${r.host}${r.path ? `:${r.path}` : ""}`;
+    },
+  },
+];
+
+/** Copies the schedule values of source to target; the remote target and its secrets stay. */
+function applySchedule(source: BackupSettingsOutput, target: { _instance: InstanceRef }) {
+  const s = source.settings;
+  return saveBackupSettings(
+    { schedule: s.schedule, time: s.time, weekday: s.weekday, keep: s.keep, include_analytics: s.include_analytics, include_apps: s.include_apps },
+    target._instance,
+  );
 }
 
 /**
- * Schedule, last result, remote copy and last restore of every instance (get-fleet-live get-backup-settings). Edit
- * opens the Backups page of that instance, where its forms are.
+ * The backup settings of every instance (get-fleet-live get-backup-settings): shared values once, differing values per
+ * instance, Edit selects the instance (its forms), Apply to all copies the schedule (never the remote target or its
+ * secrets). Below: last backup, next run, remote copy and last restore of every instance.
  */
-function FleetBackupSettings() {
+function FleetBackupSettings({ canWrite }: { canWrite: boolean }) {
   const live = useLiveFleet<BackupSettingsOutput>("get-backup-settings", {}, pickSettings, { key: backupSettingsLiveKey, refetchInterval: 60_000 });
+  const sel = useSelection();
   const rows = live.query.data ?? [];
   return (
     <Card>
-      <CardHeader title="Schedule and remote copy" description="The backup settings of every instance. Edit opens the instance's Backups page." />
-      <CardContent className="space-y-4">
+      <CardHeader title="Schedule and remote copy" description="The backup settings of every instance. Edit shows the forms of one instance." />
+      <CardContent className="space-y-5">
         <InstanceBanners instances={live.instances} what="backup settings" />
         {live.query.isPending ? (
           <Skeleton className="h-24" />
@@ -465,30 +492,33 @@ function FleetBackupSettings() {
             {rows.map((s) =>
               s.last_restore ? <LastRestoreNotice key={`lr:${s._instance ?? "local"}`} lr={s.last_restore} instanceName={s._instanceName} /> : null,
             )}
+            <FleetSettingsCompare
+              rows={rows}
+              instances={live.instances}
+              fields={settingFields}
+              what="backup settings"
+              canWrite={canWrite}
+              onEdit={(i) => sel.set(i ?? "local")}
+              apply={applySchedule}
+            />
             <div className="overflow-x-auto">
               <Table>
                 <THead>
                   <TR>
                     <TH>Instance</TH>
-                    <TH>Schedule</TH>
                     <TH>Last backup</TH>
                     <TH>Next run</TH>
-                    <TH>Remote copy</TH>
-                    <TH>
-                      <span className="sr-only">Actions</span>
-                    </TH>
+                    <TH>Last remote copy</TH>
                   </TR>
                 </THead>
                 <TBody>
                   {rows.map((s) => {
                     const st = s.state;
-                    const remote = s.settings.remote;
                     return (
                       <TR key={s._instance ?? "local"}>
                         <TD className="max-w-40">
                           <span className="block truncate text-[13px] font-medium">{s._instanceName}</span>
                         </TD>
-                        <TD className="text-[13px]">{scheduleText(s.settings)}</TD>
                         <TD className="text-[13px]">
                           {st.last_error ? (
                             <Badge tone="danger" dot>
@@ -500,27 +530,15 @@ function FleetBackupSettings() {
                         </TD>
                         <TD className="text-[13px] whitespace-nowrap">{realTime(s.next_run_at) ?? "–"}</TD>
                         <TD className="text-[13px]">
-                          {remote.type === "off" ? (
-                            "Off"
+                          {s.settings.remote.type === "off" ? (
+                            "–"
+                          ) : st.last_upload_error ? (
+                            <Badge tone="danger" dot>
+                              Upload failed: {st.last_upload_error}
+                            </Badge>
                           ) : (
-                            <span className="flex flex-wrap items-center gap-1.5">
-                              {remote.type === "s3" ? "S3" : "SFTP"}
-                              {st.last_upload_error ? (
-                                <Badge tone="danger" dot>
-                                  Upload failed
-                                </Badge>
-                              ) : (
-                                realTime(st.last_upload_at) && <span className="text-muted">last copy {realTime(st.last_upload_at)}</span>
-                              )}
-                            </span>
+                            (realTime(st.last_upload_at) ?? "Never")
                           )}
-                        </TD>
-                        <TD className="text-right">
-                          <Button asChild variant="ghost" size="sm">
-                            <Link to={`/backups?instance=${encodeURIComponent(s._instance ?? "local")}`}>
-                              Edit<span className="sr-only"> the backup settings of {s._instanceName}</span>
-                            </Link>
-                          </Button>
                         </TD>
                       </TR>
                     );
@@ -605,6 +623,7 @@ function FleetOrphanedApps({ readOnly }: { readOnly: Set<string> }) {
  */
 function AllBackups() {
   const me = useMe();
+  const can = useCan();
   const [restoring, setRestoring] = useState<Row | null>(null);
   const session = me.data?.kind === "session";
   const [running, setRunning] = useState(false);
@@ -664,7 +683,7 @@ function AllBackups() {
             )}
           </CardContent>
         </Card>
-        <FleetBackupSettings />
+        <FleetBackupSettings canWrite={can("settings:write")} />
         <FleetOrphanedApps readOnly={readOnly} />
       </div>
       {restoring && (
