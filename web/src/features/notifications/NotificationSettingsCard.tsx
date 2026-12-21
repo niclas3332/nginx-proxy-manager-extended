@@ -12,10 +12,9 @@ import { toast } from "../../components/ui/toast";
 import { fieldErrors, toProblem } from "../../lib/problem";
 import { StaleNote, useStaleGuard } from "../../lib/useStaleGuard";
 import { useCan } from "../auth/useMe";
-import { useInstance, type InstanceRef } from "../fleet/instance";
-import { FleetSettingsCompare, type CompareField } from "../fleet/FleetSettingsCompare";
-import { InstanceBanners } from "../fleet/InstanceBanners";
-import { useFleetInstances, useLiveFleet, useSelection } from "../fleet/lists";
+import { useInstance } from "../fleet/instance";
+import { FleetSettings, type ApplySpec, type SettingField } from "../fleet/FleetSettings";
+import { onOff } from "../fleet/settingsOverview";
 import { qk } from "../../api/keys";
 import {
   saveNotifySettings,
@@ -195,77 +194,38 @@ function SettingsForm({
   );
 }
 
-const fields: CompareField<NotifySettings>[] = [
+const fleetFields: SettingField<NotifySettings>[] = [
   {
-    key: "update_check",
     label: "Check for updates",
-    show: (s) => (s.update_check_forced_off ? "Off (NPME_UPDATE_CHECK=off)" : s.update_check ? "On" : "Off"),
+    text: (s) => (s.update_check_forced_off ? "off (NPME_UPDATE_CHECK=off)" : onOff(s.update_check)),
+    shared: true,
   },
-  { key: "history_days", label: "Keep history for", show: (s) => `${s.history_days} days` },
-  { key: "cert_expiry_days", label: "Warn before certificates expire", show: (s) => `${s.cert_expiry_days} days` },
-  { key: "web_push_contact", label: "Browser push contact e-mail", show: (s) => s.web_push_contact || "(project address)" },
+  { label: "Keep history for", text: (s) => `${s.history_days} days`, shared: true },
+  { label: "Warn before certificates expire", text: (s) => `${s.cert_expiry_days} days`, shared: true },
+  { label: "Browser push contact e-mail", text: (s) => s.web_push_contact || "(project address)", shared: true },
 ];
 
-const pickSettings = (b: unknown) => [b as NotifySettings];
+const fleetApply: ApplySpec<NotifySettings> = {
+  scope: "notifications:write",
+  put: (inst, _target, s) =>
+    saveNotifySettings(
+      { update_check: s.update_check, history_days: s.history_days, cert_expiry_days: s.cert_expiry_days, web_push_contact: s.web_push_contact },
+      inst,
+    ),
+};
 
-function applySettings(source: NotifySettings, target: { _instance: InstanceRef }) {
-  return saveNotifySettings(
-    {
-      update_check: source.update_check,
-      history_days: source.history_days,
-      cert_expiry_days: source.cert_expiry_days,
-      web_push_contact: source.web_push_contact,
-    },
-    target._instance,
-  );
-}
-
-/** Under All on a controller: the notification settings of every instance, Edit and Apply to all instances. */
-function FleetNotificationSettings({ canWrite }: { canWrite: boolean }) {
-  const sel = useSelection();
-  const live = useLiveFleet<NotifySettings>("get-notification-settings", {}, pickSettings, {
-    key: [...qk.notifySettings, "live"],
-  });
-  return (
-    <div className="space-y-4">
-      <InstanceBanners instances={live.instances} what="notification settings" />
-      <QueryState query={live.query}>
-        {(rows) => (
-          <FleetSettingsCompare
-            rows={rows}
-            instances={live.instances}
-            fields={fields}
-            what="notification settings"
-            canWrite={canWrite}
-            onEdit={(i) => sel.set(i ?? "local")}
-            apply={applySettings}
-          />
-        )}
-      </QueryState>
-    </div>
-  );
-}
-
-/** Global notification settings on the Settings page: update check, history, certificate warning time, push contact. */
-export function NotificationSettingsCard() {
+/** The settings form of one instance (InstanceProvider). */
+function NotificationSettingsBody() {
   const can = useCan();
-  const fleet = useFleetInstances();
-  const sel = useSelection();
-  const all = fleet.isController && sel.value === "all";
   const settings = useNotifySettings();
-  if (all) {
-    return (
-      <Card>
-        <CardHeader
-          title="Notifications"
-          description="Channels and rules are on the Notifications page. These settings of every instance apply to all of its channels."
-        />
-        <CardContent>
-          <FleetNotificationSettings canWrite={can("notifications:write")} />
-        </CardContent>
-      </Card>
-    );
-  }
+  return <QueryState query={settings}>{(s) => <SettingsForm saved={s} readOnly={!can("notifications:write")} />}</QueryState>;
+}
+
+/**
+ * Global notification settings on the Settings page: update check, history, certificate warning time, push contact.
+ * Under All on a controller the values of every instance with Edit and Apply to all instances (FleetSettings).
+ */
+export function NotificationSettingsCard() {
   return (
     <Card>
       <CardHeader
@@ -273,11 +233,9 @@ export function NotificationSettingsCard() {
         description="Channels and rules are on the Notifications page. These settings apply to all of them. Saved changes are recorded in the audit log."
       />
       <CardContent>
-        <QueryState query={settings}>
-          {(s) => (
-            <SettingsForm saved={s} readOnly={!can("notifications:write")} />
-          )}
-        </QueryState>
+        <FleetSettings op="get-notification-settings" queryKey={qk.notifySettings} what="notification settings" fields={fleetFields} apply={fleetApply}>
+          <NotificationSettingsBody />
+        </FleetSettings>
       </CardContent>
     </Card>
   );

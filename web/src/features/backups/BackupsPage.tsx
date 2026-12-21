@@ -1,6 +1,7 @@
 import { Download, LoaderCircle, RotateCcw, Trash2, Upload } from "lucide-react";
 import { useId, useMemo, useRef, useState } from "react";
 import type { Problem } from "../../api/client";
+import { qk } from "../../api/keys";
 import { CodeBlock } from "../../components/CodeBlock";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
 import { EmptyState } from "../../components/EmptyState";
@@ -20,7 +21,6 @@ import { useCan, useMe } from "../auth/useMe";
 import { useAnalyticsSettings } from "../hosts/api";
 import {
   backupDownloadPath,
-  backupSettingsLiveKey,
   backupsLiveKey,
   orphanedLiveKey,
   uploadBackup,
@@ -44,7 +44,8 @@ import { InstanceBanners } from "../fleet/InstanceBanners";
 import { InstanceProvider, useInstance, type InstanceRef } from "../fleet/instance";
 import { useReadOnlyInstances } from "../fleet/listUtil";
 import { rowKey, useFleetInstances, useLiveFleet, useSelection, type Tagged } from "../fleet/lists";
-import { FleetSettingsCompare, type CompareField } from "../fleet/FleetSettingsCompare";
+import { FleetSettings, type ApplySpec, type SettingField } from "../fleet/FleetSettings";
+import { onOff } from "../fleet/settingsOverview";
 import { RunsOnField, useSelectedRemote } from "../fleet/RunsOn";
 
 const kindMeta: Record<Backup["kind"], { label: string; tone: BadgeTone }> = {
@@ -439,44 +440,60 @@ const weekdayNames = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "F
 /** Zero time of Go ("0001-01-01…") means "never". */
 const realTime = (iso: string) => (iso && !iso.startsWith("0001") ? formatDateTime(iso) : null);
 
-const onOff = (v: boolean) => (v ? "On" : "Off");
-
-/** The backup settings compared over every instance; the remote target stays per instance (it has secrets). */
-const settingFields: CompareField<BackupSettingsOutput>[] = [
-  { key: "schedule", label: "Schedule", show: (s) => (s.settings.schedule === "off" ? "Off" : s.settings.schedule === "weekly" ? `Weekly on ${weekdayNames[s.settings.weekday] ?? s.settings.weekday}` : "Daily") },
-  { key: "time", label: "Time", show: (s) => (s.settings.schedule === "off" ? "" : s.settings.time) },
-  { key: "keep", label: "Keep scheduled backups", show: (s) => String(s.settings.keep) },
-  { key: "include_analytics", label: "Include analytics", show: (s) => onOff(s.settings.include_analytics) },
-  { key: "include_apps", label: "Include app files", show: (s) => onOff(s.settings.include_apps) },
+/** The backup settings of every instance; the remote target stays per instance (it has secrets). */
+const settingFields: SettingField<BackupSettingsOutput>[] = [
   {
-    key: "remote",
+    label: "Schedule",
+    text: (s) => (s.settings.schedule === "off" ? "off" : s.settings.schedule === "weekly" ? `weekly on ${weekdayNames[s.settings.weekday] ?? s.settings.weekday} at ${s.settings.time}` : `daily at ${s.settings.time}`),
+    shared: true,
+  },
+  { label: "Keep scheduled backups", text: (s) => String(s.settings.keep), shared: true },
+  { label: "Include analytics", text: (s) => onOff(s.settings.include_analytics), shared: true },
+  { label: "Include app files", text: (s) => onOff(s.settings.include_apps), shared: true },
+  {
     label: "Remote copy",
-    perInstance: true,
-    show: (s) => {
+    text: (s) => {
       const r = s.settings.remote;
-      if (r.type === "off") return "Off";
+      if (r.type === "off") return "off";
       return r.type === "s3" ? `S3 ${r.bucket}${r.prefix ? `/${r.prefix}` : ""}` : `SFTP ${r.host}${r.path ? `:${r.path}` : ""}`;
     },
   },
 ];
 
-/** Copies the schedule values of source to target; the remote target and its secrets stay. */
-function applySchedule(source: BackupSettingsOutput, target: { _instance: InstanceRef }) {
-  const s = source.settings;
-  return saveBackupSettings(
-    { schedule: s.schedule, time: s.time, weekday: s.weekday, keep: s.keep, include_analytics: s.include_analytics, include_apps: s.include_apps },
-    target._instance,
+/** Copies the schedule values of source to an instance; its remote target and secrets stay. */
+const settingsApply: ApplySpec<BackupSettingsOutput> = {
+  scope: "settings:write",
+  put: (inst, _target, source) => {
+    const s = source.settings;
+    return saveBackupSettings(
+      { schedule: s.schedule, time: s.time, weekday: s.weekday, keep: s.keep, include_analytics: s.include_analytics, include_apps: s.include_apps },
+      inst,
+    );
+  },
+};
+
+/** The schedule form and remote copy card of one instance (InstanceProvider; FleetSettings' edit panel). */
+function BackupSettingsBody() {
+  const settings = useBackupSettings();
+  return (
+    <QueryState query={settings} loading={<Skeleton className="h-40" />}>
+      {(s) => (
+        <div className="space-y-6">
+          <BackupSettingsForm saved={s} />
+          <RemoteCard saved={s} />
+        </div>
+      )}
+    </QueryState>
   );
 }
 
 /**
- * The backup settings of every instance (get-fleet-live get-backup-settings): shared values once, differing values per
- * instance, Edit selects the instance (its forms), Apply to all copies the schedule (never the remote target or its
- * secrets). Below: last backup, next run, remote copy and last restore of every instance.
+ * The backup settings of every instance (FleetSettings: shared values once, differing values per instance, edit one
+ * instance, Apply to all copies the schedule, never the remote target or its secrets), then the last backup, next run,
+ * last remote copy and last restore of every instance (the same live read).
  */
-function FleetBackupSettings({ canWrite }: { canWrite: boolean }) {
-  const live = useLiveFleet<BackupSettingsOutput>("get-backup-settings", {}, pickSettings, { key: backupSettingsLiveKey, refetchInterval: 60_000 });
-  const sel = useSelection();
+function FleetBackupSettings() {
+  const live = useLiveFleet<BackupSettingsOutput>("get-backup-settings", {}, pickSettings, { key: qk.backupSettings, refetchInterval: 60_000 });
   const rows = live.query.data ?? [];
   return (
     <Card>
@@ -492,15 +509,9 @@ function FleetBackupSettings({ canWrite }: { canWrite: boolean }) {
             {rows.map((s) =>
               s.last_restore ? <LastRestoreNotice key={`lr:${s._instance ?? "local"}`} lr={s.last_restore} instanceName={s._instanceName} /> : null,
             )}
-            <FleetSettingsCompare
-              rows={rows}
-              instances={live.instances}
-              fields={settingFields}
-              what="backup settings"
-              canWrite={canWrite}
-              onEdit={(i) => sel.set(i ?? "local")}
-              apply={applySchedule}
-            />
+            <FleetSettings op="get-backup-settings" queryKey={qk.backupSettings} what="backup settings" fields={settingFields} apply={settingsApply}>
+              <BackupSettingsBody />
+            </FleetSettings>
             <div className="overflow-x-auto">
               <Table>
                 <THead>
@@ -623,7 +634,6 @@ function FleetOrphanedApps({ readOnly }: { readOnly: Set<string> }) {
  */
 function AllBackups() {
   const me = useMe();
-  const can = useCan();
   const [restoring, setRestoring] = useState<Row | null>(null);
   const session = me.data?.kind === "session";
   const [running, setRunning] = useState(false);
@@ -683,7 +693,7 @@ function AllBackups() {
             )}
           </CardContent>
         </Card>
-        <FleetBackupSettings canWrite={can("settings:write")} />
+        <FleetBackupSettings />
         <FleetOrphanedApps readOnly={readOnly} />
       </div>
       {restoring && (

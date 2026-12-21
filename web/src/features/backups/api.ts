@@ -161,8 +161,7 @@ export function useDeleteOrphaned() {
   });
 }
 
-/** Keys of the backup settings and moved app folders of every instance (get-fleet-live under All): under the plain keys, so refreshBackups refreshes them. */
-export const backupSettingsLiveKey = [...qk.backupSettings, "live"] as const;
+/** Key of the moved app folders of every instance (get-fleet-live under All): under qk.backups, so refreshBackups refreshes it. */
 export const orphanedLiveKey = [...qk.backups, "orphaned-live"] as const;
 
 export async function cancelRestore(instance: InstanceRef = null): Promise<void> {
