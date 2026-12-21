@@ -1,4 +1,4 @@
-import { useIsFetching, useQueryClient } from "@tanstack/react-query";
+import { useIsFetching, useQueries, useQueryClient } from "@tanstack/react-query";
 import { Database, RotateCw, TriangleAlert } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useLocation, useSearchParams } from "react-router";
@@ -13,8 +13,9 @@ import { problemCode } from "../../lib/problem";
 import { OFF } from "../analytics/api";
 import { DAY_MS, RANGE_MS, useAnalyticsNow } from "../analytics/state";
 import { useCan } from "../auth/useMe";
-import { useAnalyticsSettings } from "../hosts/api";
-import { useFleetInstances, useMergedList, useSelection } from "../fleet/lists";
+import type { InstanceRef } from "../fleet/context";
+import { analyticsSettingsQuery } from "../hosts/api";
+import { selectionRef, useFleetInstances, useMergedList, useSelection, type Selection } from "../fleet/lists";
 import { hostsQuery, type Host } from "../hosts/api";
 import { useErrorSettings, useErrorTimeseries } from "./api";
 import { BrokenEndpoints } from "./BrokenEndpoints";
@@ -33,6 +34,22 @@ const tabs: { value: Tab; label: string; to: string }[] = [
   { value: "incidents", label: "Incidents", to: "/errors/incidents" },
   { value: "broken", label: "Broken endpoints", to: "/errors/broken" },
 ];
+
+/**
+ * The raw retention (days) the error range is clipped to: the one of the instance the reports ask (a host filter or
+ * the selected instance), under All the shortest of every instance that answers, so none of them answers 422
+ * range_outside_raw_retention. ready: every needed setting answered or failed (enabled false: at once).
+ */
+function useRawRetention(enabled: boolean, liveSelection: Selection | undefined): { days?: number; ready: boolean } {
+  const fleet = useFleetInstances();
+  const sel = useSelection();
+  const target: Selection = fleet.isController ? (liveSelection ?? sel.value) : "local";
+  const refs: InstanceRef[] =
+    target === "all" ? [null, ...fleet.instances.filter((i) => i.state !== "offline" && i.state !== "connecting").map((i) => i.id)] : [selectionRef(target) ?? null];
+  const results = useQueries({ queries: refs.map((r) => analyticsSettingsQuery(r, enabled)) });
+  const known = results.map((r) => r.data?.raw_retention_days).filter((d): d is number => d !== undefined);
+  return { days: known.length > 0 ? Math.min(...known) : undefined, ready: !enabled || results.every((r) => !r.isPending) };
+}
 
 /** /errors, /errors/raw, /errors/incidents and /errors/broken (the tab follows the URL; the filters are in the search string). */
 export function ErrorsPage() {
@@ -85,9 +102,9 @@ export function ErrorsPage() {
   // the server default; a shorter stored retention then shows the server's error with its hint. With analytics:read
   // the reports wait for the settings, so the first request already has the right range.
   const canAnalytics = can("analytics:read", "any");
-  const analytics = useAnalyticsSettings(canAnalytics);
-  const days = canAnalytics ? analytics.data?.raw_retention_days : undefined;
-  const ready = !canAnalytics || !analytics.isPending;
+  const retention = useRawRetention(canAnalytics, liveSelection);
+  const days = canAnalytics ? retention.days : undefined;
+  const ready = retention.ready;
   const params = errorParams(filters, now, days ?? DEFAULT_RAW_DAYS);
   // Shares the chart's query; only used to see whether error reports are available.
   const series = useErrorTimeseries(params, allowed && ready && current !== "incidents" && current !== "broken", liveSelection);

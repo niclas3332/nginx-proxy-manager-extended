@@ -536,10 +536,10 @@ function AttentionCard({ canCerts, canHosts, canLogs }: { canCerts: boolean; can
       ...remoteNginx,
       ...(canLogs && spikes.data ? spikeItems(spikes.data.filter((i) => !i.ended_at), hosts.data, several) : []),
       ...(canHosts && domains.data ? domainItems(expiringDomains(domains.data), several, (inst, id) => hostNames.get(`${inst ?? "local"}:${id}`)) : []),
-      ...(canLogs && broken.data ? brokenItems(broken.data, several, broken.dataUpdatedAt) : []),
+      ...(canLogs && broken.data ? brokenItems(broken.data, several, broken.dataUpdatedAt, fleet.isController) : []),
     ];
     return list.sort((a, b) => toneOrder[a.tone] - toneOrder[b.tone]);
-  }, [canCerts, canHosts, canLogs, certs.data, hosts.data, nginx.data, spikes.data, domains.data, broken.data, broken.dataUpdatedAt, hostNames, now, several, showLocal, remoteNginx]);
+  }, [canCerts, canHosts, canLogs, certs.data, hosts.data, nginx.data, spikes.data, domains.data, broken.data, broken.dataUpdatedAt, hostNames, now, several, showLocal, remoteNginx, fleet.isController]);
 
   const sources = [
     canCerts && { what: "certificates", query: certs as UseQueryResult<unknown> },

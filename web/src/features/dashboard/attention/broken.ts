@@ -34,9 +34,9 @@ export function brokenText(b: BrokenEndpoint, now: number = Date.now()): string 
 
 /**
  * The request list of a broken endpoint: its path and domain with a 4xx or 5xx status, in the hour after it started
- * failing, on its instance.
+ * failing, on its instance. controller: a row of this instance selects it (?instance=local) instead of All.
  */
-export function brokenRequestsPath(b: BrokenEndpoint & { _instance?: string | null }): string {
+export function brokenRequestsPath(b: BrokenEndpoint & { _instance?: string | null }, controller = false): string {
   const since = Date.parse(b.since);
   const from = Number.isNaN(since) ? Math.floor(Date.now() / MINUTE_MS) * MINUTE_MS - 3_600_000 : Math.floor(since / MINUTE_MS) * MINUTE_MS;
   const state = {
@@ -50,18 +50,18 @@ export function brokenRequestsPath(b: BrokenEndpoint & { _instance?: string | nu
       { field: "domain" as const, op: "is" as const, values: [b.domain.toLowerCase()] },
     ],
   };
-  return listPath(b._instance ?? null, `/analytics/requests?${toSearch(state).toString()}`);
+  return listPath(b._instance ?? (controller ? "local" : null), `/analytics/requests?${toSearch(state).toString()}`);
 }
 
 /** The open broken endpoints as attention rows (warning), with the instance under All. */
-export function brokenItems(list: Tagged<BrokenEndpoint>[], several: boolean, now: number = Date.now()): Attention[] {
+export function brokenItems(list: Tagged<BrokenEndpoint>[], several: boolean, now: number = Date.now(), controller = several): Attention[] {
   return list.map((b) => ({
     key: `broken-${b._instance ?? "local"}-${b.host_id}-${b.domain}-${b.path}`,
     tone: "warn",
     icon: Unlink,
     title: `${brokenText(b, now)}${several ? ` on ${b._instanceName}` : ""}`,
     detail: `${b.failures} failed ${b.failures === 1 ? "answer" : "answers"} in the last hour in which it failed. It worked for real visitors before.`,
-    to: brokenRequestsPath(b),
+    to: brokenRequestsPath(b, controller),
     action: "Show the requests",
   }));
 }

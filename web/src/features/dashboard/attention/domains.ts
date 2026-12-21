@@ -1,7 +1,7 @@
 // Domains whose registration runs out, in "Needs attention".
 import { CalendarClock } from "lucide-react";
 import type { components } from "../../../api/schema";
-import { instancePath } from "../../fleet/instance";
+import { instancePath, listPath } from "../../fleet/instance";
 import { dedupeDomains, type DedupedDomain, type Tagged } from "../../fleet/merge";
 import type { Attention } from "./types";
 
@@ -52,7 +52,7 @@ export function domainItems(list: DedupedDomain[], several: boolean, hostName: (
       icon: CalendarClock,
       title: `${d.domain} ${expiryText(days)}`,
       detail,
-      to: host ? instancePath(d._instance, `/hosts/${host.id}`) : "/settings",
+      to: host ? instancePath(d._instance, `/hosts/${host.id}`) : listPath(d._instance, "/settings"),
       action: host ? "Open host" : "Domain expiry settings",
     };
   });

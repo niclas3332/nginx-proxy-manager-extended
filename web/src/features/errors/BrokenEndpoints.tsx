@@ -10,7 +10,8 @@ import { formatDateTime, formatNumber } from "../../lib/format";
 import { toProblem } from "../../lib/problem";
 import { brokenRequestsPath, brokenStatuses, brokenText, type BrokenEndpoint } from "../dashboard/attention/broken";
 import { InstanceBanners } from "../fleet/InstanceBanners";
-import type { Tagged } from "../fleet/lists";
+import { listPath } from "../fleet/instance";
+import { useFleetInstances, type Tagged } from "../fleet/lists";
 import { useBrokenEndpoints } from "./api";
 import { hostKey, hostSelection, parseHostFilter } from "./model";
 
@@ -21,6 +22,7 @@ import { hostKey, hostSelection, parseHostFilter } from "./model";
 export function BrokenEndpoints({ host, hostNames, showInstance }: { host: string; hostNames: Map<string, string> | null; showInstance: boolean }) {
   const { id } = parseHostFilter(host || undefined);
   const live = useBrokenEndpoints(id ?? "", hostSelection(host || undefined));
+  const fleet = useFleetInstances();
   const q = live.query;
   if (q.isPending) return <SkeletonRows rows={5} />;
   if (q.isError) {
@@ -48,11 +50,15 @@ export function BrokenEndpoints({ host, hostNames, showInstance }: { host: strin
       <EmptyState
         icon={<Unlink />}
         title="Broken endpoint detection is off"
-        description="Turn it on under Settings → Error reporting to find paths that worked for real visitors and now fail."
+        description={`Turn it on under Settings → Error reporting${off.length > 1 ? " of each instance" : ""} to find paths that worked for real visitors and now fail.`}
         action={
-          <Button asChild variant="secondary">
-            <Link to="/settings">Open settings</Link>
-          </Button>
+          <span className="flex flex-wrap justify-center gap-2">
+            {off.map((a) => (
+              <Button key={a._instance ?? "local"} asChild variant="secondary">
+                <Link to={listPath(a._instance, "/settings")}>{off.length > 1 ? `Open settings of ${a._instanceName}` : "Open settings"}</Link>
+              </Button>
+            ))}
+          </span>
         }
       />
     );
@@ -107,7 +113,7 @@ export function BrokenEndpoints({ host, hostNames, showInstance }: { host: strin
               <TD className="hidden text-right tabular-nums sm:table-cell">{formatNumber(b.failures)}</TD>
               <TD className="hidden text-[13px] whitespace-nowrap md:table-cell">{formatDateTime(b.since)}</TD>
               <TD className="text-right">
-                <Link to={brokenRequestsPath(b)} className="text-[13px] font-medium whitespace-nowrap text-accent hover:underline">
+                <Link to={brokenRequestsPath(b, fleet.isController)} className="text-[13px] font-medium whitespace-nowrap text-accent hover:underline">
                   Show requests
                 </Link>
               </TD>
@@ -127,6 +133,20 @@ export function BrokenEndpoints({ host, hostNames, showInstance }: { host: strin
       </p>
       {unavailable.length > 0 && unavailable.length < answers.length && (
         <p className="text-[13px] text-muted">Not checked on {unavailable.map((a) => a._instanceName).join(", ")}: no analytics storage.</p>
+      )}
+      {off.length > 0 && off.length < answers.length && (
+        <p className="text-[13px] text-muted">
+          Detection is off on{" "}
+          {off.map((a, n) => (
+            <span key={a._instance ?? "local"}>
+              {n > 0 && ", "}
+              <Link to={listPath(a._instance, "/settings")} className="font-medium text-accent hover:underline">
+                {a._instanceName}
+              </Link>
+            </span>
+          ))}
+          .
+        </p>
       )}
       {body}
     </div>
