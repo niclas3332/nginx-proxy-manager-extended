@@ -2,6 +2,7 @@ import { useIsFetching, useQueryClient } from "@tanstack/react-query";
 import { Plus, RotateCw, ShieldBan, ShieldCheck, TriangleAlert } from "lucide-react";
 import { useMemo, useState, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router";
+import { unwrap } from "../../api/client";
 import { qk } from "../../api/keys";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
 import { EmptyState } from "../../components/EmptyState";
@@ -11,6 +12,7 @@ import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Card } from "../../components/ui/card";
 import { Skeleton, SkeletonRows } from "../../components/ui/skeleton";
+import { DataTableRows, DataTableToolbar, NoMatch, SortTH, useDataTable } from "../../components/ui/data-table";
 import { Table, TBody, TD, TH, THead, TR } from "../../components/ui/table";
 import { Tabs, TabsList, TabsTrigger } from "../../components/ui/tabs";
 import { toast } from "../../components/ui/toast";
@@ -22,6 +24,9 @@ import { InstanceProvider, ikey, invalidateFor, useInstance, useListPath, type I
 import { listPath as listPathOf } from "../fleet/instance";
 import { selectionRef, useFleetInstances, useLiveFleet, useLivePages, useLoadMore, useMergedList, useSelection, type ListInstance, type Tagged } from "../fleet/lists";
 import { useReadOnlyInstances } from "../fleet/listUtil";
+import { instanceNames, instancesLabel, sumOf } from "../fleet/fleetGroup";
+import { InstancesCell, PerInstanceToggle, useFleetGrouping, type FleetEntry } from "../fleet/FleetGrouping";
+import { InstanceChooserButton, useInstanceSkip } from "../fleet/InstanceChooser";
 import { hostsQuery, type Host } from "../hosts/api";
 import { useCrowdSecStatus, type CrowdSecStatus } from "../settings/crowdsec";
 import {
@@ -247,7 +252,8 @@ function UnblockButton({ b, crowdsec }: { b: ScannerBlock; crowdsec: boolean | n
   );
 }
 
-type BlockRow = ScannerBlock & { _instance: InstanceRef; _instanceName?: string };
+type BlockRow = Tagged<ScannerBlock>;
+type BlockEntry = FleetEntry<ScannerBlock>;
 
 /** Unblock and Allow of one row: rights and the request follow the row's instance (InstanceProvider of the row). */
 function BlockActions({ b, crowdsec, readOnly }: { b: BlockRow; crowdsec: boolean | null; readOnly: boolean }) {
@@ -262,10 +268,90 @@ function BlockActions({ b, crowdsec, readOnly }: { b: BlockRow; crowdsec: boolea
   );
 }
 
+const crowdsecText = (c: { deleted: number; error?: string } | undefined) =>
+  c ? (c.error ? c.error : `CrowdSec blocks removed: ${c.deleted}`) : undefined;
+
+/**
+ * Unblock and Allow of an address blocked on several instances: the user picks the instances (InstanceChooser), the
+ * request runs on each through the fleet proxy. A fleet block is ended once on this controller (every instance).
+ */
+function MultiBlockActions({ e, readOnly }: { e: BlockEntry; readOnly: Set<string> }) {
+  const can = useCan();
+  const qc = useQueryClient();
+  const skipUnblock = useInstanceSkip("scanner:write", readOnly);
+  const skipAllow = useInstanceSkip("settings:write", readOnly);
+  const ip = e.row.ip;
+  const refresh = () => {
+    for (const r of e.rows) {
+      void invalidateFor(r._instance, qk.scanner);
+      void invalidateFor(r._instance, qk.scannerSettings);
+      void invalidateFor(r._instance, ["crowdsec"]);
+    }
+    void qc.invalidateQueries({ queryKey: qk.scanner });
+  };
+  return (
+    <span className="inline-flex gap-2">
+      {can("scanner:write", "*") &&
+        (e.row.fleet ? (
+          <InstanceProvider value={e.row._instance}>
+            <UnblockButton b={e.row} crowdsec={null} />
+          </InstanceProvider>
+        ) : (
+          <InstanceChooserButton
+            label="Unblock"
+            ariaLabel={`Unblock ${ip}`}
+            title={`Unblock ${ip}`}
+            description="The chosen instances answer this address again from its next request on, and its scanner score starts from zero there. With the CrowdSec machine login, npme also removes the CrowdSec decisions of exactly this address."
+            actionLabel="Unblock"
+            targets={e.rows.map((r) => ({ ref: r._instance, name: r._instanceName, row: r, skip: skipUnblock(r._instance) }))}
+            run={async (row, client) => crowdsecText(unwrap(await client.DELETE("/api/v1/scanner/blocks/{id}", { params: { path: { id: row.id } } })).crowdsec)}
+            onFinished={refresh}
+          />
+        ))}
+      {can("settings:write", "*") && (
+        <InstanceChooserButton
+          label="Allow"
+          ariaLabel={`Allow ${ip}`}
+          title={`Allow ${ip}`}
+          description="Adds the address to the allow list of each chosen instance: npme never blocks or limits it there and releases its blocks at once. To allow it on every instance, also on instances added later, use the fleet allow list (Allow list tab)."
+          actionLabel="Allow"
+          targets={e.rows.map((r) => ({ ref: r._instance, name: r._instanceName, row: r, skip: skipAllow(r._instance) }))}
+          run={async (row, client) => {
+            const r = unwrap(await client.POST("/api/v1/scanner/allow-list", { body: { cidr: row.ip } }));
+            return r.added ? crowdsecText(r.crowdsec) : "already allowed";
+          }}
+          onFinished={refresh}
+        />
+      )}
+    </span>
+  );
+}
+
+/** The reason of a block as text ("Manual", "Rule: Host sweep", "Honeypot: vpn-…", "Fleet: manual"). */
+function reasonText(b: Pick<ScannerBlock, "reason" | "fleet">): string {
+  const inner = b.fleet ? b.reason.replace(/^fleet:/, "") : b.reason;
+  return b.fleet && !inner.startsWith("honeypot:") ? reasonLabel(inner === "manual" ? "manual" : `rule:${inner}`) : reasonLabel(inner);
+}
+
+/** Where a block comes from, for the Source filter: scanner rules, by hand, the fleet, a honeypot. */
+function sourcesOf(b: Pick<ScannerBlock, "reason" | "fleet">): string[] {
+  const inner = b.reason.replace(/^fleet:/, "");
+  const out: string[] = [];
+  if (b.fleet) out.push("fleet");
+  if (inner.startsWith("honeypot:")) out.push("honeypot");
+  else if (!b.fleet) out.push(inner === "manual" ? "manual" : "scanner");
+  return out;
+}
+
+const sourceOptions = [
+  { value: "scanner", label: "Scanner rules" },
+  { value: "manual", label: "By hand" },
+  { value: "fleet", label: "Fleet" },
+  { value: "honeypot", label: "Honeypot" },
+];
+
 /** The reason badges of a block: "Fleet" for a fleet copy, then the reason ("Manual", "Rule: Host sweep", …). */
 function ReasonBadges({ b }: { b: ScannerBlock }) {
-  const inner = b.fleet ? b.reason.replace(/^fleet:/, "") : b.reason;
-  const label = b.fleet && !inner.startsWith("honeypot:") ? reasonLabel(inner === "manual" ? "manual" : `rule:${inner}`) : reasonLabel(inner);
   return (
     <span className="mt-1 flex flex-wrap gap-1">
       {b.fleet && (
@@ -274,14 +360,29 @@ function ReasonBadges({ b }: { b: ScannerBlock }) {
         </Badge>
       )}
       <Badge tone={blockOrigin(b).auto ? "warn" : "neutral"} title={b.reason}>
-        {label}
+        {reasonText(b)}
       </Badge>
     </span>
   );
 }
 
+/** Host names of the rows of an entry (every instance's hosts), without repeats. */
+function entryHosts(e: BlockEntry, hostNames: Map<string, string> | null): string[] {
+  const names = new Set<string>();
+  for (const r of e.rows) for (const id of r.host_ids ?? []) names.add(hostNames?.get(scoped(r._instance, id)) ?? (hostNames ? "Deleted host" : id));
+  return [...names];
+}
+
+/** The row of an entry that was blocked first (its time is the entry's "Blocked"). */
+const firstBlocked = (e: BlockEntry) => e.rows.reduce((a, r) => (blockTime(r) < blockTime(a) ? r : a), e.row);
+const earliest = (e: BlockEntry) => blockTime(firstBlocked(e));
+
+/** Same block on several instances: the same address with the same reason. */
+const blockKey = (b: ScannerBlock) => `${b.ip}|${b.reason}`;
+
 function BlocksTable({
   blocks,
+  instances,
   state,
   canWrite,
   hostNames,
@@ -290,6 +391,8 @@ function BlocksTable({
   readOnlyInstances,
 }: {
   blocks: BlockRow[];
+  /** The instance states of the list (fleet grouping counts them); null without a fleet. */
+  instances: ListInstance[] | null;
   state: State;
   canWrite: boolean;
   hostNames: Map<string, string> | null;
@@ -302,71 +405,134 @@ function BlocksTable({
 }) {
   const can = useCan();
   const actions = state === "active" && (canWrite || can("settings:write", "*"));
+  const g = useFleetGrouping(blocks, blockKey, instances);
+  const table = useDataTable(g.entries, {
+    search: (e) => [e.row.ip, reasonText(e.row), e.row.note, e.row.created_by, e.row.patterns ?? [], entryHosts(e, hostNames), instanceNames(e)],
+    filters: [
+      { key: "source", label: "Source", value: (e) => sourcesOf(e.row), options: sourceOptions, kind: "chips" },
+      { key: "reason", label: "Reason", value: (e) => reasonText(e.row) },
+      ...(showInstance ? [g.instanceFilter] : []),
+    ],
+    sorts: {
+      ip: (e) => e.row.ip,
+      instance: (e) => (e.all ? "" : instancesLabel(e, g.total)),
+      hits: { value: (e) => sumOf(e, (r) => r.hits), desc: true },
+      created: { value: earliest, desc: true },
+      ends: { value: (e) => (state === "released" ? e.row.released_at : e.row.expires_at), desc: state === "released" },
+    },
+    groups: [
+      { key: "reason", label: "Group by reason", value: (e) => reasonText(e.row) },
+      { key: "source", label: "Group by source", value: (e) => sourceOptions.find((o) => o.value === sourcesOf(e.row)[0])?.label ?? "Other", last: ["Other"] },
+      ...(showInstance ? [g.instanceGroup] : []),
+    ],
+    initial: { sort: { key: state === "released" ? "ends" : "created", dir: "desc" } },
+  });
+  const cols = 6 + (showInstance ? 1 : 0) + (actions ? 1 : 0);
   return (
-    <Table>
-      <THead>
-        <tr>
-          <TH>IP address</TH>
-          {showInstance && <TH>Instance</TH>}
-          <TH className="hidden md:table-cell">Patterns</TH>
-          <TH className="hidden lg:table-cell">Hosts</TH>
-          <TH className="hidden text-right sm:table-cell">Hits</TH>
-          <TH className="hidden sm:table-cell">Blocked</TH>
-          <TH>{state === "active" ? "Expires" : "Released"}</TH>
-          <TH className="hidden xl:table-cell">Note</TH>
-          {actions && (
-            <TH>
-              <span className="sr-only">Actions</span>
-            </TH>
-          )}
-        </tr>
-      </THead>
-      <TBody>
-        {blocks.map((b) => (
-          <TR key={scoped(b._instance, b.id)}>
-            <TD className="max-w-48 sm:max-w-64">
-              <ProfileLink ip={b.ip} instance={b._instance} className="block truncate font-mono text-[13px]" title={`${b.ip}: address profile`} />
-              <ReasonBadges b={b} />
-            </TD>
-            {showInstance && (
-              <TD className="max-w-32">
-                <span className="block truncate text-[13px]">{b._instanceName}</span>
-              </TD>
-            )}
-            <TD className="hidden max-w-56 font-mono text-[13px] md:table-cell">
-              <Patterns patterns={b.patterns} />
-            </TD>
-            <TD className="hidden max-w-48 text-[13px] lg:table-cell">
-              <Hosts ids={b.host_ids} hostNames={hostNames} instance={b._instance} />
-            </TD>
-            <TD className="hidden text-right text-[13px] tabular-nums sm:table-cell">{b.hits ? formatNumber(b.hits) : <span className="text-muted">–</span>}</TD>
-            <TD className="hidden text-[13px] whitespace-nowrap sm:table-cell">
-              {formatDateTime(b.created_at)}
-              {b.created_by !== "auto" && <span className="block text-xs text-muted">by {b.created_by}</span>}
-            </TD>
-            <TD className="text-[13px] whitespace-nowrap">
-              <Ends b={b} state={state} />
-            </TD>
-            <TD className="hidden max-w-56 text-[13px] xl:table-cell">
-              {b.note ? (
-                <span className="block truncate" title={b.note}>
-                  {b.note}
-                </span>
-              ) : (
-                <span className="text-muted">–</span>
+    <>
+      <DataTableToolbar table={table} label="Search blocks" placeholder="Search address, reason, pattern, host or note">
+        {showInstance && <PerInstanceToggle grouping={g} />}
+      </DataTableToolbar>
+      {table.empty ? (
+        <NoMatch table={table} what="blocks" />
+      ) : (
+        <Table>
+          <THead>
+            <tr>
+              <SortTH table={table} sortKey="ip">
+                IP address
+              </SortTH>
+              {showInstance && (
+                <SortTH table={table} sortKey="instance">
+                  Instance
+                </SortTH>
               )}
-            </TD>
-            {actions && (
-              <TD className="text-right whitespace-nowrap">
-                <InstanceProvider value={b._instance}>
-                  <BlockActions b={b} crowdsec={crowdsec instanceof Map ? (crowdsec.get(b._instance ?? "local") ?? null) : crowdsec} readOnly={readOnlyInstances.has(b._instance ?? "local")} />
-                </InstanceProvider>
-              </TD>
-            )}
-          </TR>
-        ))}
-      </TBody>
-    </Table>
+              <TH className="hidden md:table-cell">Patterns</TH>
+              <TH className="hidden lg:table-cell">Hosts</TH>
+              <SortTH table={table} sortKey="hits" className="hidden text-right sm:table-cell">
+                Hits
+              </SortTH>
+              <SortTH table={table} sortKey="created" className="hidden sm:table-cell">
+                Blocked
+              </SortTH>
+              <SortTH table={table} sortKey="ends">
+                {state === "active" ? "Expires" : "Released"}
+              </SortTH>
+              <TH className="hidden xl:table-cell">Note</TH>
+              {actions && (
+                <TH>
+                  <span className="sr-only">Actions</span>
+                </TH>
+              )}
+            </tr>
+          </THead>
+          <TBody>
+            <DataTableRows
+              table={table}
+              colSpan={cols}
+              row={(e) => {
+                const b = e.row;
+                const hits = sumOf(e, (r) => r.hits);
+                const hosts = entryHosts(e, hostNames);
+                return (
+                  <TR key={e.rows.length === 1 ? scoped(b._instance, b.id) : `group:${e.key}`}>
+                    <TD className="max-w-48 sm:max-w-64">
+                      <ProfileLink ip={b.ip} instance={b._instance} className="block truncate font-mono text-[13px]" title={`${b.ip}: address profile`} />
+                      <ReasonBadges b={b} />
+                    </TD>
+                    {showInstance && (
+                      <TD className="max-w-40">
+                        <InstancesCell entry={e} total={g.total} />
+                      </TD>
+                    )}
+                    <TD className="hidden max-w-56 font-mono text-[13px] md:table-cell">
+                      <Patterns patterns={b.patterns} />
+                    </TD>
+                    <TD className="hidden max-w-48 text-[13px] lg:table-cell">
+                      {hosts.length === 0 ? (
+                        <span className="text-muted">–</span>
+                      ) : (
+                        <span className="block truncate" title={hosts.join(", ")}>
+                          {hosts.join(", ")}
+                        </span>
+                      )}
+                    </TD>
+                    <TD className="hidden text-right text-[13px] tabular-nums sm:table-cell">{hits ? formatNumber(hits) : <span className="text-muted">–</span>}</TD>
+                    <TD className="hidden text-[13px] whitespace-nowrap sm:table-cell">
+                      {formatDateTime(firstBlocked(e).created_at)}
+                      {b.created_by !== "auto" && <span className="block text-xs text-muted">by {b.created_by}</span>}
+                    </TD>
+                    <TD className="text-[13px] whitespace-nowrap">
+                      <Ends b={b} state={state} />
+                    </TD>
+                    <TD className="hidden max-w-56 text-[13px] xl:table-cell">
+                      {b.note ? (
+                        <span className="block truncate" title={b.note}>
+                          {b.note}
+                        </span>
+                      ) : (
+                        <span className="text-muted">–</span>
+                      )}
+                    </TD>
+                    {actions && (
+                      <TD className="text-right whitespace-nowrap">
+                        {e.rows.length > 1 ? (
+                          <MultiBlockActions e={e} readOnly={readOnlyInstances} />
+                        ) : (
+                          <InstanceProvider value={b._instance}>
+                            <BlockActions b={b} crowdsec={crowdsec instanceof Map ? (crowdsec.get(b._instance ?? "local") ?? null) : crowdsec} readOnly={readOnlyInstances.has(b._instance ?? "local")} />
+                          </InstanceProvider>
+                        )}
+                      </TD>
+                    )}
+                  </TR>
+                );
+              }}
+            />
+          </TBody>
+        </Table>
+      )}
+    </>
   );
 }
 
@@ -384,6 +550,7 @@ const noBlocks = (state: State) =>
 /** Blocks of the current instance, newest first with "Load more" (paged through the instance's own API). */
 function BlockList({ state, canWrite, hostNames, crowdsec }: { state: State; canWrite: boolean; hostNames: Map<string, string> | null; crowdsec: boolean }) {
   const inst = useInstance();
+  const name = useFleetInstances().nameOf(inst);
   const blocks = useScannerBlocks(state);
   const list = blocks.data?.pages.flatMap((p) => p.blocks) ?? [];
   if (blocks.isPending) return <SkeletonRows rows={4} />;
@@ -402,7 +569,8 @@ function BlockList({ state, canWrite, hostNames, crowdsec }: { state: State; can
   return (
     <>
       <BlocksTable
-        blocks={list.map((b) => ({ ...b, _instance: inst }))}
+        blocks={list.map((b) => ({ ...b, _instance: inst, _instanceName: name }))}
+        instances={null}
         state={state}
         canWrite={canWrite}
         hostNames={hostNames}
@@ -480,7 +648,7 @@ function AllInstancesBlocks({ canWrite, hostNames, crowdsec }: { canWrite: boole
         noBlocks("active")
       ) : (
         <>
-          <BlocksTable blocks={list} state="active" canWrite={canWrite} hostNames={hostNames} crowdsec={crowdsec} showInstance readOnlyInstances={readOnlyInstances} />
+          <BlocksTable blocks={list} instances={instances} state="active" canWrite={canWrite} hostNames={hostNames} crowdsec={crowdsec} showInstance readOnlyInstances={readOnlyInstances} />
           <div className="mt-4 flex flex-wrap items-center gap-3 text-[13px] text-muted">
             <span>
               {formatNumber(list.length)} {list.length === 1 ? "block" : "blocks"}
@@ -518,7 +686,7 @@ function AllInstancesHistory({ hostNames }: { hostNames: Map<string, string> | n
         noBlocks("released")
       ) : (
         <>
-          <BlocksTable blocks={list} state="released" canWrite={false} hostNames={hostNames} crowdsec={null} showInstance readOnlyInstances={new Set()} />
+          <BlocksTable blocks={list} instances={live.instances} state="released" canWrite={false} hostNames={hostNames} crowdsec={null} showInstance readOnlyInstances={new Set()} />
           <div className="mt-4 flex flex-wrap items-center gap-3 text-[13px] text-muted">
             <span>
               {formatNumber(list.length)} {list.length === 1 ? "block" : "blocks"}
@@ -580,6 +748,121 @@ function ForgetButton({ ip }: { ip: string }) {
 
 type SuspectRow = Tagged<ScannerSuspect>;
 
+const hostNamesOf = (ids: string[] | null, hostNames: Map<string, string> | null, instance: InstanceRef) =>
+  (ids ?? []).map((id) => hostNames?.get(scoped(instance, id)) ?? (hostNames ? "Deleted host" : id));
+
+/** The watched addresses with search, sort and (several instances) an Instance filter and grouping. */
+function WatchingTable({
+  suspects,
+  canWrite,
+  hostNames,
+  showInstance,
+  readOnlyInstances,
+  onBlock,
+}: {
+  suspects: SuspectRow[];
+  canWrite: boolean;
+  hostNames: Map<string, string> | null;
+  showInstance: boolean;
+  readOnlyInstances: Set<string>;
+  onBlock: (ip: string, instance: InstanceRef) => void;
+}) {
+  const table = useDataTable(suspects, {
+    search: (s) => [s.ip, s.patterns ?? [], hostNamesOf(s.host_ids, hostNames, s._instance), s._instanceName],
+    filters: showInstance ? [{ key: "instance", label: "Instance", value: (s) => s._instance ?? "local", labelOf: (k) => suspects.find((s) => (s._instance ?? "local") === k)?._instanceName ?? k }] : [],
+    sorts: {
+      ip: (s) => s.ip,
+      instance: (s) => s._instanceName,
+      hits: { value: (s) => s.hits, desc: true },
+      last: { value: (s) => Date.parse(s.last_hit), desc: true },
+    },
+    groups: showInstance ? [{ key: "instance", label: "Group by instance", value: (s) => ({ key: s._instance ?? "local", name: s._instanceName }) }] : [],
+    initial: { sort: { key: "hits", dir: "desc" } },
+  });
+  return (
+    <>
+      <DataTableToolbar table={table} label="Search watched addresses" placeholder="Search address, pattern or host" />
+      {table.empty ? (
+        <NoMatch table={table} what="watched addresses" />
+      ) : (
+        <Table>
+          <THead>
+            <tr>
+              <SortTH table={table} sortKey="ip">
+                IP address
+              </SortTH>
+              {showInstance && (
+                <SortTH table={table} sortKey="instance">
+                  Instance
+                </SortTH>
+              )}
+              <SortTH table={table} sortKey="hits">
+                Hits
+              </SortTH>
+              <TH className="hidden md:table-cell">Patterns</TH>
+              <TH className="hidden lg:table-cell">Hosts</TH>
+              <SortTH table={table} sortKey="last" className="hidden sm:table-cell">
+                Last hit
+              </SortTH>
+              {canWrite && (
+                <TH>
+                  <span className="sr-only">Actions</span>
+                </TH>
+              )}
+            </tr>
+          </THead>
+          <TBody>
+            <DataTableRows
+              table={table}
+              colSpan={5 + (showInstance ? 1 : 0) + (canWrite ? 1 : 0)}
+              row={(s) => (
+                <TR key={scoped(s._instance, s.ip)}>
+                  <TD className="max-w-48 font-mono text-[13px] sm:max-w-64">
+                    <ProfileLink ip={s.ip} instance={s._instance} className="block truncate" title={`${s.ip}: address profile`} />
+                  </TD>
+                  {showInstance && (
+                    <TD className="max-w-32">
+                      <span className="block truncate text-[13px]">{s._instanceName}</span>
+                    </TD>
+                  )}
+                  <TD className="text-[13px] whitespace-nowrap tabular-nums">
+                    <InstanceProvider value={s._instance}>
+                      <SuspectHits s={s} />
+                    </InstanceProvider>
+                  </TD>
+                  <TD className="hidden max-w-56 font-mono text-[13px] md:table-cell">
+                    <Patterns patterns={s.patterns} />
+                  </TD>
+                  <TD className="hidden max-w-48 text-[13px] lg:table-cell">
+                    <Hosts ids={s.host_ids} hostNames={hostNames} instance={s._instance} />
+                  </TD>
+                  <TD className="hidden text-[13px] whitespace-nowrap sm:table-cell" title={formatDateTime(s.last_hit)}>
+                    {formatRelative(s.last_hit)}
+                  </TD>
+                  {canWrite && (
+                    <TD className="text-right whitespace-nowrap">
+                      {!readOnlyInstances.has(s._instance ?? "local") && (
+                        <span className="inline-flex gap-2">
+                          <Button variant="secondary" size="sm" aria-label={`Block ${s.ip} now`} onClick={() => onBlock(s.ip, s._instance)}>
+                            Block now
+                          </Button>
+                          <InstanceProvider value={s._instance}>
+                            <ForgetButton ip={s.ip} />
+                          </InstanceProvider>
+                        </span>
+                      )}
+                    </TD>
+                  )}
+                </TR>
+              )}
+            />
+          </TBody>
+        </Table>
+      )}
+    </>
+  );
+}
+
 /** Addresses scored below the threshold: how close each is, "Block now" and "Remove" (on the row's instance). */
 function Watching({
   suspects,
@@ -607,65 +890,7 @@ function Watching({
       {suspects.length === 0 ? (
         <p className="rounded-xl border border-dashed border-line px-4 py-6 text-center text-sm text-muted">No address is being watched right now.</p>
       ) : (
-        <Table>
-          <THead>
-            <tr>
-              <TH>IP address</TH>
-              {showInstance && <TH>Instance</TH>}
-              <TH>Hits</TH>
-              <TH className="hidden md:table-cell">Patterns</TH>
-              <TH className="hidden lg:table-cell">Hosts</TH>
-              <TH className="hidden sm:table-cell">Last hit</TH>
-              {canWrite && (
-                <TH>
-                  <span className="sr-only">Actions</span>
-                </TH>
-              )}
-            </tr>
-          </THead>
-          <TBody>
-            {suspects.map((s) => (
-              <TR key={scoped(s._instance, s.ip)}>
-                <TD className="max-w-48 font-mono text-[13px] sm:max-w-64">
-                  <ProfileLink ip={s.ip} instance={s._instance} className="block truncate" title={`${s.ip}: address profile`} />
-                </TD>
-                {showInstance && (
-                  <TD className="max-w-32">
-                    <span className="block truncate text-[13px]">{s._instanceName}</span>
-                  </TD>
-                )}
-                <TD className="text-[13px] whitespace-nowrap tabular-nums">
-                  <InstanceProvider value={s._instance}>
-                    <SuspectHits s={s} />
-                  </InstanceProvider>
-                </TD>
-                <TD className="hidden max-w-56 font-mono text-[13px] md:table-cell">
-                  <Patterns patterns={s.patterns} />
-                </TD>
-                <TD className="hidden max-w-48 text-[13px] lg:table-cell">
-                  <Hosts ids={s.host_ids} hostNames={hostNames} instance={s._instance} />
-                </TD>
-                <TD className="hidden text-[13px] whitespace-nowrap sm:table-cell" title={formatDateTime(s.last_hit)}>
-                  {formatRelative(s.last_hit)}
-                </TD>
-                {canWrite && (
-                  <TD className="text-right whitespace-nowrap">
-                    {!readOnlyInstances.has(s._instance ?? "local") && (
-                      <span className="inline-flex gap-2">
-                        <Button variant="secondary" size="sm" aria-label={`Block ${s.ip} now`} onClick={() => onBlock(s.ip, s._instance)}>
-                          Block now
-                        </Button>
-                        <InstanceProvider value={s._instance}>
-                          <ForgetButton ip={s.ip} />
-                        </InstanceProvider>
-                      </span>
-                    )}
-                  </TD>
-                )}
-              </TR>
-            ))}
-          </TBody>
-        </Table>
+        <WatchingTable suspects={suspects} canWrite={canWrite} hostNames={hostNames} showInstance={showInstance} readOnlyInstances={readOnlyInstances} onBlock={onBlock} />
       )}
     </section>
   );

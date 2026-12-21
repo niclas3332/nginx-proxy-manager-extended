@@ -41,6 +41,12 @@ describe("groupByFleet", () => {
     expect(new Set(g.map((e) => e.key)).size).toBe(6);
     expect(g.every((e) => e.rows.length === 1 && !e.all)).toBe(true);
   });
+  test("two equal rows of one instance go into separate entries", () => {
+    const twice = [rows[0], { ...rows[0], id: "9" }, rows[2]];
+    const g = groupByFleet(twice, key, of);
+    expect(g.map((e) => e.rows.map((r) => r.id))).toEqual([["1", "3"], ["9"]]);
+    expect(new Set(g.map((e) => e.key)).size).toBe(2);
+  });
   test("one instance alone is never 'All instances'", () => {
     const one = [rows[0]];
     const g = groupByFleet(one, key, [{ ref: null, name: "ctl" }]);

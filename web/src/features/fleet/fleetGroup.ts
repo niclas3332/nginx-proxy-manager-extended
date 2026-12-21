@@ -8,9 +8,9 @@ import type { ListInstance, Tagged } from "./merge";
 export type InstanceInfo = { ref: InstanceRef; name: string };
 
 /**
- * One row of a fleet-grouped list. rows = the same entry on each instance that has it (in list order; an instance
- * may hold it more than once), row = the first of them (what the row shows), instances = the instances of rows
- * without repeats, all = every instance of the list has it (and the list has more than one instance).
+ * One row of a fleet-grouped list. rows = the same entry on each instance that has it (in list order, at most one row
+ * per instance), row = the first of them (what the row shows), instances = the instances of rows, all = every
+ * instance of the list has it (and the list has more than one instance).
  */
 export type FleetEntry<T> = {
   key: string;
@@ -25,7 +25,9 @@ const refKey = (ref: InstanceRef) => ref ?? "local";
 /**
  * Groups the rows of several instances by sameKey (what makes two entries "the same"). of = the instances of the list
  * (those that answered); instances that have rows but are not in of count too. Entries keep the order of their first
- * row. perInstance = no grouping: every row is its own entry (to edit one instance's copy).
+ * row. A second row with the same key on the same instance (two equal objects there) goes into a further entry, so an
+ * entry never holds two rows of one instance. perInstance = no grouping: every row is its own entry (to edit one
+ * instance's copy).
  */
 export function groupByFleet<T>(rows: readonly Tagged<T>[], sameKey: (row: Tagged<T>) => string, of: readonly InstanceInfo[], perInstance = false): FleetEntry<T>[] {
   const known = new Set(of.map((i) => refKey(i.ref)));
@@ -40,18 +42,21 @@ export function groupByFleet<T>(rows: readonly Tagged<T>[], sameKey: (row: Tagge
       all: false,
     }));
   }
-  const byKey = new Map<string, FleetEntry<T>>();
+  const byKey = new Map<string, FleetEntry<T>[]>();
+  const out: FleetEntry<T>[] = [];
   for (const r of rows) {
     const k = sameKey(r);
-    let e = byKey.get(k);
+    let list = byKey.get(k);
+    if (!list) byKey.set(k, (list = []));
+    let e = list.find((x) => !x.instances.some((i) => i.ref === r._instance));
     if (!e) {
-      e = { key: k, row: r, rows: [], instances: [], all: false };
-      byKey.set(k, e);
+      e = { key: list.length === 0 ? k : `${k}\u0000${list.length}`, row: r, rows: [], instances: [], all: false };
+      list.push(e);
+      out.push(e);
     }
     e.rows.push(r);
-    if (!e.instances.some((i) => i.ref === r._instance)) e.instances.push({ ref: r._instance, name: r._instanceName });
+    e.instances.push({ ref: r._instance, name: r._instanceName });
   }
-  const out = [...byKey.values()];
   for (const e of out) e.all = total > 1 && e.instances.length === total;
   return out;
 }

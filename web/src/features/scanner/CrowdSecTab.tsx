@@ -1,6 +1,8 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { RotateCw, ShieldCheck } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { Link } from "react-router";
+import { ApiError, unwrap } from "../../api/client";
 import { qk } from "../../api/keys";
 import type { components } from "../../api/schema";
 import { EmptyState } from "../../components/EmptyState";
@@ -10,13 +12,18 @@ import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
 import { Select } from "../../components/ui/select";
 import { SkeletonRows } from "../../components/ui/skeleton";
+import { DataTableRows, DataTableToolbar, NoMatch, SortTH, useDataTable } from "../../components/ui/data-table";
 import { Table, TBody, TD, TH, THead, TR } from "../../components/ui/table";
 import { formatDateTime, formatRelative } from "../../lib/format";
 import { toProblem } from "../../lib/problem";
 import { useCan } from "../auth/useMe";
 import { InstanceBanners } from "../fleet/InstanceBanners";
-import { InstanceProvider, listPath as listPathOf, useInstance, useListPath, type InstanceRef } from "../fleet/instance";
-import { useFleetInstances, useLivePages, type Tagged } from "../fleet/lists";
+import { InstanceProvider, invalidateFor, listPath as listPathOf, useInstance, useListPath, type InstanceRef } from "../fleet/instance";
+import { useFleetInstances, useLivePages, type ListInstance, type Tagged } from "../fleet/lists";
+import { instanceNames, instancesLabel } from "../fleet/fleetGroup";
+import { InstancesCell, PerInstanceToggle, useFleetGrouping, type FleetEntry } from "../fleet/FleetGrouping";
+import { InstanceChooserButton, useInstanceSkip } from "../fleet/InstanceChooser";
+import { scenarioLabel } from "../rules/model";
 import { useReadOnlyInstances } from "../fleet/listUtil";
 import { skipText, useCrowdSecDecisions, type DecisionScope, type DecisionType } from "../settings/crowdsec";
 import { AllowButton } from "./AllowDialog";
@@ -52,71 +59,196 @@ function DecisionActions({ d }: { d: Decision }) {
   );
 }
 
-function DecisionsTable({ rows, showInstance, readOnly }: { rows: Tagged<Decision>[]; showInstance: boolean; readOnly: Set<string> }) {
+/** Same decision on several instances (one Local API shared by them, or the same ban on each). */
+const decisionKey = (d: Decision) => `${d.value}|${d.type}|${d.scope}|${d.origin}|${d.scenario}`;
+
+const appliedText = (d: Decision) => (d.applied ? "yes" : d.skip_reason ? `no: ${skipText[d.skip_reason] ?? d.skip_reason}` : "no");
+
+/**
+ * Remove and Allow of a decision held by several instances: the user picks the instances. With one Local API for all
+ * of them the first removal removes it everywhere; the others then answer 404, shown as "already removed".
+ */
+function MultiDecisionActions({ e, readOnly }: { e: FleetEntry<Decision>; readOnly: Set<string> }) {
+  const can = useCan();
+  const qc = useQueryClient();
+  const skipRemove = useInstanceSkip("scanner:write", readOnly);
+  const skipAllow = useInstanceSkip("settings:write", readOnly);
+  const d = e.row;
+  const refresh = () => {
+    for (const r of e.rows) {
+      void invalidateFor(r._instance, ["crowdsec"]);
+      void invalidateFor(r._instance, qk.scanner);
+    }
+    void qc.invalidateQueries({ queryKey: ["crowdsec"] });
+  };
+  return (
+    <span className="inline-flex gap-2">
+      {can("settings:write", "*") && allowable(d) && (
+        <InstanceChooserButton
+          label="Allow"
+          ariaLabel={`Allow ${d.value}`}
+          title={`Allow ${d.value}`}
+          description="Adds it to the allow list of each chosen instance: npme never blocks it there and removes its CrowdSec decisions (with the machine login)."
+          actionLabel="Allow"
+          targets={e.rows.map((r) => ({ ref: r._instance, name: r._instanceName, row: r, skip: skipAllow(r._instance) }))}
+          run={async (row, client) => {
+            const r = unwrap(await client.POST("/api/v1/scanner/allow-list", { body: { cidr: row.value } }));
+            return r.added ? (r.crowdsec ? (r.crowdsec.error ?? `CrowdSec blocks removed: ${r.crowdsec.deleted}`) : undefined) : "already allowed";
+          }}
+          onFinished={refresh}
+        />
+      )}
+      {can("scanner:write", "*") && (
+        <InstanceChooserButton
+          label="Remove"
+          ariaLabel={`Remove the CrowdSec block of ${d.value}`}
+          title={`Remove the CrowdSec block of ${d.value}`}
+          description="Deletes the decision at the Local API of each chosen instance (needs its machine login). Every npme that pulls from that Local API lets the address through again."
+          actionLabel="Remove"
+          destructive
+          targets={e.rows.map((r) => ({ ref: r._instance, name: r._instanceName, row: r, skip: skipRemove(r._instance) }))}
+          run={async (row, client) => {
+            try {
+              unwrap(await client.DELETE("/api/v1/crowdsec/decisions/{id}", { params: { path: { id: row.id } } }));
+            } catch (err) {
+              if (err instanceof ApiError && err.status === 404) return "already removed (shared Local API)";
+              throw err;
+            }
+          }}
+          onFinished={refresh}
+        />
+      )}
+    </span>
+  );
+}
+
+function DecisionsTable({ rows, showInstance, readOnly, instances }: { rows: Tagged<Decision>[]; showInstance: boolean; readOnly: Set<string>; instances: ListInstance[] | null }) {
   const can = useCan();
   const actions = can("scanner:write", "*") || can("settings:write", "*");
+  const g = useFleetGrouping(rows, decisionKey, instances);
+  const table = useDataTable(g.entries, {
+    search: (e) => [e.row.value, e.row.scenario, scenarioLabel(e.row.scenario), e.row.origin, instanceNames(e)],
+    filters: [
+      { key: "applied", label: "Applied", value: (e) => (e.row.applied ? "yes" : "no"), options: [{ value: "yes", label: "Applied" }, { value: "no", label: "Not applied" }], kind: "chips" },
+      { key: "origin", label: "Origin", value: (e) => e.row.origin },
+      { key: "scenario", label: "Scenario", value: (e) => e.row.scenario, labelOf: scenarioLabel },
+      ...(showInstance ? [g.instanceFilter] : []),
+    ],
+    sorts: {
+      value: (e) => e.row.value,
+      instance: (e) => (e.all ? "" : instancesLabel(e, g.total)),
+      type: (e) => e.row.type,
+      scope: (e) => e.row.scope,
+      origin: (e) => e.row.origin,
+      scenario: (e) => scenarioLabel(e.row.scenario),
+      until: (e) => Date.parse(e.row.until),
+    },
+    groups: [
+      { key: "origin", label: "Group by origin", value: (e) => e.row.origin || "Other", last: ["Other"] },
+      { key: "scenario", label: "Group by scenario", value: (e) => scenarioLabel(e.row.scenario) || "Other", last: ["Other"] },
+      { key: "applied", label: "Group by applied", value: (e) => (e.row.applied ? "Applied" : "Not applied") },
+      ...(showInstance ? [g.instanceGroup] : []),
+    ],
+  });
   if (rows.length === 0) {
     return <p className="rounded-xl border border-dashed border-line px-4 py-6 text-center text-sm text-muted">No decisions match.</p>;
   }
+  const cols = 7 + (showInstance ? 1 : 0) + (actions ? 1 : 0);
   return (
-    <Table>
-      <THead>
-        <tr>
-          <TH>Value</TH>
-          {showInstance && <TH>Instance</TH>}
-          <TH>Type</TH>
-          <TH className="hidden sm:table-cell">Scope</TH>
-          <TH className="hidden md:table-cell">Origin</TH>
-          <TH className="hidden lg:table-cell">Scenario</TH>
-          <TH>Expires</TH>
-          <TH>Applied</TH>
-          {actions && (
-            <TH>
-              <span className="sr-only">Actions</span>
-            </TH>
-          )}
-        </tr>
-      </THead>
-      <TBody>
-        {rows.map((d) => (
-          <TR key={`${d._instance ?? "local"}:${d.id}`}>
-            <TD className="max-w-56 font-mono text-[13px]">
-              <span className="block truncate" title={d.value}>
-                {d.value}
-              </span>
-            </TD>
-            {showInstance && (
-              <TD className="max-w-32">
-                <span className="block truncate text-[13px]">{d._instanceName}</span>
-              </TD>
-            )}
-            <TD className="text-[13px]">
-              <Badge tone={d.type === "captcha" ? "warn" : "neutral"}>{d.type}</Badge>
-            </TD>
-            <TD className="hidden text-[13px] sm:table-cell">{d.scope}</TD>
-            <TD className="hidden text-[13px] md:table-cell">{d.origin}</TD>
-            <TD className="hidden max-w-56 text-[13px] lg:table-cell">
-              <span className="block truncate" title={d.scenario}>
-                {d.scenario}
-              </span>
-            </TD>
-            <TD className="text-[13px] whitespace-nowrap" title={formatDateTime(d.until)}>
-              {formatRelative(d.until)}
-            </TD>
-            <TD className="text-[13px]">{d.applied ? "yes" : d.skip_reason ? `no: ${skipText[d.skip_reason] ?? d.skip_reason}` : "no"}</TD>
-            {actions && (
-              <TD className="text-right whitespace-nowrap">
-                {!readOnly.has(d._instance ?? "local") && (
-                  <InstanceProvider value={d._instance}>
-                    <DecisionActions d={d} />
-                  </InstanceProvider>
-                )}
-              </TD>
-            )}
-          </TR>
-        ))}
-      </TBody>
-    </Table>
+    <div>
+      <DataTableToolbar table={table} label="Search the loaded decisions" placeholder="Search value, scenario or origin">
+        {showInstance && <PerInstanceToggle grouping={g} />}
+      </DataTableToolbar>
+      {table.empty ? (
+        <NoMatch table={table} what="decisions" />
+      ) : (
+        <Table>
+          <THead>
+            <tr>
+              <SortTH table={table} sortKey="value">
+                Value
+              </SortTH>
+              {showInstance && (
+                <SortTH table={table} sortKey="instance">
+                  Instance
+                </SortTH>
+              )}
+              <SortTH table={table} sortKey="type">
+                Type
+              </SortTH>
+              <SortTH table={table} sortKey="scope" className="hidden sm:table-cell">
+                Scope
+              </SortTH>
+              <SortTH table={table} sortKey="origin" className="hidden md:table-cell">
+                Origin
+              </SortTH>
+              <SortTH table={table} sortKey="scenario" className="hidden lg:table-cell">
+                Scenario
+              </SortTH>
+              <SortTH table={table} sortKey="until">
+                Expires
+              </SortTH>
+              <TH>Applied</TH>
+              {actions && (
+                <TH>
+                  <span className="sr-only">Actions</span>
+                </TH>
+              )}
+            </tr>
+          </THead>
+          <TBody>
+            <DataTableRows
+              table={table}
+              colSpan={cols}
+              row={(e) => {
+                const d = e.row;
+                return (
+                  <TR key={e.rows.length === 1 ? `${d._instance ?? "local"}:${d.id}` : `group:${e.key}`}>
+                    <TD className="max-w-56 font-mono text-[13px]">
+                      <span className="block truncate" title={d.value}>
+                        {d.value}
+                      </span>
+                    </TD>
+                    {showInstance && (
+                      <TD className="max-w-40">
+                        <InstancesCell entry={e} total={g.total} />
+                      </TD>
+                    )}
+                    <TD className="text-[13px]">
+                      <Badge tone={d.type === "captcha" ? "warn" : "neutral"}>{d.type}</Badge>
+                    </TD>
+                    <TD className="hidden text-[13px] sm:table-cell">{d.scope}</TD>
+                    <TD className="hidden text-[13px] md:table-cell">{d.origin}</TD>
+                    <TD className="hidden max-w-56 text-[13px] lg:table-cell">
+                      <span className="block truncate" title={d.scenario}>
+                        {d.scenario}
+                      </span>
+                    </TD>
+                    <TD className="text-[13px] whitespace-nowrap" title={formatDateTime(d.until)}>
+                      {formatRelative(d.until)}
+                    </TD>
+                    <TD className="text-[13px]">{appliedText(d)}</TD>
+                    {actions && (
+                      <TD className="text-right whitespace-nowrap">
+                        {e.rows.length > 1 ? (
+                          <MultiDecisionActions e={e} readOnly={readOnly} />
+                        ) : (
+                          !readOnly.has(d._instance ?? "local") && (
+                            <InstanceProvider value={d._instance}>
+                              <DecisionActions d={d} />
+                            </InstanceProvider>
+                          )
+                        )}
+                      </TD>
+                    )}
+                  </TR>
+                );
+              }}
+            />
+          </TBody>
+        </Table>
+      )}
+    </div>
   );
 }
 
@@ -175,7 +307,7 @@ function InstanceDecisions({ f, footer }: { f: Filter; footer: ReactNode }) {
       ) : q.isError ? (
         <Failed error={q.error} retry={() => q.refetch()} pending={q.isFetching} />
       ) : (
-        <DecisionsTable rows={(q.data?.decisions ?? []).map((d) => ({ ...d, _instance: inst, _instanceName: "" }))} showInstance={false} readOnly={new Set()} />
+        <DecisionsTable rows={(q.data?.decisions ?? []).map((d) => ({ ...d, _instance: inst, _instanceName: "" }))} showInstance={false} readOnly={new Set()} instances={null} />
       )}
       <div className="flex flex-wrap items-center gap-2 text-[13px] text-muted">
         {cursors.length > 1 && (
@@ -210,7 +342,7 @@ function AllDecisions({ f }: { f: Filter }) {
       ) : q.isError && !q.data ? (
         <Failed error={q.error} retry={() => q.refetch()} pending={q.isFetching} />
       ) : (
-        <DecisionsTable rows={live.items} showInstance readOnly={readOnly} />
+        <DecisionsTable rows={live.items} showInstance readOnly={readOnly} instances={live.instances} />
       )}
       <div className="flex flex-wrap items-center gap-2 text-[13px] text-muted">
         {live.hasMore && (
