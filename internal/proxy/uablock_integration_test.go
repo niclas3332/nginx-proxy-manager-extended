@@ -48,8 +48,13 @@ func TestUserAgentBlocks(t *testing.T) {
 	h := n.proxyHost(t, "ua.example.test", "")
 	h.CertificateID, h.DeployEndpoint = cert.ID, true
 	n.createHost(t, h)
+	// the admin host with a certificate without PEM: HTTP-only, it answers 503 (no admin socket behind it)
+	adminCert := certs.Certificate{Name: "a", Source: certs.SourceACME, Domains: []string{"admin.example.test"}, Challenge: "http", KeyType: "ec256", Status: "pending"}
+	if err := certs.NewRepo(n.store, box, time.Now).CreateCertificate(ctx, n.store.DB, &adminCert); err != nil {
+		t.Fatal(err)
+	}
 	n.createHost(t, hosts.Host{Name: "admin", Kind: hosts.KindAdmin, Enabled: true, Domains: []string{"admin.example.test"},
-		Network: hosts.NetworkPolicy{Mode: "everyone"}}) // no certificate: answers 503 over HTTP
+		CertificateID: adminCert.ID, Network: hosts.NetworkPolicy{Mode: "everyone"}})
 
 	bad := map[string]string{"User-Agent": "Mozilla l9scan"}
 	n.expectAnswer(t, "http", "ua.example.test", "/x", bad, answer{status: 0})
