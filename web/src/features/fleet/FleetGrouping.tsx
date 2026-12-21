@@ -121,3 +121,14 @@ export function EditPerInstanceButton<T>({ grouping, name }: { grouping: FleetGr
     </Button>
   );
 }
+
+/** An "Instance" filter over rows of a merged list that are not fleet-grouped (each row is one instance's object). */
+export function instanceFilterOf<T>(rows: readonly Tagged<T>[] | undefined): FilterDef<Tagged<T>> {
+  const names = new Map((rows ?? []).map((r) => [r._instance ?? "local", r._instanceName]));
+  return { key: "instance", label: "Instance", value: (r) => r._instance ?? "local", labelOf: (k) => names.get(k) ?? k };
+}
+
+/** "Group by instance" over rows of a merged list that are not fleet-grouped. */
+export function instanceGroupOf<T>(): GroupDef<Tagged<T>> {
+  return { key: "instance", label: "Group by instance", value: (r) => ({ key: r._instance ?? "local", name: r._instanceName }) };
+}

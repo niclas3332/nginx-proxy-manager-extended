@@ -7,13 +7,15 @@ import { QueryState } from "../../components/QueryState";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { SkeletonRows } from "../../components/ui/skeleton";
+import { DataTableRows, DataTableToolbar, NoMatch, SortTH, useDataTable } from "../../components/ui/data-table";
 import { Table, TBody, TD, TH, THead, TR } from "../../components/ui/table";
+import { domainGroup, otherGroup } from "../../lib/domainGroup";
 import { Tabs, TabsList, TabsTrigger } from "../../components/ui/tabs";
 import { formatDateTime, formatRelative } from "../../lib/format";
 import { useCan } from "../auth/useMe";
 import { InstanceBanners } from "../fleet/InstanceBanners";
 import { InstanceProvider, instancePath } from "../fleet/instance";
-import { InstanceGroupSelect, InstanceRows, useGroupedByInstance } from "../fleet/listUtil";
+import { instanceFilterOf, instanceGroupOf } from "../fleet/FleetGrouping";
 import { rowKey, selectionRef, useFleetInstances, useLiveFleet, useMergedList, useSelection, type Tagged } from "../fleet/lists";
 import { SecurityBadge } from "../security/SecurityBadge";
 import { appsQuery, appsSystemLiveKey, useAppsSystem, type App, type AppsSystem } from "./api";
@@ -54,23 +56,50 @@ function Domains({ app }: { app: App }) {
   );
 }
 
-function AppsTable({ apps, showInstance, grouped }: { apps: Tagged<App>[]; showInstance: boolean; grouped: boolean }) {
+const appDomains = (a: App) => (a.hosts ?? []).flatMap((h) => h.domains ?? []);
+
+function AppsTable({ apps, showInstance }: { apps: Tagged<App>[]; showInstance: boolean }) {
+  const table = useDataTable(apps, {
+    search: (a) => [a.name, runtimeLabel(a.runtime), stateLabel(a.state), appDomains(a), a.active_version?.label, a._instanceName],
+    filters: [
+      { key: "state", label: "State", value: (a) => a.state, labelOf: stateLabel, kind: "chips" },
+      { key: "runtime", label: "Runtime", value: (a) => runtimeLabel(a.runtime) },
+      ...(showInstance ? [instanceFilterOf(apps)] : []),
+    ],
+    sorts: {
+      name: (a) => a.name,
+      instance: (a) => a._instanceName,
+      state: (a) => stateLabel(a.state),
+      version: { value: (a) => a.active_version?.number ?? null, desc: true },
+      memory: { value: (a) => (a.resources && a.resources.processes > 0 ? a.resources.rss : null), desc: true },
+    },
+    groups: [
+      { key: "state", label: "Group by state", value: (a) => stateLabel(a.state) },
+      { key: "runtime", label: "Group by runtime", value: (a) => runtimeLabel(a.runtime) },
+      { key: "domain", label: "Group by domain", value: (a) => domainGroup(appDomains(a)[0] ?? "", "domain") ?? otherGroup, last: [otherGroup] },
+      ...(showInstance ? [instanceGroupOf<App>()] : []),
+    ],
+    initial: { sort: { key: "name", dir: "asc" } },
+    url: true,
+  });
   return (
+    <>
+    <DataTableToolbar table={table} label="Search apps" placeholder="Search name, runtime, state or domain" />
+    {table.empty ? <NoMatch table={table} what="apps" /> : (
     <Table>
       <THead>
         <tr>
-          <TH>Name</TH>
-          {showInstance && <TH>Instance</TH>}
-          <TH>State</TH>
-          <TH className="hidden sm:table-cell">Live version</TH>
-          <TH className="hidden lg:table-cell">Memory</TH>
+          <SortTH table={table} sortKey="name">Name</SortTH>
+          {showInstance && <SortTH table={table} sortKey="instance">Instance</SortTH>}
+          <SortTH table={table} sortKey="state">State</SortTH>
+          <SortTH table={table} sortKey="version" className="hidden sm:table-cell">Live version</SortTH>
+          <SortTH table={table} sortKey="memory" className="hidden lg:table-cell">Memory</SortTH>
           <TH className="hidden md:table-cell">Domains</TH>
         </tr>
       </THead>
       <TBody>
-        <InstanceRows
-          items={[...apps].sort((a, b) => a.name.localeCompare(b.name) || a._instanceName.localeCompare(b._instanceName))}
-          grouped={grouped}
+        <DataTableRows
+          table={table}
           colSpan={5 + (showInstance ? 1 : 0)}
           row={(a) => {
             const v = a.active_version;
@@ -120,6 +149,8 @@ function AppsTable({ apps, showInstance, grouped }: { apps: Tagged<App>[]; showI
         />
       </TBody>
     </Table>
+    )}
+    </>
   );
 }
 
@@ -147,7 +178,6 @@ function AppsPageBody() {
   const selection = useSelection();
   const { pathname, search } = useLocation();
   const showInstance = fleet.isController && selection.value === "all";
-  const grouped = useGroupedByInstance();
   const current = pathname.endsWith("/runtimes") ? "runtimes" : pathname.endsWith("/protections") ? "protections" : "apps";
   // A token with grants for some apps only cannot read the system status; the list still works.
   const system = useAppsSystem(!showInstance);
@@ -182,11 +212,6 @@ function AppsPageBody() {
         actions={current === "apps" && addButton}
       />
       {current === "apps" && <InstanceBanners instances={instances} what="apps" />}
-      {fleet.isController && current === "apps" && (
-        <div className="mb-4 flex justify-end">
-          <InstanceGroupSelect />
-        </div>
-      )}
       <Tabs value={current} className="mb-5">
         <TabsList aria-label="Apps">
           {tabs.map((t) => (
@@ -215,7 +240,7 @@ function AppsPageBody() {
               )
             }
           >
-            {(list) => <AppsTable apps={list} showInstance={showInstance} grouped={grouped} />}
+            {(list) => <AppsTable apps={list} showInstance={showInstance} />}
           </QueryState>
         )}
         {/* list-runtimes answers 409 apps_disabled while apps cannot run: the steps above say why. */}

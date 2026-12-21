@@ -9,14 +9,16 @@ import { ProblemAlert } from "../../components/ProblemAlert";
 import { QueryState } from "../../components/QueryState";
 import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
+import { DataTableRows, DataTableToolbar, NoMatch, SortTH, useDataTable } from "../../components/ui/data-table";
 import { Table, TBody, TD, TH, THead, TR } from "../../components/ui/table";
+import { domainGroup, otherGroup } from "../../lib/domainGroup";
 import { toast } from "../../components/ui/toast";
 import { formatBytes, formatDateTime, formatRelative } from "../../lib/format";
 import { toProblem } from "../../lib/problem";
 import { useCan } from "../auth/useMe";
 import { InstanceBanners } from "../fleet/InstanceBanners";
 import { InstanceProvider, instancePath, useInstance } from "../fleet/instance";
-import { InstanceGroupSelect, InstanceRows, useGroupedByInstance } from "../fleet/listUtil";
+import { instanceFilterOf, instanceGroupOf } from "../fleet/FleetGrouping";
 import { rowKey, selectionRef, useFleetInstances, useLiveFleet, useMergedList, useSelection, type ListInstance, type Tagged } from "../fleet/lists";
 import { saveSitesSettings, sitesQuery, useSitesSettings, type Site, type SitesSettings } from "./api";
 import { NewSiteDialog } from "./NewSiteDialog";
@@ -239,13 +241,33 @@ function SitesPageBody() {
   const fleet = useFleetInstances();
   const selection = useSelection();
   const showInstance = fleet.isController && selection.value === "all";
-  const grouped = useGroupedByInstance();
   const { query: sites, instances } = useMergedList({
     op: "list-sites",
     local: sitesQuery,
     pick: (b) => (b as { sites?: Site[] | null }).sites ?? [],
   });
   const [creating, setCreating] = useState(false);
+  const table = useDataTable(sites.data, {
+    search: (s) => [s.name, s.domains ?? [], s.active_version ? `v${s.active_version.number}` : null, s.release?.repo, s._instanceName],
+    filters: [
+      { key: "live", label: "Live", value: (s) => (s.active_version ? "live" : "none"), options: [{ value: "live", label: "Has a live version" }, { value: "none", label: "No version" }] },
+      { key: "github", label: "GitHub", value: (s) => (s.release ? (s.release.enabled ? "on" : "off") : "none"), options: [{ value: "on", label: "Release source on" }, { value: "off", label: "Release source off" }, { value: "none", label: "No release source" }] },
+      ...(showInstance ? [instanceFilterOf(sites.data)] : []),
+    ],
+    sorts: {
+      name: (s) => s.name,
+      instance: (s) => s._instanceName,
+      versions: { value: (s) => s.versions_count, desc: true },
+      storage: { value: (s) => s.storage_bytes, desc: true },
+      updated: { value: (s) => Date.parse(s.updated_at), desc: true },
+    },
+    groups: [
+      { key: "domain", label: "Group by domain", value: (s) => domainGroup(s.domains?.[0] ?? "", "domain") ?? otherGroup, last: [otherGroup] },
+      ...(showInstance ? [instanceGroupOf<Site>()] : []),
+    ],
+    initial: { sort: { key: "name", dir: "asc" } },
+    url: true,
+  });
   const addButton = can("sites:write", "site") && (
     <Button onClick={() => setCreating(true)}>
       <Plus aria-hidden />
@@ -261,11 +283,6 @@ function SitesPageBody() {
       />
       {showInstance ? <AllSitesStorage sites={sites.data} sitesInstances={instances} /> : <SitesStorage />}
       <InstanceBanners instances={instances} what="sites" />
-      {fleet.isController && (
-        <div className="mb-4 flex justify-end">
-          <InstanceGroupSelect />
-        </div>
-      )}
       <QueryState
         query={sites}
         empty={
@@ -277,22 +294,24 @@ function SitesPageBody() {
           />
         }
       >
-        {(list: Tagged<Site>[]) => (
+        {() => (
+          <>
+          <DataTableToolbar table={table} label="Search sites" placeholder="Search name, domain or repository" />
+          {table.empty ? <NoMatch table={table} what="sites" /> : (
           <Table>
             <THead>
               <tr>
-                <TH>Name</TH>
-                {showInstance && <TH>Instance</TH>}
+                <SortTH table={table} sortKey="name">Name</SortTH>
+                {showInstance && <SortTH table={table} sortKey="instance">Instance</SortTH>}
                 <TH>Live version</TH>
                 <TH className="hidden md:table-cell">Domains</TH>
-                <TH className="hidden lg:table-cell">Last change</TH>
+                <SortTH table={table} sortKey="updated" className="hidden lg:table-cell">Last change</SortTH>
                 <TH className="hidden sm:table-cell">GitHub</TH>
               </tr>
             </THead>
             <TBody>
-              <InstanceRows
-                items={[...list].sort((a, b) => a.name.localeCompare(b.name) || a._instanceName.localeCompare(b._instanceName))}
-                grouped={grouped}
+              <DataTableRows
+                table={table}
                 colSpan={5 + (showInstance ? 1 : 0)}
                 row={(s) => (
                   <TR key={rowKey(s)} className="relative">
@@ -329,6 +348,8 @@ function SitesPageBody() {
               />
             </TBody>
           </Table>
+          )}
+          </>
         )}
       </QueryState>
       <NewSiteDialog open={creating} onOpenChange={setCreating} />

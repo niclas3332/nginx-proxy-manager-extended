@@ -8,12 +8,13 @@ import { ProblemAlert } from "../../components/ProblemAlert";
 import { QueryState } from "../../components/QueryState";
 import { Button } from "../../components/ui/button";
 import { Select } from "../../components/ui/select";
+import { DataTableRows, DataTableToolbar, NoMatch, SortTH, useDataTable } from "../../components/ui/data-table";
 import { Table, TBody, TD, TH, THead, TR } from "../../components/ui/table";
 import { formatNumber, formatRelative } from "../../lib/format";
 import { toProblem } from "../../lib/problem";
 import { InstanceBanners } from "../fleet/InstanceBanners";
 import { InstanceProvider, instancePath, useInstance } from "../fleet/instance";
-import { InstanceGroupSelect, InstanceRows, useGroupedByInstance } from "../fleet/listUtil";
+import { instanceFilterOf, instanceGroupOf } from "../fleet/FleetGrouping";
 import { rowKey, selectionRef, useFleetInstances, useLoadMore, useMergedList, useSelection, withData, type ListInstance, type Tagged } from "../fleet/lists";
 import { buildsMergedQuery, pickBuildsPage, useBuilds, type Build } from "./api";
 import { BuildStatusBadge } from "./BuildStatusBadge";
@@ -106,7 +107,7 @@ function OneInstanceBuilds({ status, kind }: { status: string; kind: string }) {
   });
   return (
     <QueryState query={builds} empty={emptyBuilds}>
-      {(list) => <BuildsTable list={list.map((b) => ({ ...b, _instance: ctx, _instanceName: "" }))} merged={false} grouped={false} />}
+      {(list) => <BuildsTable list={list.map((b) => ({ ...b, _instance: ctx, _instanceName: "" }))} merged={false} />}
     </QueryState>
   );
 }
@@ -116,7 +117,6 @@ function OneInstanceBuilds({ status, kind }: { status: string; kind: string }) {
  * more (live, from each one's next_cursor of the cached page, with the filters). Rows are newest first over all instances.
  */
 function AllInstancesBuilds({ status, kind }: { status: string; kind: string }) {
-  const grouped = useGroupedByInstance();
   const { query: all, instances } = useMergedList({ op: "list-builds", local: buildsMergedQuery, pick: pickBuildsPage });
   const pages = all.data;
   const first = useMemo(
@@ -149,13 +149,10 @@ function AllInstancesBuilds({ status, kind }: { status: string; kind: string }) 
     <>
       <InstanceBanners instances={instances} what="builds" />
       <InstanceBanners instances={failed(more.instances)} what="older builds" />
-      <div className="mb-4 flex justify-end">
-        <InstanceGroupSelect />
-      </div>
       <QueryState query={withData(all, list)} empty={more.hasMore ? undefined : emptyBuilds}>
         {(rows) => (
           <>
-            <BuildsTable list={rows} merged grouped={grouped} />
+            <BuildsTable list={rows} merged />
             <div className="mt-4 flex flex-wrap items-center gap-3 text-[13px] text-muted">
               <span>
                 {formatNumber(rows.length)} {rows.length === 1 ? "build" : "builds"}
@@ -179,24 +176,52 @@ function AllInstancesBuilds({ status, kind }: { status: string; kind: string }) 
 /** Instances of loaded pages that failed (the banner of the first page names offline ones already). */
 const failed = (instances: ListInstance[] | null) => (instances ? instances.filter((i) => i.error) : null);
 
-function BuildsTable({ list, merged, grouped }: { list: Tagged<Build>[]; merged: boolean; grouped: boolean }) {
+/**
+ * Builds as a data table: search, sort and grouping over the loaded builds (status and kind stay server filters
+ * above it, so "Load more" asks for the right builds).
+ */
+function BuildsTable({ list, merged }: { list: Tagged<Build>[]; merged: boolean }) {
+  const table = useDataTable(list, {
+    search: (b) => [String(b.number), b.target.name, b.target.kind, b.branch, b.preview_slug, b.commit.sha.slice(0, 12), b.commit.subject, merged ? b._instanceName : null],
+    filters: [
+      { key: "type", label: "Type", value: (b) => (b.preview_slug ? "preview" : "production"), options: [{ value: "production", label: "Production" }, { value: "preview", label: "Preview" }], kind: "chips" },
+      { key: "target", label: "Target", value: (b) => b.target.name || null },
+      ...(merged ? [instanceFilterOf(list)] : []),
+    ],
+    sorts: {
+      number: { value: (b) => b.number, desc: true },
+      instance: (b) => b._instanceName,
+      target: (b) => b.target.name,
+      branch: (b) => b.branch,
+      status: (b) => b.status,
+      queued: { value: (b) => (b.queued_at ? Date.parse(b.queued_at) : null), desc: true },
+    },
+    groups: [
+      { key: "target", label: "Group by target", value: (b) => b.target.name || "deleted" },
+      { key: "branch", label: "Group by branch", value: (b) => b.branch },
+      ...(merged ? [instanceGroupOf<Build>()] : []),
+    ],
+    url: true,
+  });
   return (
+    <>
+    <DataTableToolbar table={table} label="Search builds" placeholder="Search target, branch or commit" />
+    {table.empty ? <NoMatch table={table} what="builds" /> : (
     <Table>
       <THead>
         <TR>
-          <TH>#</TH>
-          {merged && <TH>Instance</TH>}
-          <TH>Target</TH>
-          <TH>Branch</TH>
+          <SortTH table={table} sortKey="number">#</SortTH>
+          {merged && <SortTH table={table} sortKey="instance">Instance</SortTH>}
+          <SortTH table={table} sortKey="target">Target</SortTH>
+          <SortTH table={table} sortKey="branch">Branch</SortTH>
           <TH>Commit</TH>
-          <TH>Status</TH>
-          <TH>Queued</TH>
+          <SortTH table={table} sortKey="status">Status</SortTH>
+          <SortTH table={table} sortKey="queued">Queued</SortTH>
         </TR>
       </THead>
       <TBody>
-        <InstanceRows
-          items={list}
-          grouped={merged && grouped}
+        <DataTableRows
+          table={table}
           colSpan={6 + (merged ? 1 : 0)}
           row={(b) => (
             <TR key={rowKey(b)}>
@@ -247,5 +272,7 @@ function BuildsTable({ list, merged, grouped }: { list: Tagged<Build>[]; merged:
         />
       </TBody>
     </Table>
+    )}
+    </>
   );
 }
