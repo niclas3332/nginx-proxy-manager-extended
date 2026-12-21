@@ -30,6 +30,9 @@ const (
 	NoticeProbeResults = "probe_results"
 	// NoticeBlocks carries automatic blocks of the instance; the controller makes fleet blocks of them (Ruling R3).
 	NoticeBlocks = "blocks"
+	// NoticeSweep carries the host sweep reports of the instance; the controller counts them together (union host
+	// sweep).
+	NoticeSweep = "host_sweep"
 )
 
 // Notice is one JSON line on the notice channel (transport.ChanNotice) that a managed instance opens to the
@@ -42,4 +45,6 @@ type Notice struct {
 	Results []uptime.RemoteResult `json:"results,omitempty"`
 	// Blocks of NoticeBlocks (at most 100; a line stays within 64 KiB).
 	Blocks []scanner.BlockReport `json:"blocks,omitempty"`
+	// Sweep of NoticeSweep (a line stays within 64 KiB).
+	Sweep []scanner.SweepReport `json:"sweep,omitempty"`
 }

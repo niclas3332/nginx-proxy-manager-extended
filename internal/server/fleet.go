@@ -95,6 +95,8 @@ func newFleet(ctx context.Context, d fleetDeps) *fleet.Service {
 		Repo: repo, Identity: d.identity, Events: d.notify, Audit: d.audit, Now: d.now, Log: d.log,
 		Version: version.Version, Name: name, OfflineDelay: delay, Cache: cache, Probes: probeSink,
 		StatusEntries: entries, StatusUptime: statusUptime, HostWatch: d.hostwatch, OnAutoAddrs: auto.SetOwn,
+		// the union host sweep: the instances' reports and the controller's own go into its scanner
+		Sweep: d.scanner, SweepSelf: d.scanner,
 		Shares: fleet.NewShareSource(fleet.ShareSourceOptions{
 			Notify: d.notify, Certs: d.certs, Proxy: d.proxy, Uptime: d.uptime, Repo: repo,
 			HostKeys: fleet.HostKeysFunc(d.proxy), Identity: d.identity, Log: d.log,
@@ -132,7 +134,7 @@ func newFleet(ctx context.Context, d fleetDeps) *fleet.Service {
 		Events: d.notify, Audit: d.audit, Now: d.now, Log: d.log, Version: version.Version, Name: name,
 		AdminUserID: func(ctx context.Context) (string, error) { return adminUserID(ctx, d.store) },
 		Health:      d.health, Shares: applier, OfflineDelay: delay, Notices: notices, MergeAllow: mergeAllow, MergeAllowHosts: mergeAllowHosts,
-		Probes: probeRunner, StatusEntries: entries, StatusUptime: statusUptime,
+		Probes: probeRunner, StatusEntries: entries, StatusUptime: statusUptime, Sweep: d.scanner,
 	})
 	// The fleet socket may get a connection before Run has loaded the membership.
 	if err := member.Load(ctx); err != nil {
@@ -153,6 +155,9 @@ func newFleet(ctx context.Context, d fleetDeps) *fleet.Service {
 	// here (they end on the controller); after the fleet they stay until they expire (Ruling R4).
 	d.scanner.SetOnAutoBlock(svc.ReportBlock)
 	d.scanner.SetFleetManaged(member.Managed)
+	// an address whose union host sweep reaches the threshold becomes a fleet block (on other roles the blocker fails
+	// with ErrWrongRole and the scanner blocks it here; only a controller has a union)
+	d.scanner.SetFleetBlocker(svc.SweepBlocker())
 	d.notify.SetOnChange(svc.SharesChanged)
 	// a change of the controller's scanner settings (the blocking rules) reconciles the instances; on other roles
 	// SharesChanged does nothing

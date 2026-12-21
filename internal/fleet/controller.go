@@ -124,6 +124,12 @@ type ControllerOptions struct {
 	// OnAutoAddrs gets the automatic fleet addresses after every change (nil after the fleet reset); the server sets
 	// scanner.SetFleetAuto. nil = none.
 	OnAutoAddrs func(addrs []string)
+	// Sweep counts the host sweep reports of the instances together (the scanner's union tracker); SweepSelf gives
+	// this controller's own reports, fed in every SweepEvery (default 5 s) while the role is controller. nil = the
+	// host_sweep notices are dropped (and no own reports are fed).
+	Sweep      SweepSink
+	SweepSelf  SweepSource
+	SweepEvery time.Duration
 
 	OfflineDelay time.Duration // before fleet.instance_offline; default 3 min
 	BackoffMin   time.Duration // first reconnect delay; default 1 s
@@ -181,6 +187,10 @@ type Controller struct {
 	savedAddrs map[string]PublicAddrs
 
 	blocks atomic.Pointer[blockSink] // the handler of blocks notices (fleet blocks, set by NewService)
+
+	// sweepQ holds the host_sweep notice lines for runSweep; sweepDropAt is the unix ms of the last drop warning.
+	sweepQ      chan sweepBatch
+	sweepDropAt atomic.Int64
 }
 
 type worker struct {
@@ -237,6 +247,7 @@ func NewController(o ControllerOptions) *Controller {
 	def(&o.ResyncEvery, defaultResyncEvery)
 	def(&o.StatusEvery, defaultStatusEvery)
 	def(&o.StatusDebounce, defaultStatusDebounce)
+	def(&o.SweepEvery, defaultSweepEvery)
 
 	pc := &http.Client{}
 	if o.HTTPClient != nil {
@@ -245,7 +256,7 @@ func NewController(o ControllerOptions) *Controller {
 	}
 	pc.Timeout = pairTimeout
 	pc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	c := &Controller{o: o, pairClient: pc, workers: map[string]*worker{}, delay: o.OfflineDelay}
+	c := &Controller{o: o, pairClient: pc, workers: map[string]*worker{}, delay: o.OfflineDelay, sweepQ: make(chan sweepBatch, sweepQueueSize)}
 	if o.HostWatch != nil {
 		o.HostWatch.OnChange(c.refreshAuto)
 	}
@@ -316,6 +327,9 @@ func (c *Controller) Run(ctx context.Context) {
 	c.mu.Unlock()
 	c.refreshAuto()
 
+	sweepDone := make(chan struct{})
+	go func() { defer close(sweepDone); c.runSweep(ctx) }()
+
 	tracker := &outageTracker{window: ownOutageWindow}
 	t := time.NewTicker(c.o.TickEvery)
 	feed := time.NewTicker(c.o.StatusEvery)
@@ -333,6 +347,7 @@ func (c *Controller) Run(ctx context.Context) {
 	}
 	t.Stop()
 	feed.Stop()
+	<-sweepDone
 	c.mu.Lock()
 	c.running = false
 	c.mu.Unlock()
@@ -684,6 +699,10 @@ func (c *Controller) acceptNotices(ctx context.Context, conn *transport.Conn, id
 				}
 				if n.Type == NoticeBlocks {
 					c.takeBlocks(ctx, id, n.Blocks)
+					continue
+				}
+				if n.Type == NoticeSweep {
+					c.takeSweep(n.Sweep)
 					continue
 				}
 				if n.Type == NoticeProbeResults && len(n.Results) > 0 {

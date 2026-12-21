@@ -158,6 +158,8 @@ type Service struct {
 	// auto block (SetOnAutoBlock).
 	fleetManaged atomic.Pointer[func() bool]
 	onAutoBlock  atomic.Pointer[func(BlockReport)]
+	// fleetBlocker makes the fleet blocks of the controller's union host sweep (SetFleetBlocker; nil = blocked here).
+	fleetBlocker atomic.Pointer[FleetBlocker]
 
 	queue chan Suspect
 	// recheck (capacity 1) tells Run that the never-block set changed: SetHosts and UpdateSettings send without waiting.
@@ -630,8 +632,18 @@ func (s *Service) processQueue(ctx context.Context) {
 }
 
 // autoBlock re-checks a suspect and blocks it (Ruling 18) with reason rule:<the suspect's rule>: block_minutes,
-// doubled for every automatic block of the address in the last 30 days while escalate is on, at most 30 days.
+// doubled for every automatic block of the address in the last 30 days while escalate is on, at most 30 days. A
+// suspect of the controller's union host sweep (Fleet) becomes a fleet block through the fleet blocker instead (after
+// opMu is released: the fleet applies its copy here); without a blocker, or when it fails, it is blocked here.
 func (s *Service) autoBlock(ctx context.Context, sus Suspect) {
+	if req, fb := s.autoBlockLocked(ctx, sus); fb != nil {
+		s.fleetBlock(ctx, sus, fb, req)
+	}
+}
+
+// autoBlockLocked is autoBlock under opMu. For a Fleet suspect while a fleet blocker is set it stores nothing and
+// returns the fleet block to make (the suspect stays queued).
+func (s *Service) autoBlockLocked(ctx context.Context, sus Suspect) (FleetBlockRequest, FleetBlocker) {
 	s.opMu.Lock()
 	defer s.opMu.Unlock()
 	ip := sus.IP
@@ -639,7 +651,7 @@ func (s *Service) autoBlock(ctx context.Context, sus Suspect) {
 	_, queued := s.queued[ip]
 	s.mu.Unlock()
 	if !queued {
-		return // forgotten (Forget) while it waited in the queue
+		return FleetBlockRequest{}, nil // forgotten (Forget) while it waited in the queue
 	}
 	done := func(forget bool) {
 		s.mu.Lock()
@@ -656,14 +668,14 @@ func (s *Service) autoBlock(ctx context.Context, sus Suspect) {
 	s.mu.Unlock()
 	if !c.eff.Enabled || blocked || c.allow.contains(ip) {
 		done(true)
-		return
+		return FleetBlockRequest{}, nil
 	}
 	if n >= maxActive {
 		if s.once(&s.lastCapWarn, time.Hour) {
 			s.log.Warn("scanner: 50000 addresses are blocked; more automatic blocks are skipped")
 		}
 		done(false)
-		return
+		return FleetBlockRequest{}, nil
 	}
 	now := s.now()
 	db := s.o.Store.DB
@@ -682,17 +694,21 @@ func (s *Service) autoBlock(ctx context.Context, sus Suspect) {
 	if err != nil {
 		s.logError("scanner: reading earlier blocks failed", err)
 		done(false)
-		return
+		return FleetBlockRequest{}, nil
+	}
+	until := now.Add(time.Duration(blockMinutes(c.eff, recent)) * time.Minute)
+	if fb := s.fleetBlocker.Load(); sus.Fleet && fb != nil {
+		return FleetBlockRequest{Target: target, Rule: cmp.Or(sus.Rule, RuleHostSweep), Patterns: slices.Clone(sus.Patterns), Until: until}, *fb
 	}
 	b := Block{
 		IP: ip, Net: net, Reason: ReasonRulePrefix + cmp.Or(sus.Rule, RuleAttackPaths), Patterns: sus.Patterns, HostIDs: sus.HostIDs,
 		Hits: max(sus.Hits, sus.NotFound), CreatedAt: now, CreatedBy: "auto",
-		ExpiresAt: now.Add(time.Duration(blockMinutes(c.eff, recent)) * time.Minute),
+		ExpiresAt: until,
 	}
 	if err := s.repo.Insert(ctx, db, &b); err != nil {
 		s.logError("scanner: storing a block failed", err)
 		done(false)
-		return
+		return FleetBlockRequest{}, nil
 	}
 	if net.IsValid() {
 		b.IP = net.Addr()
@@ -725,6 +741,7 @@ func (s *Service) autoBlock(ctx context.Context, sus Suspect) {
 		(*fn)(BlockReport{Target: b.Target(), Rule: strings.TrimPrefix(b.Reason, ReasonRulePrefix),
 			ExpiresInMS: b.ExpiresAt.Sub(now).Milliseconds(), Patterns: slices.Clone(b.Patterns)})
 	}
+	return FleetBlockRequest{}, nil
 }
 
 // blockMinutes returns the duration of an automatic block after recent earlier automatic blocks.

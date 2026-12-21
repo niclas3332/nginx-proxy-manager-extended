@@ -92,6 +92,10 @@ type MemberOptions struct {
 	StatusEntries *StatusEntries
 	// StatusUptime gives the public snapshots of this instance's monitors (POST /fleet/status-snapshot). nil = 404.
 	StatusUptime StatusUptime
+	// Sweep gives this instance's host sweep reports: up to 500 go to the controller every SweepEvery (default 5 s)
+	// while a controller connection is up. nil = none.
+	Sweep      SweepSource
+	SweepEvery time.Duration
 
 	OfflineDelay   time.Duration // before fleet.controller_offline; default 3 min
 	HeartbeatEvery time.Duration // peer heartbeats; default 15 s
@@ -187,6 +191,7 @@ func NewMember(o MemberOptions) *Member {
 	def(&o.BackoffMax, defaultBackoffMax)
 	def(&o.StableAfter, defaultStableAfter)
 	def(&o.RefusedBackoff, defaultRefusedBackoff)
+	def(&o.SweepEvery, defaultSweepEvery)
 
 	base, stop := context.WithCancel(context.Background())
 	m := &Member{
@@ -731,8 +736,9 @@ func (m *Member) health(ctx context.Context) Health {
 }
 
 // sendHealth opens the notice channel, sends one health report at once (the controller waits for it to
-// learn the version) and then one every HealthEvery and on every change, and a changed line for every batch of
-// MemberOptions.Notices. A failed write closes the connection, so the controller reconnects.
+// learn the version) and then one every HealthEvery and on every change, a changed line for every batch of
+// MemberOptions.Notices and the host sweep reports every SweepEvery. A failed write closes the connection, so the
+// controller reconnects.
 func (m *Member) sendHealth(ctx context.Context, conn *transport.Conn) {
 	octx, cancel := context.WithTimeout(ctx, noticeOpenTimeout)
 	nc, err := conn.Open(octx, transport.ChanNotice)
@@ -763,6 +769,12 @@ func (m *Member) sendHealth(ctx context.Context, conn *transport.Conn) {
 	var results <-chan []uptime.RemoteResult
 	if m.o.Probes != nil {
 		results = m.o.Probes.Results()
+	}
+	var sweep <-chan time.Time
+	if m.o.Sweep != nil {
+		st := time.NewTicker(m.o.SweepEvery)
+		defer st.Stop()
+		sweep = st.C
 	}
 	last := m.health(ctx)
 	if err := send(last); err != nil {
@@ -803,6 +815,15 @@ func (m *Member) sendHealth(ctx context.Context, conn *transport.Conn) {
 					}
 					return
 				}
+			}
+			continue
+		case <-sweep:
+			if err := m.sendSweep(write); err != nil {
+				if ctx.Err() == nil {
+					m.o.Log.Warn("fleet: host sweep reports to the controller failed", "error", err)
+					_ = conn.Close()
+				}
+				return
 			}
 			continue
 		case rs := <-results:

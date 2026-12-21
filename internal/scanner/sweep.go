@@ -2,6 +2,8 @@ package scanner
 
 import (
 	"cmp"
+	"context"
+	"errors"
 	"math"
 	"net/netip"
 	"slices"
@@ -9,6 +11,7 @@ import (
 	"time"
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/analytics"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
 )
 
@@ -427,4 +430,49 @@ func (s *Service) ObserveFleetSweep(reports []SweepReport, received time.Time) {
 	if full && s.once(&s.lastQueueWarn, time.Minute) {
 		s.log.Warn("scanner: the block queue is full; blocks are delayed")
 	}
+}
+
+// FleetBlockRequest is the fleet block of a union host sweep: the address (or its /64), the rule, up to 5 host names
+// and the end (the controller's block_minutes with its escalation).
+type FleetBlockRequest struct {
+	Target   string
+	Rule     string
+	Patterns []string
+	Until    time.Time
+}
+
+// FleetBlocker makes a fleet block (the fleet service of a controller). An active fleet block of the target is no
+// error; a target the controller never blocks is ErrNotBlockable; any other error (another role, the fleet block list
+// is full) makes the scanner block the address here.
+type FleetBlocker interface {
+	CreateFleetBlock(ctx context.Context, actor authz.Principal, in FleetBlockRequest) error
+}
+
+// fleetSweepActor makes the fleet blocks of the union host sweep (audit, created_by).
+var fleetSweepActor = authz.Principal{Kind: authz.PrincipalSystem, Label: "fleet rules"}
+
+// SetFleetBlocker sets the blocker of the union host sweep (ObserveFleetSweep): an address whose union reaches the
+// threshold becomes a fleet block through it. nil = such addresses are blocked here. It is called on the Run goroutine
+// without a scanner lock held (the fleet applies its copy here through ApplyFleetBlocks).
+func (s *Service) SetFleetBlocker(fb FleetBlocker) {
+	if fb == nil {
+		s.fleetBlocker.Store(nil)
+		return
+	}
+	s.fleetBlocker.Store(&fb)
+}
+
+// fleetBlock makes the fleet block of a union host sweep suspect; when the blocker fails, the address is blocked here.
+func (s *Service) fleetBlock(ctx context.Context, sus Suspect, fb FleetBlocker, req FleetBlockRequest) {
+	err := fb.CreateFleetBlock(ctx, fleetSweepActor, req)
+	if err == nil || errors.Is(err, ErrNotBlockable) || ctx.Err() != nil {
+		s.mu.Lock()
+		delete(s.queued, sus.IP)
+		s.forgetLocked(sus.IP)
+		s.mu.Unlock()
+		return
+	}
+	s.logError("scanner: the fleet block of a host sweep failed; blocking the address here", err)
+	sus.Fleet = false
+	s.autoBlockLocked(ctx, sus)
 }
