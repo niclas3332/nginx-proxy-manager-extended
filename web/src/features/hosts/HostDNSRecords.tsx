@@ -3,12 +3,15 @@
 // save sends it as the host's dns field (hostDNSForSave), so the host save runs the record sync on the server, the
 // same path as REST and MCP. When only the controller manages the zone, the save first shares the controller's
 // credential with the host's instance and links its copy (no detour). Records npme did not create are changed only
-// when the user ticks "Replace"; Cloudflare Tunnel records never.
+// when the user ticks "Replace"; Cloudflare Tunnel records never. The zones of the host's instance are asked on that
+// instance (like the plan and the save), never picked out of the fleet list, and the box shows always (also before a
+// domain is typed) with one line for every domain it cannot manage and why.
 import { useQuery } from "@tanstack/react-query";
-import { CircleAlert, CircleCheck, CircleDashed, Cloud, LoaderCircle } from "lucide-react";
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { CircleAlert, CircleCheck, CircleDashed, Cloud, LoaderCircle, RotateCw } from "lucide-react";
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router";
 import { clientFor, unwrap } from "../../api/client";
+import { Button } from "../../components/ui/button";
 import { Checkbox } from "../../components/ui/checkbox";
 import { Input } from "../../components/ui/input";
 import { Switch } from "../../components/ui/switch";
@@ -17,13 +20,15 @@ import { toProblem } from "../../lib/problem";
 import { useCan } from "../auth/useMe";
 import type { components } from "../../api/schema";
 import { toast } from "../../components/ui/toast";
-import { refreshDNS, syncHostDNS, useDNSZones, zoneOf, type DNSHostChange } from "../dns/api";
+import { refreshDNS, syncHostDNS, useDNSZones, type DNSHostChange } from "../dns/api";
 import { fleetValue } from "../fleet/fleetPick";
 import { useFleetResolve } from "../fleet/useFleetPick";
 import { ikey, useInstance } from "../fleet/instance";
 import { useFleetInstances } from "../fleet/lists";
 import { useNetworks } from "../networks/api";
 import { lanAddrs, networkIsLocal, publicAddrs } from "./dnsHint";
+import { boxState, fleetZones, hostProxied, noZoneReasons, type ZoneRef } from "./dnsZones";
+import { useHostDNSCheck } from "./DomainTargetHint";
 import type { HostFormApi } from "./sections/fields";
 
 type Opts = { proxied?: boolean; replace?: boolean };
@@ -61,6 +66,7 @@ function ChangeLine({
   setOpts,
   disabled,
   mayDelete,
+  hostChoice,
 }: {
   c: DNSHostChange | undefined;
   addr: string;
@@ -69,10 +75,12 @@ function ChangeLine({
   disabled: boolean;
   /** certs:delete: replacing a record in the way removes the one that was there */
   mayDelete: boolean;
+  /** the host's "Proxied by Cloudflare" choice (undefined = keep each record's setting) */
+  hostChoice?: boolean;
 }) {
   const id = useId();
   if (!c) return null;
-  const proxied = opts.proxied ?? c.record?.proxied ?? false;
+  const proxied = opts.proxied ?? hostChoice ?? c.record?.proxied ?? false;
   let tone: "ok" | "warn" | "muted" = "muted";
   let text: string;
   switch (c.action) {
@@ -111,7 +119,9 @@ function ChangeLine({
             ? `Another host's record points to ${c.record?.content ?? "?"}`
             : c.reason === "foreign"
               ? `A ${c.record?.type ?? ""} record npme did not create points to ${c.record?.content ?? "?"}`
-              : "";
+              : c.reason === "no_zone"
+                ? "No zone of a Cloudflare credential used for DNS management holds this domain — npme cannot manage its record (or the proxy)"
+                : `npme leaves this record alone${c.reason ? ` (${c.reason})` : ""}`;
       break;
     default:
       text = "";
@@ -148,6 +158,21 @@ function ChangeLine({
   );
 }
 
+const noDomains: string[] = [];
+
+const boxClass = "space-y-2 rounded-lg border border-line bg-raised/40 px-3.5 py-2.5 text-[13px]";
+
+/** A line of the box for a domain npme cannot manage here (tone warn) or a note (muted). */
+function NoteLine({ children, tone = "muted" }: { children: ReactNode; tone?: "muted" | "warn" }) {
+  const Icon = tone === "warn" ? CircleAlert : CircleDashed;
+  return (
+    <li className="flex items-start gap-1.5 text-muted">
+      <Icon className={cn("mt-0.5 size-3.5 shrink-0", tone === "warn" ? "text-warn" : "text-muted")} aria-hidden />
+      <span className="min-w-0 wrap-anywhere">{children}</span>
+    </li>
+  );
+}
+
 /** Mounted below the domain hint of the host form; hostId is the saved host (undefined for a new one). */
 export function HostDNSRecords({ form, hostId }: { form: HostFormApi; hostId?: string }) {
   const inst = useInstance();
@@ -157,29 +182,43 @@ export function HostDNSRecords({ form, hostId }: { form: HostFormApi; hostId?: s
   const canWrite = can("certs:write", "*");
   const canDelete = can("certs:delete", "*");
   const canShare = canWrite && can("settings:write", "*");
-  const zonesQ = useDNSZones({ selection: "all", enabled: allowed });
   const resolve = useFleetResolve();
+  const ctrlName = fleet.localName;
+  const instName = inst === null ? ctrlName : fleet.nameOf(inst);
 
-  // The host's instance keeps its records with its own credentials. Zones the controller manages can come along
-  // (the save shares the credential); zones only another instance manages get a hint.
-  const { own: ownZones, ctrl: ctrlZones, other: otherZones } = useMemo(() => {
-    type Z = { id: string; name: string; instanceName: string; credentialId: string; credentialName: string };
-    const own: Z[] = [];
-    const ctrl: Z[] = [];
-    const other: Z[] = [];
-    for (const p of zonesQ.query.data ?? [])
-      for (const z of p.zones ?? []) {
-        const v = { id: z.id, name: z.name, instanceName: p._instanceName, credentialId: z.credential_id, credentialName: z.credential_name };
-        (p._instance === inst ? own : inst !== null && p._instance === null ? ctrl : other).push(v);
-      }
-    return { own, ctrl, other };
-  }, [zonesQ.query.data, inst]);
+  // The zones of the host's instance, asked on that instance (through the fleet proxy for another one), the same way
+  // as the plan and the save. The fleet list is only for the controller's zones (shared on save) and the hints about
+  // other instances: an instance that is pending or failed there never hides the host's own zones.
+  const ownQ = useQuery({
+    queryKey: ikey(inst, ["dns", "zones", "instance"]),
+    queryFn: async () => unwrap(await clientFor(inst).GET("/api/v1/dns/zones")),
+    enabled: allowed,
+    staleTime: 30_000,
+    retry: false,
+  });
+  const zonesQ = useDNSZones({ selection: "all", enabled: allowed && fleet.isController });
+  const fleetPending = fleet.isController && zonesQ.query.isPending;
+  const { ctrl: ctrlZones, other: otherZones } = useMemo(() => fleetZones(zonesQ.query.data ?? [], inst), [zonesQ.query.data, inst]);
 
-  const watched = form.watch("domains");
+  const watched = form.watch("domains") ?? noDomains;
+  const network = form.watch("network");
   const names = useDebounced(
-    useMemo(() => [...new Set((watched ?? []).map((d) => d.trim().toLowerCase().replace(/\.$/, "")).filter(Boolean))].slice(0, 20), [watched]),
+    useMemo(() => [...new Set(watched.map((d) => d.trim().toLowerCase().replace(/\.$/, "")).filter(Boolean))].slice(0, 20), [watched]),
     700,
   );
+  // the zone the DNS check found for a domain (same query as the domain hint): names the zone a credential misses
+  const { check } = useHostDNSCheck(watched, network);
+  const checkZone = (d: string) => check.data?.results?.find((r) => r.domain.replace(/\.$/, "") === d)?.zone ?? "";
+
+  const state = boxState({
+    allowed,
+    names,
+    own: { error: ownQ.isError ? (toProblem(ownQ.error).detail ?? "error") : null, data: ownQ.data },
+    ctrl: ctrlZones,
+    other: otherZones,
+    instName,
+  });
+  const places = state.kind === "ready" || state.kind === "no_credential" ? state.places : [];
 
   // The address the records point to: the public addresses of the instance that serves the host (same query as the
   // domain hint) and what the controller knows of it.
@@ -193,7 +232,7 @@ export function HostDNSRecords({ form, hostId }: { form: HostFormApi; hostId?: s
   });
   // a host only private networks may reach points to the LAN address of the instance (the same rule as the server)
   const nets = useNetworks();
-  const local = networkIsLocal(form.watch("network"), nets.data);
+  const local = networkIsLocal(network, nets.data);
   const targets = local
     ? lanAddrs(ownAddrs.data?.lan_addresses)
     : publicAddrs(
@@ -210,15 +249,23 @@ export function HostDNSRecords({ form, hostId }: { form: HostFormApi; hostId?: s
   const planAddr = useDebounced(addr, 700);
 
   const [opts, setOptsState] = useState<Record<string, Opts>>({});
-  const managed = names.some((d) => zoneOf(d, ownZones));
+  // the host's "Proxied by Cloudflare": undefined = every record keeps its setting (a new record: off)
+  const [proxyChoice, setProxyChoice] = useState<boolean | undefined>(undefined);
+  const proxyAll = local ? undefined : proxyChoice;
+  const ownNames = places.filter((p) => p.kind === "own").map((p) => p.domain);
+  const managed = ownNames.length > 0;
   // domains whose zone only the controller manages, and the controller credentials the save shares for them
-  const viaCtrl = names.map((d) => [d, zoneOf(d, ownZones) ? undefined : zoneOf(d, ctrlZones)] as const).filter(([, z]) => z) as [string, (typeof ctrlZones)[number]][];
+  const viaCtrl = places.flatMap((p) => (p.kind === "ctrl" ? [[p.domain, p.zone] as [string, ZoneRef]] : []));
+  const elsewhere = places.flatMap((p) => (p.kind === "other" ? [[p.domain, p.zone] as [string, ZoneRef]] : []));
+  const unmanaged = places.filter((p) => p.kind === "none").map((p) => p.domain);
   const shares = [...new Map(viaCtrl.map(([, z]) => [z.credentialId, { id: z.credentialId, name: z.credentialName }])).values()];
   const sharing = shares.length > 0 && canShare;
+  const ownCreds = ownQ.data?.credentials?.length ?? 0;
+  // before a domain is typed the box offers what a domain will get: the instance's own credentials, or the
+  // controller's when the user may share them
+  const possible = managed || sharing || (names.length === 0 && (ownCreds > 0 || (ctrlZones.length > 0 && canShare)));
   const [manageChoice, setManage] = useState<boolean | null>(null);
-  const manage = manageChoice ?? (managed || sharing);
-  const ctrlName = fleet.localName;
-  const instName = inst === null ? ctrlName : fleet.nameOf(inst);
+  const manage = (manageChoice ?? true) && possible;
 
   // What the save sends: proxied only where the user switched it (else the record keeps its setting).
   const input: HostDNSInput | undefined =
@@ -226,6 +273,7 @@ export function HostDNSRecords({ form, hostId }: { form: HostFormApi; hostId?: s
       ? {
           manage: true,
           ...(addr ? { address: addr } : {}),
+          ...(proxyAll !== undefined ? { proxied: proxyAll } : {}),
           domains: Object.entries(opts)
             .filter(([d]) => names.includes(d))
             .map(([domain, o]) => ({ domain, ...(o.proxied !== undefined ? { proxied: o.proxied } : {}), replace: canDelete && (o.replace ?? false) })),
@@ -234,18 +282,21 @@ export function HostDNSRecords({ form, hostId }: { form: HostFormApi; hostId?: s
 
   // The plan: the same sync as the save, as a dry run on the host's instance.
   const plan = useQuery({
-    queryKey: ikey(inst, ["dns", "host-plan", hostId ?? "", names, planAddr, input?.domains, canDelete]),
+    queryKey: ikey(inst, ["dns", "host-plan", hostId ?? "", names, planAddr, input?.domains, proxyAll, canDelete]),
     queryFn: () =>
       syncHostDNS(
         inst,
         {
           host_id: hostId,
-          records: names.map((d) => ({
-            domain: d,
-            ...(planAddr ? { content: planAddr } : {}),
-            ...(opts[d]?.proxied !== undefined ? { proxied: opts[d].proxied } : {}),
-            replace: canDelete && (opts[d]?.replace ?? false),
-          })),
+          records: names.map((d) => {
+            const proxied = opts[d]?.proxied ?? proxyAll;
+            return {
+              domain: d,
+              ...(planAddr ? { content: planAddr } : {}),
+              ...(proxied !== undefined ? { proxied } : {}),
+              replace: canDelete && (opts[d]?.replace ?? false),
+            };
+          }),
           prune: hostId !== undefined && canDelete,
         },
         true,
@@ -257,6 +308,10 @@ export function HostDNSRecords({ form, hostId }: { form: HostFormApi; hostId?: s
   const byDomain = new Map<string, DNSHostChange>();
   for (const c of plan.data ?? []) if (c.action !== "delete") byDomain.set(c.domain, c);
   const deletes = (plan.data ?? []).filter((c) => c.action === "delete" || c.action === "keep");
+  const proxySwitch = hostProxied(
+    proxyAll,
+    ownNames.map((d) => byDomain.get(d)?.record?.proxied),
+  );
 
   // The save step reads the latest state through a ref (the form calls it while saving).
   const prepare: Prepare = async (dryRun, onProgress) => {
@@ -297,29 +352,75 @@ export function HostDNSRecords({ form, hostId }: { form: HostFormApi; hostId?: s
   }, [form.control]);
 
   const manageId = useId();
-  if (!allowed || names.length === 0) return null;
-  if (!managed && shares.length === 0) {
-    const elsewhere = names.map((d) => [d, zoneOf(d, otherZones)] as const).filter(([, z]) => z);
-    if (elsewhere.length === 0) return null;
+  const proxyId = useId();
+  if (state.kind === "hidden") return null;
+  if (state.kind === "loading")
     return (
-      <p className="flex items-start gap-2 rounded-lg border border-line bg-raised/40 px-3.5 py-2.5 text-[13px] text-muted">
-        <Cloud className="mt-0.5 size-4 shrink-0" aria-hidden />
-        <span>
-          {elsewhere.map(([d, z]) => `${d} is in the zone ${z!.name}, which ${z!.instanceName} manages`).join("; ")}. npme keeps a host&apos;s records with
-          the DNS credentials of the host&apos;s own instance: switch on DNS management for a Cloudflare credential there (on the{" "}
-          <Link to="/dns" className="text-accent hover:underline">
-            DNS
-          </Link>{" "}
-          page).
-        </span>
+      <p className={cn(boxClass, "flex items-center gap-2 text-muted")} aria-live="polite">
+        <LoaderCircle className="size-4 shrink-0 animate-spin" aria-hidden />
+        DNS records: reading the Cloudflare zones of {instName}…
       </p>
     );
-  }
+  if (state.kind === "error")
+    return (
+      <div className={cn(boxClass, "flex flex-wrap items-center gap-2")} aria-live="polite">
+        <CircleAlert className="size-4 shrink-0 text-warn" aria-hidden />
+        <span className="min-w-0 text-muted">
+          DNS records: the Cloudflare zones of {instName} could not be read: {state.detail}
+        </span>
+        <Button size="sm" variant="ghost" pending={ownQ.isFetching} onClick={() => void ownQ.refetch()}>
+          <RotateCw aria-hidden />
+          Try again
+        </Button>
+      </div>
+    );
+
+  // lines for domains this box cannot manage: another instance's zone, or no zone at all (and why)
+  const elsewhereLines = elsewhere.map(([d, z]) => (
+    <NoteLine key={`other-${d}`} tone="warn">
+      {d} is in the zone {z.name}, which {z.instanceName} manages. npme keeps a host&apos;s records with the DNS credentials of the host&apos;s own
+      instance: switch on DNS management for a Cloudflare credential on {instName} (on the{" "}
+      <Link to="/dns" className="text-accent hover:underline">
+        DNS
+      </Link>{" "}
+      page).
+    </NoteLine>
+  ));
+  const unmanagedLines = fleetPending
+    ? unmanaged.map((d) => (
+        <li key={`none-${d}`} className="flex items-center gap-1.5 text-muted">
+          <LoaderCircle className="size-3.5 shrink-0 animate-spin" aria-hidden />
+          <span className="font-mono wrap-anywhere">{d}</span>: looking for its zone on the other instances…
+        </li>
+      ))
+    : noZoneReasons(unmanaged, ownQ.data ?? {}, instName, checkZone).map((t) => (
+        <NoteLine key={t} tone="warn">
+          {t}
+        </NoteLine>
+      ));
+
+  if (state.kind === "no_credential")
+    return (
+      <div className={boxClass} aria-live="polite">
+        <p className="flex items-start gap-2 text-muted">
+          <Cloud className="mt-0.5 size-4 shrink-0" aria-hidden />
+          <span>
+            Link a Cloudflare credential on the{" "}
+            <Link to="/dns" className="text-accent hover:underline">
+              DNS page
+            </Link>{" "}
+            to manage records and the Cloudflare proxy.
+          </span>
+        </p>
+        {elsewhereLines.length > 0 && <ul className="space-y-1">{elsewhereLines}</ul>}
+      </div>
+    );
+
   return (
-    <div className="space-y-2 rounded-lg border border-line bg-raised/40 px-3.5 py-2.5 text-[13px]" aria-live="polite">
+    <div className={boxClass} aria-live="polite">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         <Cloud className="size-4 shrink-0 text-accent" aria-hidden />
-        <Checkbox id={manageId} checked={manage && (managed || sharing)} disabled={!canWrite || !(managed || sharing)} onCheckedChange={(v) => setManage(v === true)} />
+        <Checkbox id={manageId} checked={manage} disabled={!canWrite || !possible} onCheckedChange={(v) => setManage(v === true)} />
         <label htmlFor={manageId} className="font-medium">
           Manage DNS records for this host
         </label>
@@ -345,12 +446,27 @@ export function HostDNSRecords({ form, hostId }: { form: HostFormApi; hostId?: s
             </datalist>
           </span>
         )}
+        {manage && canWrite && !local && (
+          <span className="inline-flex items-center gap-1.5">
+            <Switch
+              id={proxyId}
+              checked={proxySwitch}
+              onCheckedChange={(v) => {
+                setProxyChoice(v);
+                // the host's switch sets every domain; a domain's own switch overrides it again afterwards
+                setOptsState((s) => Object.fromEntries(Object.entries(s).map(([d, o]) => [d, { ...o, proxied: undefined }])));
+              }}
+            />
+            <label htmlFor={proxyId}>Proxied by Cloudflare</label>
+          </span>
+        )}
         <Link to="/dns" className="text-accent hover:underline">
           DNS records
         </Link>
       </div>
       {!canWrite && <p className="text-muted">Changing DNS records needs the certs:write permission.</p>}
-      {manage && canWrite && !addr && !ownAddrs.isPending && (
+      {names.length === 0 && <p className="text-muted">Enter a domain to see the records npme will create.</p>}
+      {manage && canWrite && names.length > 0 && !addr && !ownAddrs.isPending && (
         <p className="text-warn">
           {local
             ? "This host is only for your network and npme knows no LAN address of this instance: enter the address the domains should point to, or set it on the DNS page (LAN addresses)."
@@ -367,10 +483,9 @@ export function HostDNSRecords({ form, hostId }: { form: HostFormApi; hostId?: s
       {manage && canWrite && local && (
         <p className="text-muted">The host is only for your network: its records point to the LAN address and are never proxied by Cloudflare.</p>
       )}
-      {manage && canWrite && (
+      {manage && canWrite && names.length > 0 && (
         <ul className="space-y-1">
-          {names.map((d) => {
-            if (!zoneOf(d, ownZones)) return null;
+          {ownNames.map((d) => {
             const c = byDomain.get(d);
             return (
               <li key={d} className="flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -383,6 +498,7 @@ export function HostDNSRecords({ form, hostId }: { form: HostFormApi; hostId?: s
                     setOpts={(o) => setOptsState((s) => ({ ...s, [d]: o }))}
                     disabled={!canWrite}
                     mayDelete={canDelete}
+                    hostChoice={proxyAll}
                   />
                 ) : plan.isError ? (
                   <span className="text-danger">{toProblem(plan.error).detail}</span>
@@ -398,8 +514,9 @@ export function HostDNSRecords({ form, hostId }: { form: HostFormApi; hostId?: s
                 <span className="font-mono wrap-anywhere">{d}</span>
                 <span className="inline-flex items-center gap-1.5 text-muted">
                   <CircleCheck className="size-3.5 shrink-0 text-ok" aria-hidden />
-                  DNS: Create {addr.includes(":") ? "AAAA" : "A"} record{addr ? ` → ${addr}` : ""} — Save first shares &quot;{z.credentialName}&quot; from{" "}
-                  {ctrlName} with {instName} and uses it there for DNS management
+                  DNS: Create {addr.includes(":") ? "AAAA" : "A"} record{addr ? ` → ${addr}` : ""}
+                  {proxyAll ? " (proxied by Cloudflare)" : ""} — Save first shares &quot;{z.credentialName}&quot; from {ctrlName} with {instName} and uses it
+                  there for DNS management
                 </span>
               </li>
             ))}
@@ -411,21 +528,20 @@ export function HostDNSRecords({ form, hostId }: { form: HostFormApi; hostId?: s
           ))}
         </ul>
       )}
-      {!sharing && viaCtrl.length > 0 && (
+      {(elsewhereLines.length > 0 || unmanagedLines.length > 0 || (!sharing && viaCtrl.length > 0)) && (
         <ul className="space-y-1">
-          {viaCtrl.map(([d, z]) => (
-            <li key={`ctrl-${d}`} className="flex flex-wrap items-center gap-x-2 gap-y-1">
-              <span className="font-mono wrap-anywhere">{d}</span>
-              <span className="inline-flex items-center gap-1.5 text-muted">
-                <CircleAlert className="size-3.5 shrink-0 text-warn" aria-hidden />
-                DNS: {ctrlName} manages the zone {z.name} with &quot;{z.credentialName}&quot;. Sharing it with {instName} needs settings:write and
+          {!sharing &&
+            viaCtrl.map(([d, z]) => (
+              <NoteLine key={`ctrl-${d}`} tone="warn">
+                {d}: {ctrlName} manages the zone {z.name} with &quot;{z.credentialName}&quot;. Sharing it with {instName} needs settings:write and
                 certs:write on {ctrlName}; the host is saved without this record.
-              </span>
-            </li>
-          ))}
+              </NoteLine>
+            ))}
+          {elsewhereLines}
+          {unmanagedLines}
         </ul>
       )}
-      {manage && canWrite && <p className="text-xs text-muted">Applied when you save the host.</p>}
+      {manage && canWrite && names.length > 0 && (managed || sharing) && <p className="text-xs text-muted">Applied when you save the host.</p>}
     </div>
   );
 }

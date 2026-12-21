@@ -35,6 +35,8 @@ export function useDNSRecords(opts: { selection?: Selection; enabled?: boolean }
 export async function refreshDNS(instance: InstanceRef) {
   await Promise.all([
     queryClient.invalidateQueries({ queryKey: ["dns"] }),
+    // the host form asks the zones of another instance through the fleet proxy (["i", id, "dns", …])
+    invalidateFor(instance, ["dns"]),
     invalidateFor(instance, qk.dnsCredentials),
     queryClient.invalidateQueries({ queryKey: qk.dnsCredentials }),
     // the same link drives the DNS check of the host form

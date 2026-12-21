@@ -187,35 +187,19 @@ export function LANTarget({ lan }: { lan: LANInfo }) {
 }
 
 /**
- * Where the host's domains must point and what DNS answers for each of them now. Mounted below the domains of the
- * host form; domains is the form's list, network its network (a host only private networks may reach points to the
- * instance's LAN address).
+ * The DNS check of the host form's domains on the current instance (check-host-dns): one query for the domain hint and
+ * the DNS records box (same key, so one request). names = the debounced, normalized domains.
  */
-export function DomainTargetHint({ domains, network }: { domains: string[]; network?: HostNetwork }) {
+export function useHostDNSCheck(domains: string[], network?: HostNetwork) {
   const inst = useInstance();
-  const client = clientFor(inst);
   const fleet = useFleetInstances();
   // the controller's view of another instance (the address its connection reached, its URL's addresses)
   const remote = inst === null ? undefined : fleet.find(inst)?.addresses;
   const fleetView = useMemo(() => (remote ? publicAddrs([remote.peer], remote.url) : []), [remote]);
-
-  const own = useQuery({
-    queryKey: ikey(inst, keyPublic),
-    queryFn: async () => unwrap(await client.GET("/api/v1/system/public-addresses")),
-    staleTime: 60_000,
-    retry: false,
-  });
-  const settings = useQuery({
-    queryKey: ikey(inst, keySettings),
-    queryFn: async () => unwrap(await client.GET("/api/v1/settings/dns-check")),
-    retry: false,
-  });
-
   const names = useDebounced(
     useMemo(() => [...new Set(domains.map((d) => d.trim().toLowerCase()).filter(Boolean))].slice(0, 20), [domains]),
     700,
   );
-  const nets = useNetworks();
   const mode = network?.mode;
   const custom = mode === "custom";
   const networkQuery =
@@ -231,7 +215,7 @@ export function DomainTargetHint({ domains, network }: { domains: string[]; netw
     enabled: names.length > 0,
     queryFn: async () =>
       unwrap(
-        await client.GET("/api/v1/hosts/dns-check", {
+        await clientFor(inst).GET("/api/v1/hosts/dns-check", {
           params: { query: { domains: names, ...(fleetView.length ? { addresses: fleetView } : {}), ...networkQuery } },
           // the API reads comma-separated lists
           querySerializer: { array: { style: "form", explode: false } },
@@ -240,6 +224,32 @@ export function DomainTargetHint({ domains, network }: { domains: string[]; netw
     staleTime: 30_000,
     retry: false,
   });
+  return { names, check, fleetView };
+}
+
+/**
+ * Where the host's domains must point and what DNS answers for each of them now. Mounted below the domains of the
+ * host form; domains is the form's list, network its network (a host only private networks may reach points to the
+ * instance's LAN address).
+ */
+export function DomainTargetHint({ domains, network }: { domains: string[]; network?: HostNetwork }) {
+  const inst = useInstance();
+  const client = clientFor(inst);
+
+  const own = useQuery({
+    queryKey: ikey(inst, keyPublic),
+    queryFn: async () => unwrap(await client.GET("/api/v1/system/public-addresses")),
+    staleTime: 60_000,
+    retry: false,
+  });
+  const settings = useQuery({
+    queryKey: ikey(inst, keySettings),
+    queryFn: async () => unwrap(await client.GET("/api/v1/settings/dns-check")),
+    retry: false,
+  });
+
+  const { names, check, fleetView } = useHostDNSCheck(domains, network);
+  const nets = useNetworks();
 
   const target = publicAddrs(
     (own.data?.addresses ?? []).map((a) => a.addr),
