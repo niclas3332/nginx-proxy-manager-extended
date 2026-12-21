@@ -7,6 +7,7 @@ import { formatRelative } from "../../lib/format";
 import { toProblem } from "../../lib/problem";
 import { savedButNotLoaded } from "../../lib/useDryRunSave";
 import { useCan } from "../auth/useMe";
+import { listPath } from "../fleet/instance";
 import { useFleetInstances, useLiveFleet, type Tagged } from "../fleet/lists";
 import { proxySuggestionsKey, saveProxyProfile, savedProfileNote, type ProxySuggestion } from "./api";
 
@@ -40,7 +41,7 @@ function PublicSuggestion({ s, showInstance }: { s: Row; showInstance: boolean }
         </p>
         <p className="mt-1 text-xs text-muted">
           {s.requests} requests in the last 24 hours, the last {formatRelative(s.last_seen)}. If it is your proxy, add a profile by hand on the{" "}
-          <Link to="/proxy-profiles" className="text-accent underline-offset-2 hover:underline">
+          <Link to={listPath(s._instance, "/proxy-profiles")} className="text-accent underline-offset-2 hover:underline">
             Proxy profiles
           </Link>{" "}
           page.

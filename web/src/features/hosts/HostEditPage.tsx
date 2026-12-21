@@ -35,15 +35,19 @@ function BackLink() {
   );
 }
 
-/** Downloads one host with the objects it uses as <first domain or name>.npme.yaml (no secrets). */
+/**
+ * Downloads one host with the objects it uses as <first domain or name>.npme.yaml (no secrets), from the instance the
+ * host lives on.
+ */
 function ExportYamlButton({ host }: { host: { id: string; name: string; domains?: string[] | null } }) {
+  const inst = useInstance();
   const [pending, setPending] = useState(false);
   const [problem, setProblem] = useState<Problem | null>(null);
   const run = async () => {
     setPending(true);
     setProblem(null);
     try {
-      const out = await exportConfig({ hostId: host.id });
+      const out = await exportConfig({ hostId: host.id }, inst);
       downloadYaml(out.yaml, `${safeFileName(host.domains?.[0] ?? host.name)}.npme.yaml`);
     } catch (e) {
       setProblem(toProblem(e));
@@ -227,8 +231,6 @@ function EditHost({ id }: { id: string }) {
   const host = useHost(id);
   const can = useCan();
   const listPath = useListPath();
-  // Export / import is local only (Fleet F2): no YAML export of a host of another instance.
-  const remote = useInstance() !== null;
   if (host.error instanceof ApiError && host.error.status === 404) {
     return (
       <>
@@ -260,7 +262,7 @@ function EditHost({ id }: { id: string }) {
                 description={meta.description}
                 actions={
                   <>
-                    {(kind === "proxy" || kind === "redirect" || kind === "dead" || kind === "stream") && !remote && can("config:export", "*") && (
+                    {(kind === "proxy" || kind === "redirect" || kind === "dead" || kind === "stream") && can("config:export", "*") && (
                       <ExportYamlButton host={h} />
                     )}
                     <Badge tone="accent">{meta.label}</Badge>

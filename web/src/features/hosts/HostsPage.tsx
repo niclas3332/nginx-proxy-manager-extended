@@ -766,8 +766,13 @@ export function HostsPage() {
                     <Button
                       variant="secondary"
                       onClick={() =>
+                        // Keeps the instance selection; only the filters are reset.
                         setParams(
-                          { state: "all", ...(group !== "none" && { group }) },
+                          {
+                            state: "all",
+                            ...(group !== "none" && { group }),
+                            ...(params.get("instance") && { instance: params.get("instance")! }),
+                          },
                           { replace: true },
                         )
                       }
