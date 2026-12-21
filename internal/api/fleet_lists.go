@@ -199,6 +199,25 @@ func localCallBody(ctx context.Context, root *rootHandler, outer *http.Request, 
 	return raw, ""
 }
 
+// liveOpList is the comma-separated IDs of ops for the operation descriptions (and so the MCP tools), so a new live
+// operation is listed without a second edit.
+func liveOpList(ops []fleet.LiveOp) string {
+	ids := make([]string, len(ops))
+	for i, op := range ops {
+		ids[i] = op.ID
+	}
+	return strings.Join(ids, ", ")
+}
+
+// cachedOpList is the comma-separated IDs of the cached list operations.
+func cachedOpList() string {
+	ids := make([]string, len(fleet.CachedOps))
+	for i, op := range fleet.CachedOps {
+		ids[i] = op.ID
+	}
+	return strings.Join(ids, ", ")
+}
+
 func unknownFleetOp() error {
 	return Err(http.StatusNotFound, "not_found", "There is no fleet operation with this name.",
 		"Use one of the operations listed in the API docs of get-fleet-list and get-fleet-live.")
@@ -240,9 +259,7 @@ func registerFleetLists(h huma.API, d Deps, root *rootHandler) {
 	Register(h, huma.Operation{
 		OperationID: "get-fleet-list", Method: http.MethodGet, Path: "/api/v1/fleet/lists/{operation}",
 		Summary: "Get a list of every instance", Tags: []string{"fleet"},
-		Description: "The answer of a cached list operation (list-hosts, list-certificates, list-dns-credentials, list-access-lists, list-networks, " +
-			"list-proxy-profiles, list-sites, list-apps, list-git-sources, list-builds, list-uptime-monitors, list-status-pages, " +
-			"list-notification-channels, list-notification-rules, list-scanner-blocks, list-error-incidents, get-security-overview) " +
+		Description: "The answer of a cached list operation (" + cachedOpList() + ") " +
 			"of this instance (local, called now with the caller's rights) and, on a controller, of the other instances from the cache " +
 			"(never waits on an instance; state and fetched_at tell its age). Remote entries need the operation's read scope on all resources.",
 	}, OpMeta{}, func(ctx context.Context, in *fleetListInput) (*fleetEntriesOutput, error) {
@@ -286,11 +303,7 @@ func registerFleetLists(h huma.API, d Deps, root *rootHandler) {
 	Register(h, huma.Operation{
 		OperationID: "get-fleet-live", Method: http.MethodGet, Path: "/api/v1/fleet/live/{operation}",
 		Summary: "Ask every instance now", Tags: []string{"fleet"},
-		Description: "Runs a live read operation (get-analytics-summary, get-analytics-timeseries, get-analytics-top, get-analytics-values, get-analytics-split, list-analytics-requests, " +
-			"list-audit, list-errors, list-error-groups, get-error-timeseries, list-notification-events, list-security-findings, " +
-			"list-uptime-incidents, get-uptime-overview, get-scanner-status, get-scanner-rules, list-scanner-blocks, check-ip-block, list-crowdsec-decisions, get-crowdsec-status, get-crowdsec-analytics, list-crowdsec-history, " +
-			"list-scanner-allow-list, list-tokens, list-builds, list-error-incidents, get-apps-system, list-runtimes, get-sites-settings, " +
-			"get-uptime-settings, list-backups, list-proxy-profile-suggestions, get-system-status, get-system-history, get-threats, list-threat-addresses, get-threat-address) on this instance and, on a controller, on every selected online instance in parallel " +
+		Description: "Runs a live read operation (" + liveOpList(fleet.LiveOps) + ") on this instance and, on a controller, on every selected online instance in parallel " +
 			"(5 s per instance, analytics 15 s; errors instance_offline, instance_timeout, response_too_large). Every query parameter " +
 			"except instance, cursors and dimension (and ip for get-threat-address, its {ip} path parameter) is passed to the operation. Remote instances run it with the caller's scopes on all resources. " +
 			"An instance of another npme version is not asked when the query has filter conditions (filter) or a traffic class (traffic): its entry has error instance_outdated.",
@@ -386,7 +399,7 @@ func registerFleetLists(h huma.API, d Deps, root *rootHandler) {
 	Register(h, huma.Operation{
 		OperationID: "post-fleet-live", Method: http.MethodPost, Path: "/api/v1/fleet/live/{operation}",
 		Summary: "Ask every instance now (with a body)", Tags: []string{"fleet"},
-		Description: "Runs a live read operation that takes a JSON body (check-ip-blocks) on this instance and, on a controller, on every selected " +
+		Description: "Runs a live read operation that takes a JSON body (" + liveOpList(fleet.LivePostOps) + ") on this instance and, on a controller, on every selected " +
 			"online instance of the same npme version in parallel (5 s per instance). The body (at most 64 KiB) goes to every instance as it is. " +
 			"An instance of another version is not asked: its entry has error instance_outdated. Remote instances run it with the caller's " +
 			"scopes on all resources; every instance checks them itself. The answer is the same as get-fleet-live. dry_run=true checks the operation and the body and asks no instance.",
