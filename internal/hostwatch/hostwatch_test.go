@@ -78,3 +78,40 @@ func TestLastGoodAnswerSurvivesRestart(t *testing.T) {
 		t.Fatalf("change hook calls %d", changes)
 	}
 }
+
+// review fix: a stored answer of an owner that registers late survives a write by another owner.
+func TestLateOwnerKeepsStoredAnswer(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(ctx, config.DriverSQLite, "file:"+filepath.Join(t.TempDir(), "npme.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	dns := &fakeDNS{m: map[string][]netip.Addr{
+		"home.example.org": {netip.MustParseAddr("198.51.100.7")},
+		"late.example.org": {netip.MustParseAddr("198.51.100.8")},
+	}}
+	w := hostwatch.New(st, dns.lookup, nil, nil)
+	w.Set("a", []string{"home.example.org"})
+	w.Set("b", []string{"late.example.org"})
+	w.ResolveNow(ctx, []string{"home.example.org", "late.example.org"})
+
+	w2 := hostwatch.New(st, dns.lookup, nil, nil) // restart: owner a writes before owner b registers
+	if err := w2.Load(ctx); err != nil {
+		t.Fatal(err)
+	}
+	w2.Set("a", []string{"home.example.org"})
+	w2.ResolveNow(ctx, []string{"home.example.org"})
+
+	dns.mu.Lock()
+	dns.fail = true
+	dns.mu.Unlock()
+	w3 := hostwatch.New(st, dns.lookup, nil, nil)
+	if err := w3.Load(ctx); err != nil {
+		t.Fatal(err)
+	}
+	w3.Set("b", []string{"late.example.org"})
+	if r := w3.Get("late.example.org"); len(r.Addrs) != 1 || r.Addrs[0].String() != "198.51.100.8" {
+		t.Fatalf("late owner's stored answer: %+v", r)
+	}
+}

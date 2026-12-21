@@ -47,6 +47,9 @@ type allowCopyDoc struct {
 	Auto       []string `json:"auto"`
 	Hash       string   `json:"hash"`
 	Controller string   `json:"controller"`
+	// NoAuto: the automatic addresses were dropped because the fleet token lacks settings:write; recheckAllow removes
+	// the copy once the right is back, so the next reconcile sends them again (the hash alone would not differ)
+	NoAuto bool `json:"no_auto,omitempty"`
 }
 
 // SharedAllow is the fleet allow list of the controller (canonical entries, at most 100; hostnames at most 20) with
@@ -661,9 +664,13 @@ func (a *ShareApplier) applyAllow(ctx context.Context, sa SharedAllow) (skip str
 	if widen || len(auto) > 0 {
 		allowed, known = a.allowRight(ctx)
 	}
+	noAuto := false
 	if (!allowed || !known) && !widen {
 		// only automatic addresses (the owner shares no entries): they are dropped without a skip text
-		auto, allowed, known = nil, true, true
+		if !known {
+			return "", nil // rights unreadable: nothing stored, the next reconcile sends the list again
+		}
+		auto, allowed, noAuto = nil, true, true
 	}
 	switch {
 	case !known:
@@ -681,7 +688,7 @@ func (a *ShareApplier) applyAllow(ctx context.Context, sa SharedAllow) (skip str
 	if nameFn != nil {
 		name = nameFn()
 	}
-	d := allowCopyDoc{CIDRs: cidrs, Hosts: names, Auto: auto, Hash: sa.Hash, Controller: name}
+	d := allowCopyDoc{CIDRs: cidrs, Hosts: names, Auto: auto, Hash: sa.Hash, Controller: name, NoAuto: noAuto}
 	if err := a.o.Repo.PutJSON(ctx, allowCopyKey, d); err != nil {
 		return "", err
 	}
@@ -709,9 +716,19 @@ func (a *ShareApplier) dropAllowCopy(ctx context.Context) error {
 // again gets the list at the next reconcile of the controller. Callers hold the member's opMu.
 func (a *ShareApplier) recheckAllow(ctx context.Context) {
 	a.allowMu.Lock()
+	noAuto := a.allowCopy != nil && a.allowCopy.NoAuto
 	held := a.allowCopy != nil && len(a.allowCopy.CIDRs)+len(a.allowCopy.Hosts)+len(a.allowCopy.Auto) > 0 // an empty copy widens nothing
 	widen := held && len(a.allowCopy.CIDRs)+len(a.allowCopy.Hosts) > 0
 	a.allowMu.Unlock()
+	if noAuto {
+		// the copy holds no entries; with settings:write back it goes, so the next reconcile sends the automatic addresses
+		if ok, known := a.allowRight(ctx); ok && known {
+			if err := a.deleteAllow(ctx); err != nil {
+				a.o.Log.Error("fleet: remove the allow list copy after a rights change", "error", err)
+			}
+		}
+		return
+	}
 	if !held {
 		return
 	}
@@ -723,7 +740,7 @@ func (a *ShareApplier) recheckAllow(ctx context.Context) {
 		a.allowMu.Lock()
 		d := *a.allowCopy
 		a.allowMu.Unlock()
-		d.Auto = nil
+		d.Auto, d.NoAuto = nil, true
 		if err := a.o.Repo.PutJSON(ctx, allowCopyKey, d); err != nil {
 			a.o.Log.Error("fleet: drop the automatic addresses after a rights change", "error", err)
 			return

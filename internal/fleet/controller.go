@@ -397,7 +397,12 @@ func (c *Controller) loop(ctx context.Context, w *worker) {
 		conn, err := transport.Dial(dctx, dialURL(inst.URL), c.o.Identity, inst.HostKey, c.o.HTTPClient)
 		cancel()
 		if err == nil {
-			if p := peer.Load(); p != nil {
+			if viaProxy(c.o.HTTPClient, inst.URL) {
+				// the peer is the proxy (HTTP(S)_PROXY), never an instance address; a stale peer goes
+				if c.peerOf(w) != "" {
+					c.setPeer(w, "")
+				}
+			} else if p := peer.Load(); p != nil {
 				c.setPeer(w, *p)
 			}
 		}
@@ -1368,7 +1373,36 @@ func autoAddrs(list map[string]PublicAddrs) []string {
 	return orEmpty(out)
 }
 
-// setPeer records the peer address of a successful dial.
+// viaProxy reports whether a dial of u (https) with client goes through a proxy: the transport's Proxy names one, or the
+// transport is not an *http.Transport (unknown). A nil client is transport.Dial's default client (env proxies).
+func viaProxy(client *http.Client, u string) bool {
+	rt := http.DefaultTransport
+	if client != nil && client.Transport != nil {
+		rt = client.Transport
+	}
+	tr, ok := rt.(*http.Transport)
+	if !ok {
+		return true
+	}
+	if tr.Proxy == nil {
+		return false
+	}
+	req, err := http.NewRequest(http.MethodGet, u, nil)
+	if err != nil {
+		return true
+	}
+	p, err := tr.Proxy(req)
+	return err != nil || p != nil
+}
+
+// peerOf returns the recorded peer address of w.
+func (c *Controller) peerOf(w *worker) string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return w.addrs.Peer
+}
+
+// setPeer records the peer address of a successful dial ("" clears it).
 func (c *Controller) setPeer(w *worker, peer string) {
 	c.mu.Lock()
 	w.addrs.Peer, w.addrs.At = peer, c.o.Now().UnixMilli()

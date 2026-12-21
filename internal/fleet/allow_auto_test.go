@@ -187,4 +187,23 @@ func TestAllowHostsAndAutoShare(t *testing.T) {
 	if !csc.Blockable(netip.MustParseAddr(bAddr)) || !csc.Blockable(netip.MustParseAddr(officeAddr)) {
 		t.Fatal("the shared entries still apply without settings:write")
 	}
+
+	// review fix: a list with only automatic addresses reaches C without the right (stored without them), and once the
+	// right is back the next reconcile sends them again (the stored hash alone would match)
+	if err := svc.RemoveFleetAllowHost(ctx, userActor.Principal, "office.example.org", false); err != nil {
+		t.Fatal(err)
+	}
+	ctrl.SharesChanged()
+	waitFor(t, ctx, "the automatic-only copy on C", func() bool {
+		copies, _, err := cApplier.State(ctx)
+		return err == nil && slices.ContainsFunc(copies, func(c fleet.CopyState) bool { return c.Kind == fleet.KindAllowList })
+	})
+	if !csc.Blockable(netip.MustParseAddr(bAddr)) {
+		t.Fatal("automatic addresses apply without settings:write")
+	}
+	if err := cm.SetPreset(ctx, userActor.Principal, "full-admin"); err != nil {
+		t.Fatal(err)
+	}
+	ctrl.SharesChanged()
+	waitFor(t, ctx, "B's address on C after the right is back", func() bool { return !csc.Blockable(netip.MustParseAddr(bAddr)) })
 }

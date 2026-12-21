@@ -53,6 +53,9 @@ type Watcher struct {
 	owners   map[string][]string // owner → names
 	results  map[string]Result
 	resolved map[string]bool // names resolved (or tried) since the start
+	// unclaimed are stored names no owner has set since Load; persist keeps them, so an owner that registers late
+	// still finds its last good answers
+	unclaimed map[string]bool
 	onChange []func()
 
 	wake    chan struct{}
@@ -74,7 +77,7 @@ func New(st *store.Store, lookup func(ctx context.Context, name string) ([]netip
 		log = slog.Default()
 	}
 	return &Watcher{st: st, lookup: lookup, now: now, log: log, owners: map[string][]string{}, results: map[string]Result{},
-		resolved: map[string]bool{}, wake: make(chan struct{}, 1)}
+		resolved: map[string]bool{}, unclaimed: map[string]bool{}, wake: make(chan struct{}, 1)}
 }
 
 // stored is one entry of kv hostwatch.resolved.
@@ -112,6 +115,7 @@ func (w *Watcher) Load(ctx context.Context) error {
 		}
 		if _, ok := w.results[name]; !ok {
 			w.results[name] = Result{Addrs: addrs, At: time.UnixMilli(s.At)}
+			w.unclaimed[name] = true
 		}
 	}
 	return nil
@@ -139,6 +143,7 @@ func (w *Watcher) Set(owner string, names []string) {
 	}
 	fresh := false
 	for _, n := range names {
+		delete(w.unclaimed, n)
 		if !w.resolved[n] {
 			fresh = true
 		}
@@ -286,7 +291,8 @@ func (w *Watcher) resolve(ctx context.Context, names []string) {
 	}
 }
 
-// persist writes the good answers of the watched names (kv hostwatch.resolved).
+// persist writes the good answers of the watched names and of the stored names no owner has set yet (kv
+// hostwatch.resolved).
 func (w *Watcher) persist(ctx context.Context) {
 	if w.st == nil {
 		return
@@ -295,7 +301,11 @@ func (w *Watcher) persist(ctx context.Context) {
 	defer w.writeMu.Unlock()
 	w.mu.Lock()
 	m := map[string]stored{}
-	for _, n := range w.watchedLocked() {
+	names := w.watchedLocked()
+	for n := range w.unclaimed {
+		names = append(names, n)
+	}
+	for _, n := range names {
 		r := w.results[n]
 		if len(r.Addrs) == 0 {
 			continue
