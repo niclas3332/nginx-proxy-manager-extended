@@ -1,4 +1,4 @@
-import { Check, ExternalLink, LoaderCircle, Play, Plus, RotateCw, Square, X } from "lucide-react";
+import { Check, ExternalLink, LoaderCircle, Play, RotateCw, Square, X } from "lucide-react";
 import type { ReactNode } from "react";
 import { Link } from "react-router";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
@@ -10,8 +10,9 @@ import { cn } from "../../lib/cn";
 import { formatDateTime, formatNumber, formatRelative } from "../../lib/format";
 import { toProblem } from "../../lib/problem";
 import { useCan } from "../auth/useMe";
-import { useInstancePath } from "../fleet/instance";
-import { useAppVersions, useLifecycle, type App } from "./api";
+import { useInstance, useInstancePath } from "../fleet/instance";
+import { NewHostButton } from "../hosts/HostDialog";
+import { invalidateApps, useAppVersions, useLifecycle, type App } from "./api";
 import { StateBadge } from "./AppsPage";
 import { deploySteps, formatBytes, runtimeLabel } from "./model";
 
@@ -248,14 +249,12 @@ function DeployCard({ app }: { app: App }) {
 function HostsCard({ app }: { app: App }) {
   const can = useCan();
   const path = useInstancePath();
+  const inst = useInstance();
   const hosts = app.hosts ?? [];
   const add = can("hosts:write") && (
-    <Button asChild variant="secondary" size="sm">
-      <Link to={path(`/hosts/new?kind=app&app=${encodeURIComponent(app.id)}`)}>
-        <Plus aria-hidden />
-        Create host for this app
-      </Link>
-    </Button>
+    <NewHostButton variant="secondary" size="sm" kind="app" appId={app.id} onCreated={() => void invalidateApps(inst)}>
+      Create host for this app
+    </NewHostButton>
   );
   return (
     <Card>

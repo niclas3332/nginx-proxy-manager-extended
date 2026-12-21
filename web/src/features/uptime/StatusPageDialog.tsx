@@ -1,7 +1,6 @@
 import { ArrowDown, ArrowUp, CloudOff, Trash2, X } from "lucide-react";
 import { useId, useMemo, useState } from "react";
 import { Controller, useFieldArray, useForm, useWatch, type UseFormReturn } from "react-hook-form";
-import { Link } from "react-router";
 import type { Problem } from "../../api/client";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
 import { FormField } from "../../components/FormField";
@@ -21,8 +20,9 @@ import { formatDateTime } from "../../lib/format";
 import { fieldErrors, toProblem } from "../../lib/problem";
 import { StaleNote, useStaleGuard } from "../../lib/useStaleGuard";
 import type { Host } from "../hosts/api";
+import { NewHostDialog } from "../hosts/HostDialog";
 import { useCan } from "../auth/useMe";
-import { useInstance, useInstancePath, type InstanceRef } from "../fleet/instance";
+import { useInstance, type InstanceRef } from "../fleet/instance";
 import { useFleetInstances, useMergedList, type ListInstance, type Tagged } from "../fleet/lists";
 import { RunsOnBody } from "../fleet/listUtil";
 import { monitorsQuery, saveStatusPage, useDeleteStatusPage, useStatusPage, type PublicPage, type StatusPage, type StatusPageInput } from "./api";
@@ -421,7 +421,6 @@ function StatusPageForm({
 }) {
   const id = page?.id;
   const inst = useInstance();
-  const instancePath = useInstancePath();
   const can = useCan();
   const readOnly = readOnlyInstance || !can("uptime:write", "*");
   const canDelete = !readOnlyInstance && can("uptime:delete", "*");
@@ -431,6 +430,7 @@ function StatusPageForm({
   const form = useForm<Values>({ defaultValues: toValues(page) });
   const [problem, setProblem] = useState<Problem | null>(null);
   const [pending, setPending] = useState(false);
+  const [addingHost, setAddingHost] = useState(false);
   const guard = useStaleGuard(form, page?.updated_at, () => toValues(page), pending);
   // The monitors of every instance (not only the selected one): a page can list monitors of other instances.
   const { query: monitors, instances } = useMergedList({
@@ -492,20 +492,26 @@ function StatusPageForm({
             control={form.control}
             name="hostId"
             render={({ field }) => (
-              <FormField
-                label="Host"
-                error={err("hostId")}
-                help={
-                  <>
-                    A host of kind status page serves it under its domain.{" "}
-                    <Link to={instancePath("/hosts/new?kind=status")} className="text-accent hover:underline">
-                      Create a status host
-                    </Link>
-                  </>
-                }
-              >
-                <Select value={field.value || draft} onValueChange={(v) => field.onChange(v === draft ? "" : v)} options={hostOptions} />
-              </FormField>
+              <div>
+                <FormField
+                  label="Host"
+                  error={err("hostId")}
+                  help={
+                    <>
+                      A host of kind status page serves it under its domain.{" "}
+                      {can("hosts:write", "host", "*") && (
+                        <button type="button" onClick={() => setAddingHost(true)} className="text-accent hover:underline">
+                          Create a status host
+                        </button>
+                      )}
+                    </>
+                  }
+                >
+                  <Select value={field.value || draft} onValueChange={(v) => field.onChange(v === draft ? "" : v)} options={hostOptions} />
+                </FormField>
+                {/* Created on the page's instance and chosen at once; the form keeps everything typed so far. */}
+                <NewHostDialog open={addingHost} onOpenChange={setAddingHost} kind="status" onCreated={(h) => field.onChange(h.id)} />
+              </div>
             )}
           />
         </div>

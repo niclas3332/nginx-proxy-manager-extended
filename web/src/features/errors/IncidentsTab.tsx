@@ -1,4 +1,5 @@
 import { RotateCw, ShieldCheck } from "lucide-react";
+import { EditHostButton } from "../hosts/HostDialog";
 import { useId, useMemo, type ReactNode } from "react";
 import { EmptyState } from "../../components/EmptyState";
 import { ProblemAlert } from "../../components/ProblemAlert";
@@ -90,9 +91,14 @@ function IncidentTable({
             colSpan={7 + (showInstance ? 1 : 0)}
             row={(i) => (
             <TR key={`${i._instance ?? "local"}:${i.id}`}>
-              <TD className="max-w-40 sm:max-w-56">
-                <span className="block truncate font-medium">
-                  {i.host_name || hostNames?.get(hostKey(i._instance ?? null, i.host_id)) || <span className="text-muted italic">Deleted host</span>}
+              <TD className="max-w-44 sm:max-w-60">
+                <span className="flex items-center gap-1">
+                  <span className="min-w-0 truncate font-medium">
+                    {i.host_name || hostNames?.get(hostKey(i._instance ?? null, i.host_id)) || <span className="text-muted italic">Deleted host</span>}
+                  </span>
+                  {(i.host_name || hostNames?.has(hostKey(i._instance ?? null, i.host_id))) && (
+                    <EditHostButton compact instance={i._instance ?? null} hostId={i.host_id} name={hostOf(i)} label="Fix host" />
+                  )}
                 </span>
               </TD>
               {showInstance && (

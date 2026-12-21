@@ -3,13 +3,14 @@ import { useState } from "react";
 import { Link } from "react-router";
 import { QueryState } from "../../components/QueryState";
 import { Badge, type BadgeTone } from "../../components/ui/badge";
-import { Button } from "../../components/ui/button";
 import { Card, CardContent, CardHeader } from "../../components/ui/card";
 import { DataTableRows, DataTableToolbar, NoMatch, SortTH, useDataTable } from "../../components/ui/data-table";
 import { Table, TBody, TD, TH, THead, TR } from "../../components/ui/table";
 import { formatRelative } from "../../lib/format";
 import { useCan } from "../auth/useMe";
-import { useInstancePath, useListPath } from "../fleet/instance";
+import { invalidateFor, useInstance, useInstancePath, useListPath } from "../fleet/instance";
+import { qk } from "../../api/keys";
+import { NewHostButton } from "../hosts/HostDialog";
 import { familyOf, usePreviews, useSourceBuilds, useTargetSource, type GitSource, type TargetKind } from "./api";
 import { ConnectWizard } from "./ConnectWizard";
 import { PreviewsTable } from "./PreviewsTable";
@@ -103,7 +104,7 @@ function LatestBuilds({ source }: { source: GitSource }) {
 }
 
 function Previews({ source, kind }: { source: GitSource; kind: TargetKind }) {
-  const path = useInstancePath();
+  const inst = useInstance();
   const can = useCan();
   const previews = usePreviews(source.id);
   const write = can(`${familyOf(kind)}:write`, kind, source.target_id);
@@ -117,9 +118,17 @@ function Previews({ source, kind }: { source: GitSource; kind: TargetKind }) {
         description="Every branch other than the production branch can have its own version under its own address."
         actions={
           write && (
-            <Button asChild variant="secondary" size="sm">
-              <Link to={path(`/hosts/new?kind=${kind}&${kind}=${encodeURIComponent(source.target_id)}&previews=1`)}>Create preview host</Link>
-            </Button>
+            <NewHostButton
+              variant="secondary"
+              size="sm"
+              kind={kind}
+              siteId={kind === "site" ? source.target_id : undefined}
+              appId={kind === "app" ? source.target_id : undefined}
+              previews
+              onCreated={() => void (kind === "site" ? invalidateFor(inst, qk.sites) : invalidateFor(inst, qk.apps))}
+            >
+              Create preview host
+            </NewHostButton>
           )
         }
       />

@@ -229,6 +229,8 @@ function RouteSummary({
 /**
  * Create or edit form of a host. kind is fixed for the life of the form; siteId preselects the site of a new site
  * host, appId the app of a new app host. Save flow: Preview changes (dry run) → nginx diff → Save.
+ * onDone (the form in a dialog, see HostDialog): called with the saved host instead of going to the hosts list;
+ * Cancel then calls onCancel.
  */
 export function HostForm({
   host,
@@ -236,12 +238,16 @@ export function HostForm({
   siteId,
   appId,
   previews,
+  onDone,
+  onCancel,
 }: {
   host?: Host;
   kind: Kind;
   siteId?: string;
   appId?: string;
   previews?: boolean;
+  onDone?: (host: Host) => void;
+  onCancel?: () => void;
 }) {
   const navigate = useNavigate();
   const can = useCan();
@@ -413,10 +419,13 @@ export function HostForm({
         // certificate_mismatch: saved, but browsers will show a certificate error for some domains
         for (const w of r.warnings ?? [])
           toast({ title: "Check the certificate", description: w.message, tone: "danger" });
-        navigate(listPath("/hosts"));
+        if (onDone) onDone(r.host);
+        else navigate(listPath("/hosts"));
       },
       (e) => {
-        if (savedButNotLoaded(e, "host")) navigate(listPath("/hosts"));
+        if (!savedButNotLoaded(e, "host")) return;
+        if (onCancel) onCancel();
+        else navigate(listPath("/hosts"));
       },
     );
 
@@ -430,6 +439,8 @@ export function HostForm({
       ref={formRef}
       noValidate
       onSubmit={(e) => {
+        // React passes events up through portals: in a dialog inside another form the submit must stop here.
+        e.stopPropagation();
         if (!canWrite) {
           e.preventDefault();
           return;
@@ -519,9 +530,15 @@ export function HostForm({
           <p className="mr-auto hidden text-[13px] text-muted sm:block">
             You see the nginx changes before anything is saved.
           </p>
-          <Button asChild variant="secondary">
-            <Link to={listPath("/hosts")}>Cancel</Link>
-          </Button>
+          {onCancel ? (
+            <Button variant="secondary" onClick={onCancel}>
+              Cancel
+            </Button>
+          ) : (
+            <Button asChild variant="secondary">
+              <Link to={listPath("/hosts")}>Cancel</Link>
+            </Button>
+          )}
           <Button type="submit" pending={save.pending && save.diff === null}>
             Preview changes
           </Button>

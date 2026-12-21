@@ -1,4 +1,5 @@
 import { RotateCw } from "lucide-react";
+import { EditHostButton } from "../hosts/HostDialog";
 import { useEffect } from "react";
 import { ProblemAlert } from "../../components/ProblemAlert";
 import { Badge } from "../../components/ui/badge";
@@ -73,9 +74,12 @@ function Rows({ rows, hostNames, now, showInstance }: { rows: Tagged<ErrorRow>[]
               <TD className="text-[13px] whitespace-nowrap tabular-nums" title={requestTimeFull(ts)}>
                 {requestTime(ts, now)}
               </TD>
-              <TD className="max-w-40 text-[13px]">
-                <span className={cn("block truncate", r.host_id === "_" && "text-muted italic")} title={r.domain || undefined}>
-                  {hostOf(r)}
+              <TD className="max-w-44 text-[13px]">
+                <span className="flex items-center gap-1">
+                  <span className={cn("min-w-0 truncate", r.host_id === "_" && "text-muted italic")} title={r.domain || undefined}>
+                    {hostOf(r)}
+                  </span>
+                  <EditHostButton compact instance={r._instance} hostId={r.host_id} name={hostOf(r)} label="Fix host" />
                 </span>
               </TD>
               {showInstance && (

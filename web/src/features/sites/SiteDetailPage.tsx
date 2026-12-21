@@ -1,4 +1,4 @@
-import { ArrowLeft, ExternalLink, Plus, Undo2, SearchX } from "lucide-react";
+import { ArrowLeft, ExternalLink, Undo2, SearchX } from "lucide-react";
 import { Link, useLocation, useParams } from "react-router";
 import { ApiError } from "../../api/client";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
@@ -12,7 +12,9 @@ import { toast } from "../../components/ui/toast";
 import { formatRelative } from "../../lib/format";
 import { toProblem } from "../../lib/problem";
 import { useCan } from "../auth/useMe";
-import { useInstancePath, useListPath } from "../fleet/instance";
+import { invalidateFor, useInstance, useInstancePath, useListPath } from "../fleet/instance";
+import { qk } from "../../api/keys";
+import { NewHostButton } from "../hosts/HostDialog";
 import { useRollbackSite, useSite, useSiteVersions, type Site } from "./api";
 import { GitTab } from "../git/GitTab";
 import { SecurityBadge } from "../security/SecurityBadge";
@@ -104,6 +106,7 @@ const tabs = [
 function Details({ site }: { site: Site }) {
   const can = useCan();
   const path = useInstancePath();
+  const inst = useInstance();
   const { pathname } = useLocation();
   const current = pathname.endsWith("/deploy") ? "deploy" : pathname.endsWith("/git") ? "git" : pathname.endsWith("/settings") ? "settings" : "versions";
   const noHost = (site.host_ids ?? []).length === 0 && (site.domains ?? []).length === 0;
@@ -118,12 +121,9 @@ function Details({ site }: { site: Site }) {
         <div className="mb-5 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-line bg-raised/50 px-3.5 py-2.5 text-[13px]">
           <span className="min-w-0 flex-1 text-muted">No host serves this site yet. Add a host of kind Static site to make it reachable under a domain.</span>
           {can("hosts:write") && (
-            <Button asChild variant="secondary" size="sm">
-              <Link to={path(`/hosts/new?kind=site&site=${encodeURIComponent(site.id)}`)}>
-                <Plus aria-hidden />
-                Add host
-              </Link>
-            </Button>
+            <NewHostButton variant="secondary" size="sm" kind="site" siteId={site.id} onCreated={() => void invalidateFor(inst, qk.sites)}>
+              Add host
+            </NewHostButton>
           )}
         </div>
       )}

@@ -1,6 +1,7 @@
 import { CircleCheck, ListFilter } from "lucide-react";
 import { useMemo } from "react";
 import { Link } from "react-router";
+import { EditHostButton } from "../hosts/HostDialog";
 import { EmptyState } from "../../components/EmptyState";
 import { QueryState } from "../../components/QueryState";
 import { Badge } from "../../components/ui/badge";
@@ -105,8 +106,11 @@ function GroupTable({ groups, filters, now }: { groups: MergedGroup[]; filters: 
                   <span className="text-muted">–</span>
                 )}
               </TD>
-              <TD className="max-w-44 text-[13px]">
-                <span className={cn("block truncate", g.host_id === "_" && "text-muted italic")}>{g.host_id ? g.host_label : "–"}</span>
+              <TD className="max-w-48 text-[13px]">
+                <span className="flex items-center gap-1">
+                  <span className={cn("min-w-0 truncate", g.host_id === "_" && "text-muted italic")}>{g.host_id ? g.host_label : "–"}</span>
+                  {g.host_id && <EditHostButton compact instance={g._instance} hostId={g.host_id} name={g.host_label} label="Fix host" />}
+                </span>
               </TD>
               <TD className="hidden max-w-52 font-mono text-[13px] md:table-cell">
                 <span className="block truncate" title={g.domain}>
