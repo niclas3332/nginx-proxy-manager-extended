@@ -134,6 +134,19 @@ func hostDNSSync(ctx context.Context, d Deps, ip string, h hosts.Host, b *hostDN
 		}
 		return out, []hostWarningBody{{Code: "dns_failed", Message: msg}}
 	}
+	var unmanaged []string
+	for _, c := range changes {
+		if c.Action == dnsmgmt.ActionSkip && c.Reason == dnsmgmt.ReasonNoZone {
+			unmanaged = append(unmanaged, c.Domain)
+		}
+	}
+	if len(unmanaged) > 0 {
+		return out, []hostWarningBody{{Code: "dns_zone_unmanaged", Message: "No DNS credential used for DNS management on this instance " +
+			"reaches the zone of " + strings.Join(unmanaged, ", ") + ", so npme set no record for it. Fix: on the fleet controller, " +
+			"list-dns-zones shows the Cloudflare credential that reaches the zone; use-dns-credential-on-instance shares it with this " +
+			"instance and links it in one call (MCP use_dns_credential_on_instance), then save the host again. Outside a fleet: " +
+			"add a Cloudflare credential here and turn on set-dns-credential-management."}}
+	}
 	return out, nil
 }
 

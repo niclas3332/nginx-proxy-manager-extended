@@ -230,7 +230,7 @@ func New(d Deps) (http.Handler, huma.API) {
 	registerHistoryImport(h, d)
 	registerAdminPort(h, d)
 	registerWizard(h, d)
-	registerFleet(h, d)
+	registerFleet(h, d, root)
 	registerFleetLists(h, d, root)
 	registerFleetCSV(h, d)
 	// any method and any path below the instance's /api/v1/: a plain handler with its own authentication (like /mcp)

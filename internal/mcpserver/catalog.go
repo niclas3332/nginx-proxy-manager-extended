@@ -319,6 +319,7 @@ var catalog = []catalogEntry{
 	{op: "post-fleet-live", notes: []string{noteFleetOnly}, body: true},
 	{op: "list-fleet-shares", notes: []string{noteFleetOnly}},
 	{op: "get-fleet-share", notes: []string{noteFleetOnly}},
+	{op: "use-dns-credential-on-instance", notes: []string{noteFleetOnly}},
 
 	{op: "list-audit"},
 	{op: "nginx-status"},
@@ -337,9 +338,10 @@ var openWorld = map[string]bool{
 	"update-dns-credential": true,
 	"test-dns-credential":   true,
 	// host saves and deletes call the DNS provider with dns.manage / delete_dns_records
-	"create-host": true,
-	"update-host": true,
-	"delete-host": true,
+	"use-dns-credential-on-instance": true,
+	"create-host":                    true,
+	"update-host":                    true,
+	"delete-host":                    true,
 	// DNS management: every operation calls the DNS provider (Cloudflare API)
 	"set-dns-credential-management": true,
 	"list-dns-zones":                true,

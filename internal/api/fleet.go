@@ -262,7 +262,7 @@ func fleetSettingsOut(s fleet.Settings) fleetSettingsBody {
 	return fleetSettingsBody{Name: s.Name, OfflineDelayMinutes: s.OfflineDelayMinutes}
 }
 
-func registerFleet(h huma.API, d Deps) {
+func registerFleet(h huma.API, d Deps, root *rootHandler) {
 	fl := func() (*fleet.Service, error) {
 		if d.Fleet == nil {
 			return nil, fleetUnavailable()
@@ -492,4 +492,5 @@ func registerFleet(h huma.API, d Deps) {
 	})
 
 	registerFleetShares(h, d, begin)
+	registerFleetDNSUse(h, d, begin, root)
 }

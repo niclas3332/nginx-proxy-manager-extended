@@ -152,7 +152,7 @@ type hostChangeBody struct {
 }
 
 type hostWarningBody struct {
-	Code    string `json:"code" example:"certificate_mismatch" doc:"certificate_mismatch: the certificate does not cover every domain of the host; dns_failed: the host is saved (or deleted), but its DNS records were not (all) changed"`
+	Code    string `json:"code" example:"certificate_mismatch" doc:"certificate_mismatch: the certificate does not cover every domain of the host; dns_failed: the host is saved (or deleted), but its DNS records were not (all) changed; dns_zone_unmanaged: no DNS credential used for DNS management on this instance reaches the zone of a domain (the message names the fix)"`
 	Message string `json:"message"`
 }
 

@@ -2062,6 +2062,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/fleet/dns-credentials/{id}/use-on/{instance}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Use a controller DNS credential for DNS management on an instance
+         * @description Shares the Cloudflare DNS credential with the instance (widens its share choice, like update-fleet-share), waits up to 30 s for its copy there and turns DNS management on for the copy on the instance (set-dns-credential-management through the fleet proxy). Then create-host / update-host on the instance can keep the records of domains in the credential's zones (dns field). Needs settings:write and certs:write on all resources. Controller only. A copy that does not arrive: 409 fleet_share_failed (the instance skipped it or is offline) or 504 fleet_share_timeout (call again: the copy is then used). Recorded as fleet.share_updated (controller) and dns_credential.dns_management_updated (instance).
+         */
+        post: operations["use-dns-credential-on-instance"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/fleet/instances": {
         parameters: {
             query?: never;
@@ -9516,7 +9536,7 @@ export interface components {
         };
         HostWarningBody: {
             /**
-             * @description certificate_mismatch: the certificate does not cover every domain of the host; dns_failed: the host is saved (or deleted), but its DNS records were not (all) changed
+             * @description certificate_mismatch: the certificate does not cover every domain of the host; dns_failed: the host is saved (or deleted), but its DNS records were not (all) changed; dns_zone_unmanaged: no DNS credential used for DNS management on this instance reaches the zone of a domain (the message names the fix)
              * @example certificate_mismatch
              */
             code: string;
@@ -14862,6 +14882,21 @@ export interface components {
              */
             min_percent?: number;
         };
+        UseDNSCredentialOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/UseDNSCredentialOutputBody.json
+             */
+            readonly $schema?: string;
+            /** @description ID of the credential's copy on the instance (empty on a dry run before the copy exists) */
+            copy_id?: string;
+            dry_run: boolean;
+            /** @description The copy is used for DNS management on the instance (false on a dry run) */
+            linked: boolean;
+            /** @description The share choice was widened to the instance (dry run: would be) */
+            shared: boolean;
+        };
         VersionBody: {
             /**
              * Format: date-time
@@ -19603,6 +19638,43 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["FleetOKOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "use-dns-credential-on-instance": {
+        parameters: {
+            query?: {
+                /** @description Only check: nothing is shared or linked */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description DNS credential of this controller (provider cloudflare) */
+                id: string;
+                /** @description Instance ID */
+                instance: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UseDNSCredentialOutputBody"];
                 };
             };
             /** @description Error */

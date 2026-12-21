@@ -240,9 +240,11 @@ type Record struct {
 	// Proxiable: Cloudflare can proxy this record (A, AAAA and CNAME with a public target).
 	Proxiable bool `json:"proxiable"`
 	// Comment is the record's note; npme marks the records it created there (see internal/dnsmgmt).
-	Comment    string    `json:"comment"`
-	Tags       []string  `json:"tags"`
-	ModifiedOn time.Time `json:"modified_on"`
+	Comment string   `json:"comment"`
+	Tags    []string `json:"tags"`
+	// Settings are the record settings (ipv4_only, ipv6_only, flatten_cname, …), kept as Cloudflare sent them.
+	Settings   json.RawMessage `json:"settings,omitempty"`
+	ModifiedOn time.Time       `json:"modified_on"`
 }
 
 // ListRecords returns the records of the zone with exactly this name ("" = every record; at most 20 pages of 100).

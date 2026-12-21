@@ -52,10 +52,11 @@ func (p cloudflare) ListRecords(ctx context.Context, zoneID string) ([]Record, e
 	return out, nil
 }
 
-// input is the whole record as Cloudflare takes it (create, and the PUT of an update, which clears what is left out).
+// input is the record as Cloudflare takes it. Tags and settings are left out: npme never changes them, and an update
+// sends the stored ones back (cfapi.UpdateRecord reads the record first).
 func input(r Record) cfapi.RecordInput {
 	proxied, comment := r.Proxied, r.Comment
-	return cfapi.RecordInput{Type: r.Type, Name: r.Name, Content: r.Content, TTL: r.TTL, Proxied: &proxied, Comment: &comment, Tags: r.Tags}
+	return cfapi.RecordInput{Type: r.Type, Name: r.Name, Content: r.Content, TTL: r.TTL, Proxied: &proxied, Comment: &comment}
 }
 
 func (p cloudflare) CreateRecord(ctx context.Context, zoneID string, r Record) (Record, error) {
@@ -63,7 +64,8 @@ func (p cloudflare) CreateRecord(ctx context.Context, zoneID string, r Record) (
 	return fromCF(out), err
 }
 
-// UpdateRecord overwrites the record with r (PUT); r carries the comment and tags to keep (or the new marker).
+// UpdateRecord overwrites the record with r (PUT); r carries the comment to keep (or the new marker), tags and
+// settings stay as stored.
 func (p cloudflare) UpdateRecord(ctx context.Context, zoneID string, r Record, _ bool) (Record, error) {
 	out, err := p.c.UpdateRecord(ctx, zoneID, r.ID, input(r))
 	return fromCF(out), err

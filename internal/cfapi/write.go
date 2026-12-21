@@ -79,16 +79,53 @@ func (c *Client) scrub(msg string) string {
 	return msg
 }
 
-// RecordInput is the body of a record create or overwrite. An overwrite (PUT) replaces the whole record: a comment or
-// tags left out are cleared, so pass the stored ones to keep them.
+// RecordInput is the body of a record create or overwrite. On an update, Comment, Tags and Settings left out (nil)
+// are taken from the stored record (UpdateRecord reads it first), so the PUT never clears them.
 type RecordInput struct {
-	Type    string   `json:"type"`
-	Name    string   `json:"name"`
-	Content string   `json:"content"`
-	TTL     int      `json:"ttl"`
-	Proxied *bool    `json:"proxied,omitempty"`
-	Comment *string  `json:"comment,omitempty"`
-	Tags    []string `json:"tags,omitempty"`
+	Type     string          `json:"type"`
+	Name     string          `json:"name"`
+	Content  string          `json:"content"`
+	TTL      int             `json:"ttl"`
+	Proxied  *bool           `json:"proxied,omitempty"`
+	Comment  *string         `json:"comment,omitempty"`
+	Tags     []string        `json:"tags,omitempty"`
+	Settings json.RawMessage `json:"settings,omitempty"`
+}
+
+// GetRecord reads one record.
+func (c *Client) GetRecord(ctx context.Context, zoneID, recordID string) (Record, error) {
+	if !validID(zoneID) || !validID(recordID) {
+		return Record{}, ErrNotFound
+	}
+	var out Record
+	if _, err := c.Do(ctx, http.MethodGet, "/zones/"+zoneID+"/dns_records/"+recordID, nil, nil, false, &out); err != nil {
+		return Record{}, err
+	}
+	return out, nil
+}
+
+// keptSettings are the stored settings for a record of type typ: flatten_cname only stays on a CNAME (Cloudflare
+// refuses it on other types); the other settings stay as they are.
+func keptSettings(raw json.RawMessage, typ string) json.RawMessage {
+	if len(raw) == 0 || strings.EqualFold(typ, "CNAME") {
+		return raw
+	}
+	var m map[string]json.RawMessage
+	if json.Unmarshal(raw, &m) != nil {
+		return raw
+	}
+	if _, ok := m["flatten_cname"]; !ok {
+		return raw
+	}
+	delete(m, "flatten_cname")
+	if len(m) == 0 {
+		return nil
+	}
+	b, err := json.Marshal(m)
+	if err != nil {
+		return raw
+	}
+	return b
 }
 
 // CreateRecord creates a record in the zone.
@@ -103,11 +140,21 @@ func (c *Client) CreateRecord(ctx context.Context, zoneID string, in RecordInput
 	return out, nil
 }
 
-// UpdateRecord overwrites a record (PUT with the whole record: type, name, content, TTL, proxied, comment, tags), so a
-// type change (CNAME → A) works too.
+// UpdateRecord overwrites a record (PUT with the whole record), so a type change (CNAME → A) works too. It reads the
+// record first and sends its comment, tags and settings back unchanged where in leaves them out (nil).
 func (c *Client) UpdateRecord(ctx context.Context, zoneID, recordID string, in RecordInput) (Record, error) {
-	if !validID(zoneID) || !validID(recordID) {
-		return Record{}, ErrNotFound
+	cur, err := c.GetRecord(ctx, zoneID, recordID)
+	if err != nil {
+		return Record{}, err
+	}
+	if in.Comment == nil {
+		in.Comment = &cur.Comment
+	}
+	if in.Tags == nil {
+		in.Tags = cur.Tags
+	}
+	if in.Settings == nil {
+		in.Settings = keptSettings(cur.Settings, in.Type)
 	}
 	var out Record
 	if _, err := c.Do(ctx, http.MethodPut, "/zones/"+zoneID+"/dns_records/"+recordID, nil, in, false, &out); err != nil {
