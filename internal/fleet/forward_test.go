@@ -192,6 +192,38 @@ func TestForwardStripsAndSetsHeaders(t *testing.T) {
 	}
 }
 
+// A session caller reaches the instance as ControllerSession; a forged session header of the browser never does.
+func TestForwardSessionFlag(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	stub := &stubAPI{}
+	h := newForwardHarness(t, ctx, "dev", "dev", stub)
+	forged := http.Header{}
+	forged.Set("X-NPME-Fleet-Session", "1")
+	for _, c := range []struct {
+		name   string
+		caller fleet.Caller
+		hdr    http.Header
+		want   bool
+	}{
+		{"token caller with a forged header", fleet.Caller{Actor: "bot", Scopes: []authz.Scope{authz.ScopeHostsRead}}, forged, false},
+		{"session caller", fleet.Caller{Actor: "alice", Scopes: []authz.Scope{authz.ScopeHostsRead}, Session: true}, nil, true},
+	} {
+		resp, err := h.forward(ctx, t, http.MethodGet, "/api/v1/hosts", c.caller, c.hdr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		seen, p, ok := stub.last()
+		if !ok || p.ControllerSession != c.want {
+			t.Fatalf("%s: ControllerSession %v, want %v", c.name, p.ControllerSession, c.want)
+		}
+		if v := seen.Values("X-Npme-Fleet-Session"); len(v) > 0 {
+			t.Fatalf("%s: the API handler saw the session header %v", c.name, v)
+		}
+	}
+}
+
 func TestForwardSendsCallerScopes(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()

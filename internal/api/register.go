@@ -15,6 +15,9 @@ type OpMeta struct {
 	Scope       authz.Scope // required scope; empty means any authenticated principal
 	Public      bool        // no authentication needed
 	SessionOnly bool        // API tokens are rejected
+	// FleetSession: a SessionOnly operation that a fleet controller may run for a user logged in on the controller
+	// with a session (authz.Principal.ControllerSession); other fleet principals are still rejected.
+	FleetSession bool
 }
 
 // Register adds an operation with its access rule.

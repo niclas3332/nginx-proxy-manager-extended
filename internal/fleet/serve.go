@@ -16,6 +16,9 @@ const (
 	headerRequest = "X-NPME-Request"
 	headerActor   = "X-NPME-Fleet-Actor"
 	headerScopes  = "X-NPME-Fleet-Scopes"
+	// headerSession marks a request whose controller user is logged in with a session (Caller.Session); the instance
+	// sets Principal.ControllerSession from it.
+	headerSession = "X-NPME-Fleet-Session"
 	// headerCache marks a cache fetch of the controller: the answer gets an ETag and If-None-Match is honoured.
 	headerCache = "X-NPME-Fleet-Cache"
 	maxActorLen = 100
@@ -25,7 +28,7 @@ const (
 
 // ControllerHandler serves requests that arrive from the controller over the fleet transport. It drops every
 // credential and proxy header the request came with, reads the acting user and scopes from the fleet headers,
-// resolves the principal and routes: /fleet/ to internal, /api/v1/ to apiHandler as an in-process request
+// resolves the principal (ControllerSession from X-NPME-Fleet-Session: 1) and routes: /fleet/ to internal, /api/v1/ to apiHandler as an in-process request
 // (RemoteAddr "fleet"), everything else 404. A GET with X-NPME-Fleet-Cache (a cache fetch) is buffered: a 200
 // answer gets an ETag (SHA-256 of the body, first 32 hex) and is a 304 without body when If-None-Match equals it.
 //
@@ -37,6 +40,7 @@ func ControllerHandler(apiHandler, internal http.Handler,
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		actor := cleanActor(r.Header.Get(headerActor))
 		scopes := parseScopes(r.Header.Get(headerScopes))
+		session := r.Header.Get(headerSession) == "1"
 		cacheFetch := r.Header.Get(headerCache) != "" && r.Method == http.MethodGet
 		r.Header.Del("Cookie")
 		r.Header.Del("Authorization")
@@ -47,6 +51,7 @@ func ControllerHandler(apiHandler, internal http.Handler,
 		}
 		r.Header.Del(headerActor)
 		r.Header.Del(headerScopes)
+		r.Header.Del(headerSession)
 		r.Header.Del(headerCache)
 
 		switch {
@@ -60,6 +65,7 @@ func ControllerHandler(apiHandler, internal http.Handler,
 				_, _ = w.Write([]byte(`{"status":403,"code":"fleet_membership_invalid","detail":"The fleet token is not valid.","hint":"Leave the fleet and pair this instance again."}`))
 				return
 			}
+			p.ControllerSession = session
 			r2 := r.WithContext(withPrincipal(r.Context(), p))
 			r2.RemoteAddr = "fleet"
 			if cacheFetch {

@@ -30,6 +30,10 @@ type Principal struct {
 	Grants      []Grant
 	// ExpiresAt is the expiry of the token for token principals; nil means no expiry.
 	ExpiresAt *time.Time
+	// ControllerSession marks a fleet principal whose acting user is logged in on the controller with a session (not
+	// an API token or OAuth grant): the controller sends it with the request (fleet header), the instance sets it. Only
+	// operations with OpMeta.FleetSession accept it in place of a session of their own.
+	ControllerSession bool
 }
 
 // SessionPrincipal returns the principal of a logged-in user: full admin.

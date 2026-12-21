@@ -71,7 +71,8 @@ func copyAnswerHeaders(dst, src http.Header) (sse bool) {
 // with its fleet token cut down to the scopes the caller holds on all resources here (authz.GlobalScopes). It is a
 // plain handler (any method, any path below the instance's /api/v1/), not a huma operation, so it does its own
 // authentication with the same rules as authMiddleware: Bearer token or session cookie, X-NPME-Request on
-// cookie requests that are not GET or HEAD. A fleet principal (a controller acting on this instance) cannot use it,
+// cookie requests that are not GET or HEAD. A caller logged in with a session is forwarded as one (fleet.Caller
+// Session), so the few session-only operations marked OpMeta.FleetSession work through it. A fleet principal (a controller acting on this instance) cannot use it,
 // and no path under the instance's /api/v1/fleet can be reached through it (no chaining, no fleet settings).
 //
 // The answer of the instance passes through with its status and body (32 KiB chunks with a 30 s write deadline
@@ -190,7 +191,8 @@ func fleetProxy(d Deps) http.Handler {
 			out.ContentLength = r.ContentLength
 		}
 		out.Header = r.Header.Clone()
-		caller := fleet.Caller{Actor: p.Label, Scopes: scopes}
+		// Session: a cookie login (a Bearer token wins over the cookie, so sessionID is empty for tokens).
+		caller := fleet.Caller{Actor: p.Label, Scopes: scopes, Session: sessionID != "" && p.Kind == authz.PrincipalSession}
 		if uploadURL {
 			caller = fleet.Caller{Actor: "one-time upload URL", UploadURL: true}
 		}

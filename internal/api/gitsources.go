@@ -781,8 +781,9 @@ func registerGitSources(h huma.API, d Deps) {
 		Summary: "Trust the SSH host key of a git server", Tags: []string{tag},
 		Description: "Connects to the SSH server of the source and stores its host key when its fingerprint equals fingerprint (compare it " +
 			"with ssh-keygen -lf on the git server first). Another key is 409 host_key_mismatch and nothing is stored. Only for " +
-			"logged-in users. Needs sites:write or apps:write on the target.",
-	}, OpMeta{SessionOnly: true}, func(ctx context.Context, in *trustHostKeyInput) (*trustHostKeyOutput, error) {
+			"logged-in users (also a user logged in on the fleet controller, through its proxy). Needs sites:write or " +
+			"apps:write on the target.",
+	}, OpMeta{SessionOnly: true, FleetSession: true}, func(ctx context.Context, in *trustHostKeyInput) (*trustHostKeyOutput, error) {
 		v, err := sourceFor(ctx, d, in.ID, accessWrite)
 		if err != nil {
 			return nil, err

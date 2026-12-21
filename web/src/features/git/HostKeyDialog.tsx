@@ -3,8 +3,8 @@ import type { Problem } from "../../api/client";
 import { ProblemAlert } from "../../components/ProblemAlert";
 import { Button } from "../../components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogFooter } from "../../components/ui/dialog";
+import { useFleetInstances } from "../fleet/lists";
 import { useInstance } from "../fleet/instance";
-import { RemoteOnly } from "../fleet/RunsOn";
 import { hostOf } from "./model";
 
 /**
@@ -31,6 +31,7 @@ export function HostKeyDialog({
   onTrust: () => void;
 }) {
   const inst = useInstance();
+  const fleet = useFleetInstances();
   const mismatch = status === "mismatch";
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -47,6 +48,12 @@ export function HostKeyDialog({
             <dt className="text-[13px] text-muted">Fingerprint (SHA-256)</dt>
             <dd className="font-mono text-[13px] break-all">{fingerprint}</dd>
           </div>
+          {inst !== null && (
+            <div>
+              <dt className="text-[13px] text-muted">Trusted on</dt>
+              <dd className="text-[13px] break-all">{fleet.nameOf(inst)}</dd>
+            </div>
+          )}
         </dl>
         <p className="mt-3 text-[13px] text-muted">
           Compare the fingerprint with the one your git server or provider publishes, or run <span className="font-mono">ssh-keygen -lf</span> on the server. Trust it only if it is identical.
@@ -58,17 +65,14 @@ export function HostKeyDialog({
           </p>
         )}
         <ProblemAlert problem={problem} className="mt-3" />
-        {/* Trusting a key is session-only: it cannot go through the fleet proxy. */}
-        {inst !== null && <div className="mt-3"><RemoteOnly instance={inst} page="Trusting a git host key" /></div>}
+        {/* Session-only: on another instance the controller forwards it as the logged-in user (trust-git-host-key FleetSession). */}
         <DialogFooter>
           <DialogClose asChild>
             <Button variant="secondary">Cancel</Button>
           </DialogClose>
-          {inst === null && (
-            <Button variant={mismatch ? "destructive" : "primary"} pending={pending} onClick={onTrust}>
-              {mismatch ? "Trust the new key" : "Trust this key"}
-            </Button>
-          )}
+          <Button variant={mismatch ? "destructive" : "primary"} pending={pending} onClick={onTrust}>
+            {mismatch ? "Trust the new key" : "Trust this key"}
+          </Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

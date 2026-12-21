@@ -68,6 +68,9 @@ type Caller struct {
 	// UploadURL marks the upload of a one-time upload URL, which needs no other credentials: the controller checked
 	// its X-NPME-Request header, so the instance gets X-NPME-Request: 1 (its public write needs it). Scopes is empty.
 	UploadURL bool
+	// Session: the caller is logged in on the controller with a session (not an API token): the instance gets
+	// X-NPME-Fleet-Session: 1 and marks its principal (authz.Principal.ControllerSession).
+	Session bool
 }
 
 // hopHeaders are the hop-by-hop headers (RFC 9110 §7.6.1) a proxy never forwards.
@@ -133,6 +136,9 @@ func (s *Service) Forward(ctx context.Context, instanceID string, caller Caller,
 	}
 	h.Set(headerActor, cleanActor(caller.Actor))
 	h.Set(headerScopes, strings.Join(scopes, ","))
+	if caller.Session {
+		h.Set(headerSession, "1")
+	}
 	r.URL.Scheme, r.URL.Host = "http", "fleet"
 
 	resp, err := c.Do(ctx, instanceID, r)
