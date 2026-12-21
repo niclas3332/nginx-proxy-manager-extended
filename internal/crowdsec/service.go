@@ -101,7 +101,7 @@ type Settings struct {
 	CaptchaSiteID   string `json:"captcha_site_id,omitempty"`
 	// CaptchaGraceMinutes: a solved captcha is not asked again for so long (0 = 240).
 	CaptchaGraceMinutes int `json:"captcha_grace_minutes,omitempty"`
-	// RemoveProtected (F6): with machine credentials npme deletes LAPI decisions of exact addresses in the never-ban set.
+	// RemoveProtected (F6): with machine credentials npme deletes LAPI decisions of exact own addresses (ownBlocker).
 	// Absent in stored settings = true.
 	RemoveProtected bool `json:"remove_protected"`
 }
@@ -187,6 +187,11 @@ type DecisionView struct {
 type Blocker interface{ Blockable(netip.Addr) bool }
 
 type netBlocker interface{ BlockableNet(netip.Prefix) bool }
+
+// ownBlocker is a Blocker that tells the owner's and the fleet's own addresses (allow list, resolved hostname entries,
+// automatic fleet addresses; never proxy profiles or private ranges). Only for those npme deletes LAPI decisions
+// (remove_protected); without it nothing is deleted.
+type ownBlocker interface{ OwnAddr(netip.Addr) bool }
 
 // NetSink takes the ranges of the range file (blocknet.File). Kept returns the ranges of the last run.
 type NetSink interface {
@@ -1234,6 +1239,12 @@ func (s *Service) count(kind string) {
 
 func (s *Service) blockable(a netip.Addr) bool {
 	return s.o.Blocker == nil || s.o.Blocker.Blockable(a)
+}
+
+// ownAddr reports whether a is an own address whose LAPI decisions npme deletes (see ownBlocker).
+func (s *Service) ownAddr(a netip.Addr) bool {
+	ob, ok := s.o.Blocker.(ownBlocker)
+	return ok && ob.OwnAddr(a)
 }
 
 // blockableNet reports whether every address of p may be blocked: a Blocker without BlockableNet protects every range.

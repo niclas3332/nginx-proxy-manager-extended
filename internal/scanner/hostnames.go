@@ -104,6 +104,13 @@ func (s *Service) OwnPrefixes() []netip.Prefix {
 	return slices.Clone(s.cfg.Load().allow.own)
 }
 
+// OwnAddr reports whether a is an own address of the never-block set (OwnPrefixes): allow_cidrs, the shared entries,
+// the resolved hostname entries or the automatic fleet addresses, and neither loopback, a private address nor inside an
+// enabled proxy profile. CrowdSec deletes LAPI decisions only for such addresses (F6 Task 28).
+func (s *Service) OwnAddr(a netip.Addr) bool {
+	return s.cfg.Load().allow.ownAddr(a)
+}
+
 // HostResult returns the host watcher's state of a hostname entry (zero without a watcher).
 func (s *Service) HostResult(name string) hostwatch.Result {
 	s.cfgMu.Lock()

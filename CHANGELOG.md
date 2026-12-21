@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### CrowdSec follows the never-block set
 
-- With the machine login, npme deletes CrowdSec decisions of exact addresses it never blocks (allow list, resolved hostname entries, fleet addresses) at the Local API as soon as they appear in the decision stream or an address joins the never-block set, so firewall bouncers of the same Local API drop them too. Setting `remove_protected` (on by default), at most one delete per address every 5 minutes, ranges are never deleted; audit `crowdsec.decision_removed_protected`, status `protected_removed_24h` and `protected_error`.
+- With the machine login, npme deletes CrowdSec decisions of exact own addresses it never blocks (allow list, resolved hostname entries, fleet addresses; never trusted proxy profiles or private ranges) at the Local API as soon as they appear in the decision stream or an address joins the never-block set, so firewall bouncers of the same Local API drop them too. Setting `remove_protected` (on by default), at most one delete per address every 5 minutes, ranges are never deleted; audit `crowdsec.decision_removed_protected`, status `protected_removed_24h` and `protected_error`.
 
 ### Fleet (preview)
 

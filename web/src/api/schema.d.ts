@@ -6718,7 +6718,7 @@ export interface components {
              * @example 10
              */
             poll_seconds: number;
-            /** @description With machine_id and machine_password: npme deletes CrowdSec decisions of exact addresses it never bans (own and fleet addresses, resolved hostname entries, allow list) at the LAPI, at most once per address per 5 minutes; ranges are never deleted */
+            /** @description With machine_id and machine_password: npme deletes CrowdSec decisions of exact own addresses it never bans (allow list, resolved hostname entries, fleet addresses; never trusted proxy profiles or private ranges) at the LAPI, at most once per address per 5 minutes; ranges are never deleted */
             remove_protected: boolean;
             /** @description true when the stored settings could not be read: CrowdSec is off until valid settings are saved; always false after a save */
             stored_invalid: boolean;
@@ -11914,7 +11914,7 @@ export interface components {
              * @example 10
              */
             poll_seconds: number;
-            /** @description With machine_id and machine_password: npme deletes CrowdSec decisions of exact addresses it never bans (own and fleet addresses, resolved hostname entries, allow list) at the LAPI, at most once per address per 5 minutes; ranges are never deleted */
+            /** @description With machine_id and machine_password: npme deletes CrowdSec decisions of exact own addresses it never bans (allow list, resolved hostname entries, fleet addresses; never trusted proxy profiles or private ranges) at the LAPI, at most once per address per 5 minutes; ranges are never deleted */
             remove_protected: boolean;
             /** @description true when the stored settings could not be read: CrowdSec is off until valid settings are saved; always false after a save */
             stored_invalid: boolean;

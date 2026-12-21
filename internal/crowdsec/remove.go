@@ -214,7 +214,8 @@ func (c *Client) DeleteDecisions(ctx context.Context, token, value string) (int,
 }
 
 // Never-ban removal (F6 goal 4): a ban or captcha decision of exactly one address (scope ip) that the never-ban set
-// protects (own and fleet addresses, resolved hostname entries, allow list) is deleted at the LAPI by value, so the
+// protects as an own address (allow list, resolved hostname entries, automatic fleet addresses; never proxy profiles
+// or private ranges, which stay skipped as protected) is deleted at the LAPI by value, so the
 // firewall bouncers of the same LAPI drop it too. Ranges are never deleted, only skipped. Step queues the decisions
 // (never blocks), RunProtected deletes them outside the service lock, at most once per address per 5 minutes.
 
@@ -301,6 +302,9 @@ func (s *Service) queueProtected(list []protectedDecision, now time.Time) {
 	by := map[netip.Addr][]protectedDecision{}
 	var order []netip.Addr
 	for _, d := range list {
+		if !s.ownAddr(d.addr) { // proxy profiles and private ranges stay skipped as protected, never deleted at the LAPI
+			continue
+		}
 		if _, ok := by[d.addr]; !ok {
 			order = append(order, d.addr)
 		}
@@ -339,7 +343,7 @@ func (s *Service) removeProtected(ctx context.Context, r protectedReq) {
 	s.mu.Lock()
 	on := s.machineOnLocked() && s.set.RemoveProtected
 	s.mu.Unlock()
-	if !on || builtinProtected(r.addr) || s.blockable(r.addr) {
+	if !on || builtinProtected(r.addr) || s.blockable(r.addr) || !s.ownAddr(r.addr) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(ctx, deleteTimeout)

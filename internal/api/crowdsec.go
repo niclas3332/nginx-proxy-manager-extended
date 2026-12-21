@@ -31,7 +31,7 @@ type CrowdSecSettingsBody struct {
 	CaptchaSecretSet   bool   `json:"captcha_secret_set" doc:"True when a captcha secret is stored; it is never returned"`
 	AppSecEffectiveURL string `json:"appsec_effective_url" doc:"The AppSec URL npme uses: appsec_url, or http://<LAPI host>:7422/"`
 	AccessLogPath      string `json:"access_log_path" doc:"Path of the access log file inside the container"`
-	RemoveProtected    bool   `json:"remove_protected" doc:"With machine_id and machine_password: npme deletes CrowdSec decisions of exact addresses it never bans (own and fleet addresses, resolved hostname entries, allow list) at the LAPI, at most once per address per 5 minutes; ranges are never deleted"`
+	RemoveProtected    bool   `json:"remove_protected" doc:"With machine_id and machine_password: npme deletes CrowdSec decisions of exact own addresses it never bans (allow list, resolved hostname entries, fleet addresses; never trusted proxy profiles or private ranges) at the LAPI, at most once per address per 5 minutes; ranges are never deleted"`
 }
 
 // CrowdSecExtraFields are the P18 settings: alert push, AppSec, access log file and captcha.

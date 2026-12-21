@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"path/filepath"
 	"slices"
 	"sync"
@@ -47,14 +48,34 @@ func (m *machineLAPI) got() []string {
 	return slices.Clone(m.deletes)
 }
 
+// ownProtector is a Blocker with own addresses: protected addresses are never blocked, own ones also get their LAPI
+// decisions deleted.
+type ownProtector struct{ protected, own map[string]bool }
+
+func (p ownProtector) Blockable(a netip.Addr) bool { return !p.protected[a.String()] }
+func (p ownProtector) OwnAddr(a netip.Addr) bool   { return p.own[a.String()] }
+
+// protect makes a never blocked; own also makes it an own address.
+func (p ownProtector) protect(a string, own bool) {
+	p.protected[a] = true
+	if own {
+		p.own[a] = true
+	}
+}
+
+func newOwnProtector() ownProtector {
+	return ownProtector{protected: map[string]bool{}, own: map[string]bool{}}
+}
+
 type protFixture struct {
 	svc  *Service
 	lapi *machineLAPI
 	clk  *clock
 	aud  *audit.Logger
+	prot ownProtector
 }
 
-// newProtFixture: CrowdSec on with machine credentials; 192.0.2.10 and 192.0.2.11 are never banned.
+// newProtFixture: CrowdSec on with machine credentials; 192.0.2.10 and 192.0.2.11 are own addresses (never banned).
 func newProtFixture(t *testing.T, removeProtected, machine bool) *protFixture {
 	t.Helper()
 	st := sqliteStore(t)
@@ -64,7 +85,10 @@ func newProtFixture(t *testing.T, removeProtected, machine bool) *protFixture {
 	t.Cleanup(srv.Close)
 	aud := audit.NewLogger(st, f.clk.now)
 	f.svc.o.Audit = aud
-	f.svc.o.Blocker = protector{"192.0.2.10": true, "192.0.2.11": true}
+	prot := newOwnProtector()
+	prot.protect("192.0.2.10", true)
+	prot.protect("192.0.2.11", true)
+	f.svc.o.Blocker = prot
 	key, set := testKey, Settings{Enabled: true, LAPIURL: srv.URL, RemoveProtected: removeProtected}
 	sec := Secrets{Key: &key}
 	if machine {
@@ -74,7 +98,7 @@ func newProtFixture(t *testing.T, removeProtected, machine bool) *protFixture {
 	if _, _, _, err := f.svc.Save(context.Background(), set, sec, false, false); err != nil {
 		t.Fatal(err)
 	}
-	return &protFixture{svc: f.svc, lapi: lapi, clk: f.clk, aud: aud}
+	return &protFixture{svc: f.svc, lapi: lapi, clk: f.clk, aud: aud, prot: prot}
 }
 
 // drain runs the queued deletes (the RunProtected worker) on this goroutine.
@@ -191,7 +215,8 @@ func TestProtectedOff(t *testing.T) {
 func TestProtectedRangeKept(t *testing.T) {
 	ctx := context.Background()
 	f := newProtFixture(t, true, true)
-	f.svc.o.Blocker = protector{"192.0.2.8": true, "192.0.2.9": true, "192.0.2.10": true, "192.0.2.11": true}
+	f.prot.protect("192.0.2.8", true)
+	f.prot.protect("192.0.2.9", true)
 	f.lapi.set(0, stream([]string{dec(1, "Range", "ban", "192.0.2.8/30", "4h"), dec(2, "Range", "ban", "192.0.2.8/29", "4h")}, nil), stream(nil, nil))
 	f.svc.step(ctx)
 	f.drain(ctx)
@@ -208,15 +233,13 @@ func TestProtectedRangeKept(t *testing.T) {
 func TestProtectedAfterNeverBanChange(t *testing.T) {
 	ctx := context.Background()
 	f := newProtFixture(t, true, true)
-	p := protector{}
-	f.svc.o.Blocker = p
 	f.lapi.set(0, stream([]string{dec(1, "Ip", "ban", "198.51.100.7", "4h")}, nil), stream(nil, nil))
 	f.svc.step(ctx)
 	f.drain(ctx)
 	if got := f.lapi.got(); len(got) != 0 || len(names(t, f.svc.o.Dir)) != 2 {
 		t.Fatalf("before: deletes %v files %v", got, names(t, f.svc.o.Dir))
 	}
-	p["198.51.100.7"] = true // the hostname entry resolved to this address; the scanner calls Nudge
+	f.prot.protect("198.51.100.7", true) // the hostname entry resolved to this address; the scanner calls Nudge
 	f.svc.Nudge()
 	select {
 	case <-f.svc.wake:
@@ -227,5 +250,23 @@ func TestProtectedAfterNeverBanChange(t *testing.T) {
 	f.drain(ctx)
 	if got := f.lapi.got(); !slices.Equal(got, []string{"198.51.100.7 Bearer machine-jwt"}) || len(names(t, f.svc.o.Dir)) != 0 {
 		t.Fatalf("after: deletes %v files %v", got, names(t, f.svc.o.Dir))
+	}
+}
+
+// TestProtectedNotOwn: a never-banned address that is not an own address (a trusted proxy profile, a private range)
+// keeps its decision at the LAPI: it is only skipped as protected locally.
+func TestProtectedNotOwn(t *testing.T) {
+	ctx := context.Background()
+	f := newProtFixture(t, true, true)
+	f.prot.protect("198.51.100.20", false) // inside a proxy profile
+	f.prot.protect("10.0.0.5", false)      // never_block_private
+	f.lapi.set(0, stream([]string{dec(1, "Ip", "ban", "198.51.100.20", "4h"), dec(2, "Ip", "ban", "10.0.0.5", "4h")}, nil), stream(nil, nil))
+	f.svc.step(ctx)
+	f.drain(ctx)
+	if got := f.lapi.got(); len(got) != 0 {
+		t.Fatalf("deletes %v", got)
+	}
+	if s := f.svc.Status(); s.Skipped[SkipProtected] != 2 || s.Addresses != 0 || s.ProtectedRemoved24h != 0 {
+		t.Fatalf("status %+v", s)
 	}
 }

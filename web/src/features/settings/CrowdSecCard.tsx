@@ -359,7 +359,7 @@ function CrowdSecForm({ saved, readOnly }: { saved: CrowdSecSettings; readOnly: 
             <SwitchRow
               id={`${id}-removeprotected`}
               label="Remove CrowdSec decisions for never-blocked addresses"
-              help="Needs the machine login. When a CrowdSec decision bans exactly one address that npme never blocks (your allow list and hostname entries, fleet addresses), npme deletes it at the Local API, so your other bouncers drop it too. At most once per address every 5 minutes; ranges are never deleted."
+              help="Needs the machine login. When a CrowdSec decision bans exactly one address that npme never blocks (your allow list and hostname entries, fleet addresses), npme deletes it at the Local API, so your other bouncers drop it too. At most once per address every 5 minutes. Ranges, trusted proxies and private addresses are never deleted."
             >
               <Controller
                 control={form.control}

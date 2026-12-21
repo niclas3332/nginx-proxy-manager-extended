@@ -26,6 +26,8 @@ type allowSet struct {
 	// own are the entries that are the owner's or the fleet's own addresses (allow_cidrs, shared entries, resolved
 	// hostnames, automatic fleet addresses): no loopback, proxy profiles or private ranges (OwnPrefixes).
 	own []netip.Prefix
+	// proxy are the CIDRs of the enabled proxy profiles (never "own", see ownAddr)
+	proxy []netip.Prefix
 }
 
 // allowExtra are the never-block entries that do not come from the stored settings: the fleet's shared entries, the
@@ -61,7 +63,9 @@ func newAllowSet(st hosts.State, set Settings, extra ...allowExtra) *allowSet {
 	add(loopbackCIDRs)
 	for _, p := range st.Profiles {
 		if p.Enabled {
-			add(p.CIDRs)
+			l := parse(p.CIDRs)
+			a.prefixes = append(a.prefixes, l...)
+			a.proxy = append(a.proxy, l...)
 		}
 	}
 	own(parse(set.AllowCIDRs))
@@ -94,6 +98,36 @@ func (a *allowSet) contains(ip netip.Addr) bool {
 		}
 	}
 	return false
+}
+
+// privateNets are the private ranges of never_block_private (privateCIDRs), parsed once.
+var privateNets = func() []netip.Prefix {
+	out := make([]netip.Prefix, 0, len(privateCIDRs))
+	for _, c := range privateCIDRs {
+		out = append(out, netip.MustParsePrefix(c))
+	}
+	return out
+}()
+
+// ownAddr reports whether ip is one of the owner's or the fleet's own addresses (an own entry covers it) and is neither
+// loopback, private (privateCIDRs) nor inside an enabled proxy profile.
+func (a *allowSet) ownAddr(ip netip.Addr) bool {
+	if !ip.IsValid() {
+		return false
+	}
+	ip = ip.WithZone("").Unmap()
+	if ip.IsLoopback() {
+		return false
+	}
+	in := func(l []netip.Prefix) bool {
+		for _, p := range l {
+			if p.Contains(ip) {
+				return true
+			}
+		}
+		return false
+	}
+	return in(a.own) && !in(a.proxy) && !in(privateNets)
 }
 
 // overlaps reports whether any address of p must never be blocked (a range block is refused or released then).
