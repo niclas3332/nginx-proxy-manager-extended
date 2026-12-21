@@ -6,6 +6,7 @@ import { QueryState } from "../../components/QueryState";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { SkeletonRows } from "../../components/ui/skeleton";
+import { DataTableRows, DataTableToolbar, NoMatch, SortTH, useDataTable } from "../../components/ui/data-table";
 import { Table, TBody, TD, TH, THead, TR } from "../../components/ui/table";
 import { cn } from "../../lib/cn";
 import { formatDateTime, formatNumber, formatRelative } from "../../lib/format";
@@ -45,24 +46,53 @@ export function NoErrors({ filters, onClear }: { filters: ErrorFilters; onClear:
   );
 }
 
+/**
+ * The groups as a data table: the filters above (range, host, cause, status, source) ask the server; search, sort and
+ * grouping work on the shown groups.
+ */
 function GroupTable({ groups, filters, now }: { groups: MergedGroup[]; filters: ErrorFilters; now: number }) {
   const sel = useSelection();
+  const table = useDataTable(groups, {
+    search: (g) => [g.cause_name, g.cause, g.host_label, g.domain, g.path, g.status ? String(g.status) : null, g.message],
+    sorts: {
+      cause: (g) => g.cause_name || g.cause,
+      host: (g) => g.host_label,
+      domain: (g) => g.domain,
+      path: (g) => g.path,
+      status: (g) => g.status || null,
+      count: { value: (g) => g.count, desc: true },
+      last: { value: (g) => Date.parse(g.last_seen), desc: true },
+    },
+    groups: [
+      { key: "cause", label: "Group by cause", value: (g) => g.cause_name || g.cause || "No cause" },
+      { key: "host", label: "Group by host", value: (g) => g.host_label || "No host" },
+      { key: "domain", label: "Group by domain", value: (g) => g.domain || "No domain" },
+    ],
+    initial: { sort: { key: "count", dir: "desc" } },
+    url: "g.",
+  });
   return (
+    <>
+    <DataTableToolbar table={table} label="Search the error groups" placeholder="Search cause, host, domain, path or message" />
+    {table.empty ? <NoMatch table={table} what="error groups" /> : (
     <Table>
       <THead>
         <tr>
-          <TH>Cause</TH>
-          <TH>Host</TH>
-          <TH className="hidden md:table-cell">Domain</TH>
-          <TH>Path</TH>
-          <TH>Status</TH>
-          <TH className="text-right">Count</TH>
-          <TH className="hidden sm:table-cell">Last seen</TH>
+          <SortTH table={table} sortKey="cause">Cause</SortTH>
+          <SortTH table={table} sortKey="host">Host</SortTH>
+          <SortTH table={table} sortKey="domain" className="hidden md:table-cell">Domain</SortTH>
+          <SortTH table={table} sortKey="path">Path</SortTH>
+          <SortTH table={table} sortKey="status">Status</SortTH>
+          <SortTH table={table} sortKey="count" className="text-right">Count</SortTH>
+          <SortTH table={table} sortKey="last" className="hidden sm:table-cell">Last seen</SortTH>
           <TH className="hidden lg:table-cell">Sample message</TH>
         </tr>
       </THead>
       <TBody>
-        {groups.map((g) => {
+        <DataTableRows
+          table={table}
+          colSpan={8}
+          row={(g) => {
           const to = { pathname: "/errors/raw", search: withSelection(errorSearch(rawFiltersForGroup(g, filters, g._instance)), sel.value).toString() };
           return (
             <TR key={`${g._instance ?? "local"}\n${g.host_id}\n${g.domain}\n${g.path}\n${g.status}\n${g.cause}`}>
@@ -117,9 +147,12 @@ function GroupTable({ groups, filters, now }: { groups: MergedGroup[]; filters: 
               </TD>
             </TR>
           );
-        })}
+          }}
+        />
       </TBody>
     </Table>
+    )}
+    </>
   );
 }
 

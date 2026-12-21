@@ -6,6 +6,7 @@ import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { SkeletonRows } from "../../components/ui/skeleton";
 import { Switch } from "../../components/ui/switch";
+import { DataTableRows, DataTableToolbar, NoMatch, SortTH, useDataTable } from "../../components/ui/data-table";
 import { Table, TBody, TD, TH, THead, TR } from "../../components/ui/table";
 import { formatDateTime, formatNumber } from "../../lib/format";
 import { toProblem } from "../../lib/problem";
@@ -32,6 +33,31 @@ function IncidentTable({
   showInstance: boolean;
   footer: ReactNode;
 }) {
+  const hostOf = (i: Row) => i.host_name || hostNames?.get(hostKey(i._instance ?? null, i.host_id)) || "Deleted host";
+  const table = useDataTable(list, {
+    search: (i) => [hostOf(i), i.top_cause_name, i.top_cause, showInstance ? i._instanceName : null],
+    filters: [
+      { key: "state", label: "State", value: (i) => (i.ended_at ? "ended" : "ongoing"), options: [{ value: "ongoing", label: "Ongoing" }, { value: "ended", label: "Ended" }], kind: "chips" },
+      { key: "host", label: "Host", value: hostOf },
+      { key: "cause", label: "Top cause", value: (i) => i.top_cause_name || i.top_cause || null },
+      ...(showInstance ? [{ key: "instance", label: "Instance", value: (i: Row) => i._instanceName ?? null }] : []),
+    ],
+    sorts: {
+      host: hostOf,
+      instance: (i) => i._instanceName ?? "",
+      started: { value: (i) => Date.parse(i.started_at), desc: true },
+      ended: { value: (i) => (i.ended_at ? Date.parse(i.ended_at) : Number.MAX_SAFE_INTEGER), desc: true },
+      duration: { value: (i) => i.duration_seconds, desc: true },
+      peak: { value: (i) => i.peak_rate_percent, desc: true },
+      errors: { value: (i) => i.errors, desc: true },
+    },
+    groups: [
+      { key: "host", label: "Group by host", value: hostOf },
+      { key: "cause", label: "Group by top cause", value: (i) => i.top_cause_name || i.top_cause || "No cause" },
+      ...(showInstance ? [{ key: "instance", label: "Group by instance", value: (i: Row) => i._instanceName ?? "" }] : []),
+    ],
+    url: "i.",
+  });
   if (list.length === 0) {
     return (
       <EmptyState
@@ -43,21 +69,26 @@ function IncidentTable({
   }
   return (
     <>
+      <DataTableToolbar table={table} label="Search error spikes" placeholder="Search host or cause" />
+      {table.empty ? <NoMatch table={table} what="error spikes" /> : (
       <Table>
         <THead>
           <tr>
-            <TH>Host</TH>
-            {showInstance && <TH>Instance</TH>}
-            <TH>Started</TH>
-            <TH>Ended</TH>
-            <TH className="hidden sm:table-cell">Duration</TH>
-            <TH>Peak rate</TH>
-            <TH className="hidden md:table-cell">Errors</TH>
+            <SortTH table={table} sortKey="host">Host</SortTH>
+            {showInstance && <SortTH table={table} sortKey="instance">Instance</SortTH>}
+            <SortTH table={table} sortKey="started">Started</SortTH>
+            <SortTH table={table} sortKey="ended">Ended</SortTH>
+            <SortTH table={table} sortKey="duration" className="hidden sm:table-cell">Duration</SortTH>
+            <SortTH table={table} sortKey="peak">Peak rate</SortTH>
+            <SortTH table={table} sortKey="errors" className="hidden md:table-cell">Errors</SortTH>
             <TH className="hidden md:table-cell">Top cause</TH>
           </tr>
         </THead>
         <TBody>
-          {list.map((i) => (
+          <DataTableRows
+            table={table}
+            colSpan={7 + (showInstance ? 1 : 0)}
+            row={(i) => (
             <TR key={`${i._instance ?? "local"}:${i.id}`}>
               <TD className="max-w-40 sm:max-w-56">
                 <span className="block truncate font-medium">
@@ -95,9 +126,11 @@ function IncidentTable({
                 </span>
               </TD>
             </TR>
-          ))}
+            )}
+          />
         </TBody>
       </Table>
+      )}
       {footer}
     </>
   );

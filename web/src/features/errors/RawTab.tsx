@@ -4,6 +4,7 @@ import { ProblemAlert } from "../../components/ProblemAlert";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { SkeletonRows } from "../../components/ui/skeleton";
+import { DataTableRows, DataTableToolbar, NoMatch, SortTH, useDataTable } from "../../components/ui/data-table";
 import { Table, TBody, TD, TH, THead, TR } from "../../components/ui/table";
 import { cn } from "../../lib/cn";
 import { formatNumber } from "../../lib/format";
@@ -11,6 +12,7 @@ import { toProblem } from "../../lib/problem";
 import { fineMs } from "../analytics/labels";
 import { requestTime, requestTimeFull, statusTone } from "../analytics/RequestDetail";
 import { InstanceBanners } from "../fleet/InstanceBanners";
+import { instanceGroupOf } from "../fleet/FleetGrouping";
 import type { Selection, Tagged } from "../fleet/lists";
 import { useErrorRows } from "./api";
 import { NoErrors } from "./GroupsTab";
@@ -18,26 +20,53 @@ import { hostKey, hostLabel, type ErrorFilters, type ErrorRow } from "./model";
 
 const sourceNames: Record<string, string> = { stream: "stream", system: "system" };
 
+/** The loaded errors: the filters above ask the server; search, sort and grouping work on the loaded rows. */
 function Rows({ rows, hostNames, now, showInstance }: { rows: Tagged<ErrorRow>[]; hostNames: Map<string, string> | null; now: number; showInstance: boolean }) {
+  const hostOf = (r: Tagged<ErrorRow>) => hostLabel(r.host_id === "_" ? "_" : hostKey(r._instance, r.host_id), hostNames);
+  const table = useDataTable(rows, {
+    search: (r) => [hostOf(r), r.domain, r.method, r.path, r.status ? String(r.status) : null, r.cause_name, r.cause, r.upstream_addr, r.message, r.request_id, showInstance ? r._instanceName : null],
+    sorts: {
+      time: { value: (r) => Date.parse(r.time), desc: true },
+      host: hostOf,
+      instance: (r) => r._instanceName,
+      request: (r) => r.path,
+      status: (r) => r.status || null,
+      cause: (r) => r.cause_name || r.cause,
+      duration: { value: (r) => (r.source === "request" ? r.request_ms : null), desc: true },
+    },
+    groups: [
+      { key: "cause", label: "Group by cause", value: (r) => r.cause_name || r.cause },
+      { key: "host", label: "Group by host", value: hostOf },
+      ...(showInstance ? [instanceGroupOf<ErrorRow>()] : []),
+    ],
+    initial: { sort: { key: "time", dir: "desc" } },
+    url: "r.",
+  });
   return (
+    <>
+    <DataTableToolbar table={table} label="Search the loaded errors" placeholder="Search path, cause, upstream, message or request ID" />
+    {table.empty ? <NoMatch table={table} what="errors" /> : (
     <Table>
       <THead>
         <tr>
-          <TH>Time</TH>
-          <TH>Host</TH>
-          {showInstance && <TH>Instance</TH>}
-          <TH>Request</TH>
-          <TH>Status</TH>
+          <SortTH table={table} sortKey="time">Time</SortTH>
+          <SortTH table={table} sortKey="host">Host</SortTH>
+          {showInstance && <SortTH table={table} sortKey="instance">Instance</SortTH>}
+          <SortTH table={table} sortKey="request">Request</SortTH>
+          <SortTH table={table} sortKey="status">Status</SortTH>
           <TH className="hidden sm:table-cell">Upstream status</TH>
-          <TH>Cause</TH>
+          <SortTH table={table} sortKey="cause">Cause</SortTH>
           <TH className="hidden md:table-cell">Upstream address</TH>
           <TH className="hidden lg:table-cell">Message</TH>
           <TH className="hidden xl:table-cell">Request ID</TH>
-          <TH className="text-right">Duration</TH>
+          <SortTH table={table} sortKey="duration" className="text-right">Duration</SortTH>
         </tr>
       </THead>
       <TBody>
-        {rows.map((r) => {
+        <DataTableRows
+          table={table}
+          colSpan={10 + (showInstance ? 1 : 0)}
+          row={(r) => {
           const ts = Date.parse(r.time);
           return (
             <TR key={`${r._instance ?? "local"}:${r.id}`}>
@@ -46,7 +75,7 @@ function Rows({ rows, hostNames, now, showInstance }: { rows: Tagged<ErrorRow>[]
               </TD>
               <TD className="max-w-40 text-[13px]">
                 <span className={cn("block truncate", r.host_id === "_" && "text-muted italic")} title={r.domain || undefined}>
-                  {hostLabel(r.host_id === "_" ? "_" : hostKey(r._instance, r.host_id), hostNames)}
+                  {hostOf(r)}
                 </span>
               </TD>
               {showInstance && (
@@ -99,9 +128,12 @@ function Rows({ rows, hostNames, now, showInstance }: { rows: Tagged<ErrorRow>[]
               <TD className="text-right text-[13px] whitespace-nowrap tabular-nums">{r.source === "request" ? fineMs(r.request_ms) : <span className="text-muted">–</span>}</TD>
             </TR>
           );
-        })}
+          }}
+        />
       </TBody>
     </Table>
+    )}
+    </>
   );
 }
 

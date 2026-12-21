@@ -5,11 +5,13 @@ import { ProblemAlert } from "../../components/ProblemAlert";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { SkeletonRows } from "../../components/ui/skeleton";
+import { DataTableRows, DataTableToolbar, NoMatch, SortTH, useDataTable } from "../../components/ui/data-table";
 import { Table, TBody, TD, TH, THead, TR } from "../../components/ui/table";
 import { formatDateTime, formatNumber } from "../../lib/format";
 import { toProblem } from "../../lib/problem";
 import { brokenRequestsPath, brokenStatuses, brokenText, type BrokenEndpoint } from "../dashboard/attention/broken";
 import { InstanceBanners } from "../fleet/InstanceBanners";
+import { instanceFilterOf, instanceGroupOf } from "../fleet/FleetGrouping";
 import { listPath } from "../fleet/instance";
 import { useFleetInstances, type Tagged } from "../fleet/lists";
 import { useBrokenEndpoints } from "./api";
@@ -24,6 +26,32 @@ export function BrokenEndpoints({ host, hostNames, showInstance }: { host: strin
   const live = useBrokenEndpoints(id ?? "", hostSelection(host || undefined));
   const fleet = useFleetInstances();
   const q = live.query;
+  const answers = q.data ?? [];
+  const rows: Tagged<BrokenEndpoint>[] = answers.flatMap((a) => (a.items ?? []).map((b) => ({ ...b, _instance: a._instance, _instanceName: a._instanceName })));
+  const hostOf = (b: Tagged<BrokenEndpoint>) => hostNames?.get(hostKey(b._instance, b.host_id)) ?? b.host_id;
+  const table = useDataTable(rows, {
+    search: (b) => [`${b.domain}${b.path}`, hostOf(b), brokenStatuses(b), showInstance ? b._instanceName : null],
+    filters: [
+      { key: "status", label: "Now", value: (b) => Object.keys(b.statuses ?? {}) },
+      { key: "host", label: "Host", value: (b) => hostOf(b) },
+      ...(showInstance ? [instanceFilterOf(rows)] : []),
+    ],
+    sorts: {
+      endpoint: (b) => `${b.domain}${b.path}`,
+      host: hostOf,
+      instance: (b) => b._instanceName,
+      visitors: { value: (b) => b.visitors, desc: true },
+      failures: { value: (b) => b.failures, desc: true },
+      since: { value: (b) => Date.parse(b.since), desc: true },
+    },
+    groups: [
+      { key: "host", label: "Group by host", value: (b) => hostOf(b) },
+      { key: "domain", label: "Group by domain", value: (b) => b.domain },
+      ...(showInstance ? [instanceGroupOf<BrokenEndpoint>()] : []),
+    ],
+    initial: { sort: { key: "visitors", dir: "desc" } },
+    url: "be.",
+  });
   if (q.isPending) return <SkeletonRows rows={5} />;
   if (q.isError) {
     return (
@@ -36,8 +64,6 @@ export function BrokenEndpoints({ host, hostNames, showInstance }: { host: strin
       </div>
     );
   }
-  const answers = q.data ?? [];
-  const rows: Tagged<BrokenEndpoint>[] = answers.flatMap((a) => (a.items ?? []).map((b) => ({ ...b, _instance: a._instance, _instanceName: a._instanceName })));
   const unavailable = answers.filter((a) => a.unavailable_reason);
   const off = answers.filter((a) => !a.enabled && !a.unavailable_reason);
   const now = q.dataUpdatedAt;
@@ -71,23 +97,29 @@ export function BrokenEndpoints({ host, hostNames, showInstance }: { host: strin
     );
   } else {
     body = (
+      <>
+      <DataTableToolbar table={table} label="Search broken endpoints" placeholder="Search domain, path or host" />
+      {table.empty ? <NoMatch table={table} what="broken endpoints" /> : (
       <Table>
         <THead>
           <tr>
-            <TH>Endpoint</TH>
-            <TH>Host</TH>
-            {showInstance && <TH>Instance</TH>}
+            <SortTH table={table} sortKey="endpoint">Endpoint</SortTH>
+            <SortTH table={table} sortKey="host">Host</SortTH>
+            {showInstance && <SortTH table={table} sortKey="instance">Instance</SortTH>}
             <TH>Now</TH>
-            <TH className="text-right">Visitors</TH>
-            <TH className="hidden text-right sm:table-cell">Failures</TH>
-            <TH className="hidden md:table-cell">Failing since</TH>
+            <SortTH table={table} sortKey="visitors" className="text-right">Visitors</SortTH>
+            <SortTH table={table} sortKey="failures" className="hidden text-right sm:table-cell">Failures</SortTH>
+            <SortTH table={table} sortKey="since" className="hidden md:table-cell">Failing since</SortTH>
             <TH>
               <span className="sr-only">Requests</span>
             </TH>
           </tr>
         </THead>
         <TBody>
-          {rows.map((b) => (
+          <DataTableRows
+            table={table}
+            colSpan={7 + (showInstance ? 1 : 0)}
+            row={(b) => (
             <TR key={`${b._instance ?? "local"}:${b.host_id}:${b.domain}${b.path}`}>
               <TD className="max-w-96">
                 <span className="block truncate font-mono text-[13px]" title={`${b.domain}${b.path}`}>
@@ -97,7 +129,7 @@ export function BrokenEndpoints({ host, hostNames, showInstance }: { host: strin
                 <span className="block truncate text-xs text-muted">{brokenText(b, now).split(" — ")[1]}</span>
               </TD>
               <TD className="max-w-40">
-                <span className="block truncate text-[13px]">{hostNames?.get(hostKey(b._instance, b.host_id)) ?? b.host_id}</span>
+                <span className="block truncate text-[13px]">{hostOf(b)}</span>
               </TD>
               {showInstance && (
                 <TD className="max-w-32">
@@ -118,9 +150,12 @@ export function BrokenEndpoints({ host, hostNames, showInstance }: { host: strin
                 </Link>
               </TD>
             </TR>
-          ))}
+            )}
+          />
         </TBody>
       </Table>
+      )}
+      </>
     );
   }
 
