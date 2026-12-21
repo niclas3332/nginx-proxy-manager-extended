@@ -26,6 +26,16 @@ export type ListInstance = {
   asOf?: number;
 };
 
+/**
+ * True when no instance gave data yet and one of them is still on its way: a live answer that is pending (not within
+ * the controller's budget, asked again in about 2 s) or a cached list not fetched yet of an instance that is
+ * connected. answered = the entries with a body. The hooks then stay pending instead of showing an empty answer.
+ */
+export function awaitingFirstAnswer(entries: { state: string; error?: string; answered: boolean }[]): boolean {
+  if (entries.some((e) => e.answered)) return false;
+  return entries.some((e) => e.state === "pending" || (e.error === "not_fetched" && e.state !== "offline"));
+}
+
 /** Concatenates the items of every entry in entry order and tags each with its instance. */
 export function mergeTagged<T>(entries: { ref: InstanceRef; name: string; items: T[] }[]): Tagged<T>[] {
   return entries.flatMap((e) => e.items.map((x) => ({ ...x, _instance: e.ref, _instanceName: e.name })));

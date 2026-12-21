@@ -19,7 +19,7 @@ import { useMe } from "../auth/useMe";
 import type { InstanceRef } from "./context";
 import { distinctLabels, instanceHint } from "./fleetGroup";
 import { nextHint, setSelection, useHint, useStoredSelection, viewSelection, type Selection } from "./selection";
-import { loadMoreState, mergeTagged, nextCursors, pageSources, refOf, visibleMerged, type ListInstance, type PageEntry, type Tagged } from "./merge";
+import { awaitingFirstAnswer, loadMoreState, mergeTagged, nextCursors, pageSources, refOf, visibleMerged, type ListInstance, type PageEntry, type Tagged } from "./merge";
 
 export { rowKey, type ListInstance, type Tagged } from "./merge";
 
@@ -256,31 +256,46 @@ function soonInterval(q: object, updatedAt: number, instances: { state: string; 
   return t.n <= staleRetries ? pendingRefetch : undefined;
 }
 
-type Merged<T> = { items: Tagged<T>[]; instances: ListInstance[] };
+/** waiting: no instance gave data yet and one is still on its way (awaitingFirstAnswer). */
+type Merged<T> = { items: Tagged<T>[]; instances: ListInstance[]; waiting: boolean };
 
 /** Items of every entry with a body (tagged with its instance) and the state of every entry. */
-function toMerged<T>(body: FleetEntries, pick: (body: unknown) => T[]): Merged<T> {
+export function toMerged<T>(body: FleetEntries, pick: (body: unknown) => T[]): Merged<T> {
   const instances: ListInstance[] = [];
   const parts: { ref: InstanceRef; name: string; items: T[] }[] = [];
+  const answers: { state: string; error?: string; answered: boolean }[] = [];
   for (const e of body.instances ?? []) {
     let error: string | undefined;
+    let answered = false;
     if (e.body !== undefined && e.body !== null) {
       try {
         parts.push({ ref: refOf(e.id), name: entryName(e), items: pick(e.body) ?? [] });
+        answered = true;
       } catch {
         // An instance of another version may answer in another shape.
         error = "invalid_answer";
       }
     }
-    instances.push(listInstance(e, error));
+    const inst = listInstance(e, error);
+    instances.push(inst);
+    answers.push({ state: inst.state, error: inst.error, answered });
   }
-  return { items: mergeTagged(parts), instances };
+  return { items: mergeTagged(parts), instances, waiting: awaitingFirstAnswer(answers) };
 }
 
 const selectItems = <T>(d: Merged<T>) => d.items;
-const selectInstances = <T>(d: Merged<T>) => d.instances;
+const selectStates = <T>(d: Merged<T>) => ({ instances: d.instances, waiting: d.waiting });
 
 type ListResult<T> = { query: UseQueryResult<Tagged<T>[]>; instances: ListInstance[] | null };
+
+/**
+ * The result of a fleet query whose answer has no data yet (awaitingFirstAnswer): pending without data, so a page
+ * shows its loading state (and InstanceBanners the waiting instances) instead of an empty list or a card that reads
+ * undefined. The query's own interval asks again (2 s for pending live answers, 10 s for lists).
+ */
+export function asPending<R extends { isFetching: boolean }>(result: R): R {
+  return { ...result, data: undefined, status: "pending", isPending: true, isSuccess: false, isLoading: result.isFetching, isPlaceholderData: false };
+}
 
 /**
  * A list of every instance. Not a controller: the local query exactly as before (same key and cache, rows tagged
@@ -321,11 +336,12 @@ export function useMergedList<T, K extends QueryKey = QueryKey>(o: {
   const states = useQuery({
     queryKey: fleetKey,
     queryFn: fleetFn,
-    select: selectInstances<T>,
+    select: selectStates<T>,
     refetchInterval: 10_000,
     enabled: remote && enabled,
   });
-  return { query, instances: remote ? (states.data ?? null) : null };
+  const waiting = remote && states.data?.waiting === true && !query.isPlaceholderData;
+  return { query: waiting ? asPending(query) : query, instances: remote ? (states.data?.instances ?? null) : null };
 }
 
 type GetFn = (
@@ -408,12 +424,13 @@ export function useLiveFleet<T>(
   const states = useQuery({
     queryKey: fleetKey,
     queryFn: fleetFn,
-    select: selectInstances<T>,
+    select: selectStates<T>,
     refetchInterval: fleetInterval,
     enabled: remote && enabled,
     ...extra,
   });
-  return { query: result, instances: remote ? (states.data ?? null) : null };
+  const waiting = remote && states.data?.waiting === true && !result.isPlaceholderData;
+  return { query: waiting ? asPending(result) : result, instances: remote ? (states.data?.instances ?? null) : null };
 }
 
 type LivePage<T> = { entries: PageEntry<T>[] };
@@ -521,11 +538,14 @@ export function useLivePages<T>(
   }, [pages]);
   const { fetchNextPage } = result;
   const loadMore = useCallback(() => void fetchNextPage(), [fetchNextPage]);
+  // No instance gave a first page yet and one is still on its way: pending, not an empty list.
+  const first = pages?.[0]?.entries;
+  const waiting = remote && !result.isPlaceholderData && first !== undefined && awaitingFirstAnswer(first.map((e) => ({ state: e.state, error: e.error, answered: e.ok })));
   return {
-    query: result,
+    query: waiting ? asPending(result) : result,
     items: merged.items,
     instances: remote ? merged.instances : null,
-    hasMore: result.hasNextPage,
+    hasMore: waiting ? false : result.hasNextPage,
     loadMore,
     loadingMore: result.isFetchingNextPage,
     hidden: (pages ?? []).some((p) => p.entries.some((e) => e.hidden)),
