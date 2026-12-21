@@ -5,6 +5,7 @@ import { FormField } from "../../components/FormField";
 import { ProblemAlert } from "../../components/ProblemAlert";
 import { Badge, type BadgeTone } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
+import { DataTableRows, DataTableToolbar, NoMatch, SortTH, useDataTable } from "../../components/ui/data-table";
 import { Select } from "../../components/ui/select";
 import { SkeletonRows } from "../../components/ui/skeleton";
 import { Table, TBody, TD, TH, THead, TR } from "../../components/ui/table";
@@ -98,6 +99,27 @@ export function HistoryTab() {
   const sel = useSelection();
   const showInstance = fleet.isController && sel.value === "all";
   const events = result.items;
+  const instanceName = new Map(events.map((e) => [e._instance ?? "local", e._instanceName]));
+  const severityRank: Record<string, number> = { info: 0, warning: 1, critical: 2 };
+  // Search, filters and sorting work on the loaded events; the event type filter above asks the server.
+  const table = useDataTable(events, {
+    search: (e) => [e.title, e.type_name || e.type, e.severity, e._instanceName],
+    filters: [
+      { key: "severity", label: "Severity", value: (e) => e.severity, kind: "chips" },
+      ...(showInstance ? [{ key: "instance", label: "Instance", value: (e: (typeof events)[number]) => e._instance ?? "local", labelOf: (k: string) => instanceName.get(k) ?? k }] : []),
+    ],
+    sorts: {
+      time: { value: (e) => e.time, desc: true },
+      severity: { value: (e) => severityRank[e.severity] ?? -1, desc: true },
+      type: (e) => e.type_name || e.type,
+      ...(showInstance ? { instance: (e: (typeof events)[number]) => e._instanceName } : {}),
+    },
+    groups: [
+      ...(showInstance ? [{ key: "instance", label: "Group by instance", value: (e: (typeof events)[number]) => ({ key: e._instance ?? "local", name: e._instanceName }) }] : []),
+      { key: "type", label: "Group by type", value: (e) => e.type_name || e.type },
+    ],
+    initial: { sort: { key: "time", dir: "desc" } },
+  });
   // The event types list does not contain notify.test: test messages appear only under "All events".
   const options = [
     { value: anyType, label: "All events" },
@@ -139,18 +161,22 @@ export function HistoryTab() {
         />
       ) : (
         <>
+          <DataTableToolbar table={table} label="Search loaded events" placeholder="Search loaded events" />
+          {table.empty ? (
+            <NoMatch table={table} what="loaded events" />
+          ) : (
           <Table>
             <THead>
               <tr>
-                <TH>Time</TH>
-                {showInstance && <TH>Instance</TH>}
-                <TH>Severity</TH>
-                <TH className="hidden sm:table-cell">Type</TH>
+                <SortTH table={table} sortKey="time">Time</SortTH>
+                {showInstance && <SortTH table={table} sortKey="instance">Instance</SortTH>}
+                <SortTH table={table} sortKey="severity">Severity</SortTH>
+                <SortTH table={table} sortKey="type" className="hidden sm:table-cell">Type</SortTH>
                 <TH>Title</TH>
               </tr>
             </THead>
             <TBody>
-              {events.map((e) => {
+              <DataTableRows table={table} colSpan={showInstance ? 5 : 4} row={(e) => {
                 const id = rowKey(e);
                 const expanded = open === id;
                 return (
@@ -199,9 +225,10 @@ export function HistoryTab() {
                     )}
                   </Fragment>
                 );
-              })}
+              }} />
             </TBody>
           </Table>
+          )}
           <div className="mt-4 flex flex-wrap items-center gap-3 text-[13px] text-muted">
             <span>
               {events.length} {events.length === 1 ? "event" : "events"}

@@ -13,6 +13,7 @@ import { Button } from "../../components/ui/button";
 import { Card, CardContent, CardHeader } from "../../components/ui/card";
 import { Checkbox } from "../../components/ui/checkbox";
 import { Skeleton } from "../../components/ui/skeleton";
+import { DataTableRows, DataTableToolbar, NoMatch, SortTH, useDataTable } from "../../components/ui/data-table";
 import { Table, TBody, TD, TH, THead, TR } from "../../components/ui/table";
 import { toast } from "../../components/ui/toast";
 import { formatBytes, formatDateTime } from "../../lib/format";
@@ -189,18 +190,46 @@ function BackupsTable({
   download: boolean;
 }) {
   const del = useDeleteBackup();
+  const yesNo = (v: boolean) => (v ? "yes" : "no");
+  const table = useDataTable(rows, {
+    search: (b) => [b.name, kindMeta[b.kind]?.label, b.npme_version, b._instanceName],
+    filters: [
+      { key: "kind", label: "Kind", value: (b) => b.kind, labelOf: (k) => kindMeta[k as Row["kind"]]?.label ?? k },
+      { key: "analytics", label: "Analytics", value: (b) => yesNo(b.includes_analytics) },
+      { key: "remote", label: "Remote", value: (b) => b.remote || "none", labelOf: (v) => (v === "uploaded" ? "Uploaded" : v === "failed" ? "Upload failed" : "Not uploaded") },
+      ...(showInstance ? [{ key: "instance", label: "Instance", value: (b: Row) => b._instance ?? "local", labelOf: (k: string) => rows.find((r) => (r._instance ?? "local") === k)?._instanceName ?? k }] : []),
+    ],
+    sorts: {
+      name: (b) => b.name,
+      kind: (b) => kindMeta[b.kind]?.label,
+      created: { value: (b) => b.created_at, desc: true },
+      size: { value: (b) => b.size_bytes, desc: true },
+      version: (b) => b.npme_version,
+      ...(showInstance ? { instance: (b: Row) => b._instanceName } : {}),
+    },
+    groups: [
+      ...(showInstance ? [{ key: "instance", label: "Group by instance", value: (b: Row) => ({ key: b._instance ?? "local", name: b._instanceName }) }] : []),
+      { key: "kind", label: "Group by kind", value: (b) => kindMeta[b.kind]?.label ?? b.kind },
+    ],
+    initial: { sort: { key: "created", dir: "desc" } },
+  });
   if (rows.length === 0) return <EmptyState title="No backups yet" description="Create one above, or set a schedule." />;
   return (
+    <div>
+      <DataTableToolbar table={table} label="Search backups" />
+      {table.empty ? (
+        <NoMatch table={table} what="backups" />
+      ) : (
     <div className="overflow-x-auto">
       <Table>
         <THead>
           <TR>
-            <TH>Name</TH>
-            {showInstance && <TH>Instance</TH>}
-            <TH>Kind</TH>
-            <TH>Created</TH>
-            <TH className="text-right">Size</TH>
-            <TH>npme</TH>
+            <SortTH table={table} sortKey="name">Name</SortTH>
+            {showInstance && <SortTH table={table} sortKey="instance">Instance</SortTH>}
+            <SortTH table={table} sortKey="kind">Kind</SortTH>
+            <SortTH table={table} sortKey="created">Created</SortTH>
+            <SortTH table={table} sortKey="size" className="text-right">Size</SortTH>
+            <SortTH table={table} sortKey="version">npme</SortTH>
             <TH>Analytics</TH>
             <TH>Apps</TH>
             <TH>Remote</TH>
@@ -210,7 +239,7 @@ function BackupsTable({
           </TR>
         </THead>
         <TBody>
-          {rows.map((b) => {
+          <DataTableRows table={table} colSpan={showInstance ? 10 : 9} row={(b) => {
             const k = kindMeta[b.kind];
             const where = showInstance ? ` on ${b._instanceName}` : "";
             return (
@@ -281,9 +310,11 @@ function BackupsTable({
                 </TD>
               </TR>
             );
-          })}
+          }} />
         </TBody>
       </Table>
+    </div>
+      )}
     </div>
   );
 }

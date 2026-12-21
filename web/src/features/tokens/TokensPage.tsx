@@ -7,6 +7,7 @@ import { Skeleton } from "../../components/ui/skeleton";
 import { QueryState } from "../../components/QueryState";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
+import { DataTableRows, DataTableToolbar, NoMatch, SortTH, useDataTable } from "../../components/ui/data-table";
 import { Table, TBody, TD, TH, THead, TR } from "../../components/ui/table";
 import { toast } from "../../components/ui/toast";
 import { cn } from "../../lib/cn";
@@ -16,12 +17,15 @@ import { toProblem } from "../../lib/problem";
 import { useCan, useMe } from "../auth/useMe";
 import { InstanceBanners } from "../fleet/InstanceBanners";
 import { InstanceProvider, useInstance, type InstanceRef } from "../fleet/instance";
-import { InstanceGroupSelect, InstanceRows, useGroupedByInstance, useReadOnlyInstances } from "../fleet/listUtil";
-import { rowKey, selectionRef, useFleetInstances, useLiveFleet, useMergedList, useSelection, withData, type Tagged } from "../fleet/lists";
+import { useReadOnlyInstances } from "../fleet/listUtil";
+import { InstancesCell, PerInstanceToggle, useFleetGrouping, type FleetEntry } from "../fleet/FleetGrouping";
+import { instanceNames } from "../fleet/fleetGroup";
+import { InstanceChooserButton, useInstanceSkip } from "../fleet/InstanceChooser";
+import { selectionRef, useFleetInstances, useLiveFleet, useMergedList, useSelection, withData, type Tagged } from "../fleet/lists";
 import { appsQuery, type App } from "../apps/api";
 import { hostsQuery, type Host } from "../hosts/api";
 import { sitesQuery, type Site } from "../sites/api";
-import { hostScopes, tokensLiveKey, useRevokeToken, useTokens, useTokenScopes, type CreatedToken, type ScopeInfo, type Token } from "./api";
+import { hostScopes, invalidateTokens, tokensLiveKey, useRevokeToken, useTokens, useTokenScopes, type CreatedToken, type ScopeInfo, type Token } from "./api";
 import { CreateTokenDialog } from "./CreateTokenDialog";
 import { TokenCreatedDialog } from "./TokenCreatedDialog";
 
@@ -144,6 +148,22 @@ function useResourceNames(): (instance: InstanceRef) => NameOf {
   return useCallback((instance: InstanceRef) => (kind: string, id: string) => names.get(`${kind}/${scoped(instance, id)}`), [names]);
 }
 
+/**
+ * What a grouped entry shows: the soonest expiry and the latest use over its tokens (the first token for the rest).
+ * One token: itself.
+ */
+function summaryOf(e: FleetEntry<Token>): Row {
+  if (e.rows.length === 1) return e.row;
+  const exp = e.rows.filter((r) => r.expires_at).sort((a, b) => (a.expires_at ?? "").localeCompare(b.expires_at ?? ""))[0];
+  const used = e.rows.filter((r) => r.last_used_at).sort((a, b) => (b.last_used_at ?? "").localeCompare(a.last_used_at ?? ""))[0];
+  return {
+    ...e.row,
+    expires_at: exp?.expires_at ?? e.row.expires_at,
+    last_used_at: used?.last_used_at ?? e.row.last_used_at,
+    last_used_ip: used?.last_used_ip ?? e.row.last_used_ip,
+  };
+}
+
 /** Revoke button of a row; it reads the rights of the row's instance (inside its InstanceProvider). */
 function RevokeButton({ token, readOnly, onRevoke }: { token: Token; readOnly: boolean; onRevoke: () => void }) {
   const can = useCan();
@@ -167,9 +187,16 @@ function TokensView() {
   const oneRows = useMemo(() => one.data?.map((t) => ({ ...t, _instance: ctx, _instanceName: "" })), [one.data, ctx]);
   const tokens = merged ? all.query : withData(one, oneRows);
   const readOnlyInstances = useReadOnlyInstances(merged ? all.instances : null);
-  const grouped = useGroupedByInstance();
   const scopes = useTokenScopes();
   const namesOf = useResourceNames();
+  const revokeSkip = useInstanceSkip("tokens:write", readOnlyInstances);
+  // Tokens are separate secrets; the same name, kind and rights on several instances (resource names, not IDs) are one row.
+  const sameToken = (t: Row) => {
+    const nameOf = namesOf(t._instance);
+    const grants = (t.grants ?? []).map((g) => `${g.scope}@${g.kind}/${g.id === "*" ? "*" : (nameOf(g.kind, g.id) ?? g.id)}`).sort();
+    return JSON.stringify([t.name, t.kind, t.oauth_client?.name ?? "", grants]);
+  };
+  const grouping = useFleetGrouping(tokens.data, sameToken, merged ? all.instances : null);
   const [creating, setCreating] = useState(false);
   // The new token with its plaintext; only while the "created" dialog is open.
   const [created, setCreated] = useState<CreatedToken | null>(null);
@@ -181,6 +208,38 @@ function TokensView() {
   const write = can("tokens:write");
   const now = tokens.dataUpdatedAt;
   const columns = 5 + (merged ? 1 : 0);
+  const table = useDataTable(grouping.entries, {
+    search: (e) => [e.row.name, e.row.oauth_client?.name, ...(e.row.grants ?? []).map((g) => g.scope), ...instanceNames(e)],
+    filters: [
+      { key: "kind", label: "Kind", value: (e) => (e.row.kind === "oauth" ? "oauth" : "api"), labelOf: (v) => (v === "oauth" ? "OAuth grant" : "API token") },
+      {
+        key: "expiry",
+        label: "Expiry",
+        value: (e) => {
+          const x = summaryOf(e).expires_at;
+          if (!x) return "never";
+          const t = new Date(x).getTime();
+          return t <= now ? "expired" : t - now < week ? "soon" : "later";
+        },
+        options: [
+          { value: "expired", label: "Expired" },
+          { value: "soon", label: "Expires within a week" },
+          { value: "later", label: "Expires later" },
+          { value: "never", label: "Never expires" },
+        ],
+      },
+      ...(merged ? [grouping.instanceFilter] : []),
+    ],
+    sorts: {
+      name: (e) => e.row.name,
+      created: { value: (e) => e.row.created_at, desc: true },
+      expires: (e) => summaryOf(e).expires_at ?? "",
+      used: { value: (e) => summaryOf(e).last_used_at ?? "", desc: true },
+      ...(merged ? { instance: (e: FleetEntry<Token>) => (e.all ? "" : e.instances.map((i) => i.name).join(", ")) } : {}),
+    },
+    groups: merged ? [grouping.instanceGroup] : [],
+    initial: { sort: { key: "created", dir: "desc" } },
+  });
 
   const addButton = write && (
     <Button onClick={() => setCreating(true)}>
@@ -196,14 +255,7 @@ function TokensView() {
         description="Tokens let scripts, CI jobs and other programs use the npme API. Each token has only the scopes you give it, and you can revoke it at any time."
         actions={addButton}
       />
-      {merged && (
-        <>
-          <InstanceBanners instances={all.instances} what="tokens" />
-          <div className="mb-4 flex justify-end">
-            <InstanceGroupSelect />
-          </div>
-        </>
-      )}
+      {merged && <InstanceBanners instances={all.instances} what="tokens" />}
       <QueryState
         query={tokens}
         empty={
@@ -215,28 +267,36 @@ function TokensView() {
           />
         }
       >
-        {(list) => (
+        {() => (
+          <>
+          <DataTableToolbar table={table} label="Search tokens">
+            {merged && <PerInstanceToggle grouping={grouping} />}
+          </DataTableToolbar>
+          {table.empty ? (
+            <NoMatch table={table} what="tokens" />
+          ) : (
           <Table>
             <THead>
               <tr>
-                <TH>Name</TH>
-                {merged && <TH>Instance</TH>}
-                <TH className="hidden md:table-cell">Created</TH>
-                <TH className="hidden sm:table-cell">Expires</TH>
-                <TH className="hidden lg:table-cell">Last used</TH>
+                <SortTH table={table} sortKey="name">Name</SortTH>
+                {merged && <SortTH table={table} sortKey="instance">Instance</SortTH>}
+                <SortTH table={table} sortKey="created" className="hidden md:table-cell">Created</SortTH>
+                <SortTH table={table} sortKey="expires" className="hidden sm:table-cell">Expires</SortTH>
+                <SortTH table={table} sortKey="used" className="hidden lg:table-cell">Last used</SortTH>
                 <TH>
                   <span className="sr-only">Actions</span>
                 </TH>
               </tr>
             </THead>
             <TBody>
-              <InstanceRows
-                items={[...list].sort((a, b) => b.created_at.localeCompare(a.created_at))}
-                grouped={merged && grouped}
+              <DataTableRows
+                table={table}
                 colSpan={columns}
-                row={(t) => {
+                row={(e) => {
+                  const t = summaryOf(e);
+                  const multi = e.rows.length > 1;
                   const grants = t.grants ?? [];
-                  const key = rowKey(t);
+                  const key = e.key;
                   const expanded = open === key;
                   const sensitive = grants.some((g) => scopes.data?.some((s) => s.scope === g.scope && s.sensitive));
                   const domId = `grants-${key.replace(/[^a-zA-Z0-9_-]/g, "-")}`;
@@ -288,8 +348,8 @@ function TokensView() {
                           </span>
                         </TD>
                         {merged && (
-                          <TD className="max-w-28 sm:max-w-40">
-                            <span className="block truncate text-[13px]">{t._instanceName}</span>
+                          <TD className="max-w-28 sm:max-w-44">
+                            <InstancesCell entry={e} total={grouping.total} />
                           </TD>
                         )}
                         <TD className="hidden md:table-cell">
@@ -304,6 +364,22 @@ function TokensView() {
                           <LastUsed token={t} now={now} />
                         </TD>
                         <TD className="w-10 pr-2 text-right">
+                          {multi ? (
+                            <InstanceChooserButton
+                              label="Revoke"
+                              ariaLabel={`Revoke ${t.name}`}
+                              title={`Revoke token "${t.name}"`}
+                              description='Programs using it on the picked instances get "unauthorized" from now on. This cannot be undone.'
+                              actionLabel="Revoke"
+                              destructive
+                              targets={e.rows.map((r) => ({ ref: r._instance, name: r._instanceName, row: r, skip: revokeSkip(r._instance) }))}
+                              run={async (r, client) => {
+                                const res = await client.DELETE("/api/v1/tokens/{id}", { params: { path: { id: r.id } } });
+                                if (res.error) throw res.error;
+                              }}
+                              onFinished={() => e.rows.forEach((r) => void invalidateTokens(r._instance))}
+                            />
+                          ) : (
                           <InstanceProvider value={t._instance}>
                             <RevokeButton
                               token={t}
@@ -314,6 +390,7 @@ function TokensView() {
                               }}
                             />
                           </InstanceProvider>
+                          )}
                         </TD>
                       </TR>
                       {expanded && (
@@ -341,6 +418,8 @@ function TokensView() {
               />
             </TBody>
           </Table>
+          )}
+          </>
         )}
       </QueryState>
 

@@ -73,7 +73,7 @@ export function useTokenScopes() {
   });
 }
 
-function invalidateTokens(instance: InstanceRef) {
+export function invalidateTokens(instance: InstanceRef) {
   return invalidateFor(instance, qk.tokens);
 }
 

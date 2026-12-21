@@ -8,6 +8,7 @@ import { ProblemAlert } from "../../components/ProblemAlert";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
+import { DataTableRows, DataTableToolbar, NoMatch, SortTH, useDataTable } from "../../components/ui/data-table";
 import { Select } from "../../components/ui/select";
 import { SkeletonRows } from "../../components/ui/skeleton";
 import { Table, TBody, TD, TH, THead, TR } from "../../components/ui/table";
@@ -120,6 +121,30 @@ export function AuditPage() {
   const filtered = f.action !== "" || f.targetKind !== "" || f.targetID !== "";
   const entries = result.items;
   const now = audit.dataUpdatedAt;
+  type Entry = Tagged<AuditEntry>;
+  const instanceName = new Map(entries.map((e) => [e._instance ?? "local", e._instanceName]));
+  // Search, filters and sorting work on the loaded entries; the action and object filters above ask the server.
+  const table = useDataTable(entries, {
+    search: (e) => [e.action, e.actor_label, targetName(e), e.target_id, kindLabel(e.target_kind), e.ip, e._instanceName],
+    filters: [
+      { key: "actor", label: "By", value: (e) => actorKind(e) },
+      { key: "kind", label: "Object", value: (e) => e.target_kind || null, labelOf: kindLabel },
+      ...(showInstance ? [{ key: "instance", label: "Instance", value: (e: Entry) => e._instance ?? "local", labelOf: (k: string) => instanceName.get(k) ?? k }] : []),
+    ],
+    sorts: {
+      time: { value: (e) => e.time, desc: true },
+      action: (e) => e.action,
+      by: (e) => e.actor_label,
+      object: (e) => targetName(e) ?? e.target_id,
+      ...(showInstance ? { instance: (e: Entry) => e._instanceName } : {}),
+    },
+    groups: [
+      ...(showInstance ? [{ key: "instance", label: "Group by instance", value: (e: Entry) => ({ key: e._instance ?? "local", name: e._instanceName }) }] : []),
+      { key: "action", label: "Group by action", value: (e) => e.action },
+      { key: "by", label: "Group by user", value: (e) => e.actor_label || "–" },
+    ],
+    initial: { sort: { key: "time", dir: "desc" } },
+  });
   const clear = () => {
     setOtherPicked(false);
     setFilters({ action: "", targetKind: "", targetID: "" });
@@ -206,19 +231,23 @@ export function AuditPage() {
         )
       ) : (
         <>
+          <DataTableToolbar table={table} label="Search loaded entries" placeholder="Search loaded entries" />
+          {table.empty ? (
+            <NoMatch table={table} what="loaded entries" />
+          ) : (
           <Table>
             <THead>
               <tr>
-                <TH>Time</TH>
-                <TH>Action</TH>
-                {showInstance && <TH className="hidden sm:table-cell">Instance</TH>}
-                <TH className="hidden sm:table-cell">By</TH>
-                <TH className="hidden md:table-cell">Object</TH>
+                <SortTH table={table} sortKey="time">Time</SortTH>
+                <SortTH table={table} sortKey="action">Action</SortTH>
+                {showInstance && <SortTH table={table} sortKey="instance" className="hidden sm:table-cell">Instance</SortTH>}
+                <SortTH table={table} sortKey="by" className="hidden sm:table-cell">By</SortTH>
+                <SortTH table={table} sortKey="object" className="hidden md:table-cell">Object</SortTH>
                 <TH className="hidden lg:table-cell">IP address</TH>
               </tr>
             </THead>
             <TBody>
-              {entries.map((e) => {
+              <DataTableRows table={table} colSpan={showInstance ? 6 : 5} row={(e) => {
                 const id = rowKey(e);
                 const expanded = open === id;
                 const name = targetName(e);
@@ -300,9 +329,10 @@ export function AuditPage() {
                     )}
                   </Fragment>
                 );
-              })}
+              }} />
             </TBody>
           </Table>
+          )}
           <div className="mt-4 flex flex-wrap items-center gap-3 text-[13px] text-muted">
             <span>
               {entries.length} {entries.length === 1 ? "entry" : "entries"}
