@@ -39,6 +39,10 @@ const (
 	liveRefreshEvery = time.Second
 	// liveEntryOverhead is the size counted for an entry besides its key and body.
 	liveEntryOverhead = 256
+	// liveRequestFlights is the number of fetches that requests may have running at once per instance (and for the
+	// controller's own entry). Above it a request joins a running fetch of its key or answers stale or pending at once,
+	// so requests never pile up work that outlives them. Background refreshes have their own slots.
+	liveRequestFlights = 8
 )
 
 // Results of a cache lookup (metric npme_fleet_cache_requests_total{result}).
@@ -64,6 +68,15 @@ type liveReq struct {
 	// fetch, when set, answers the request in place of liveCacheOptions.fetch (the controller's own entry: an
 	// in-process call of its REST API).
 	fetch func(ctx context.Context) (json.RawMessage, string)
+	// strict: the rights the instance gives this controller are unknown (an instance that reports no preset), so a
+	// cut of them cannot be seen: after a failed fetch the old answer is never served.
+	strict bool
+	// noRefresh: never refreshed in the background (a local entry of a token or OAuth principal, which may be revoked
+	// meanwhile).
+	noRefresh bool
+	// unbounded: not limited by liveRequestFlights (calls without the live budget, such as saved filter alerts, which
+	// need the answer).
+	unbounded bool
 }
 
 // liveResult is what a lookup gives one entry of the answer.
@@ -105,10 +118,11 @@ type liveFlight struct {
 }
 
 type liveInst struct {
-	ctx    context.Context
-	cancel context.CancelFunc
-	gen    uint64        // raised by every invalidation
-	sem    chan struct{} // background refreshes of this instance
+	ctx      context.Context
+	cancel   context.CancelFunc
+	gen      uint64        // raised by every invalidation
+	sem      chan struct{} // background refreshes of this instance
+	requests int           // running fetches started by requests (at most liveRequestFlights)
 }
 
 type liveCacheOptions struct {
@@ -238,12 +252,29 @@ func (e *liveEntry) fresh(now time.Time) bool {
 	return e.body != nil && e.err == "" && !e.expired && now.Sub(e.bodyAt) < e.ttl
 }
 
-// staleResult is e's last answer as a stale result; ok false when it has none (or only one older than 24 h).
+// staleResult is e's last answer as a stale result; ok false when it has none (or only one older than 24 h), when
+// the last fetch was refused for rights or authentication, or when it failed and the instance's rights are unknown.
 func (e *liveEntry) staleResult(now time.Time) (liveResult, bool) {
-	if e.body == nil || now.Sub(e.bodyAt) > liveStaleMax {
+	if e.body == nil || now.Sub(e.bodyAt) > liveStaleMax || noStaleAfter(e.err, e.req.strict) {
 		return liveResult{}, false
 	}
 	return liveResult{body: e.body, stale: true, asOf: e.bodyAt, result: CacheStale}, true
+}
+
+// refusalCodes are the error codes of an answer that refused the request for its rights or authentication.
+var refusalCodes = map[string]bool{
+	"missing_scope": true, "instance_missing_scope": true, "unauthenticated": true, "session_required": true,
+	"instance_refused": true, "fleet_chain_refused": true, "grant_exceeds_own": true, "forbidden": true,
+	"http_401": true, "http_403": true,
+}
+
+// refusal reports whether code refused the request for its rights or authentication: an old answer made with the
+// earlier rights must not be served any more.
+func refusal(code string) bool { return refusalCodes[code] }
+
+// noStaleAfter reports whether the old answer must not be served after a fetch that ended with code.
+func noStaleAfter(code string, strict bool) bool {
+	return code != "" && (strict || refusal(code))
 }
 
 // instLocked returns the state of the instance, creating it; lc.mu is held.
@@ -292,6 +323,15 @@ func (lc *liveCache) get(ctx context.Context, deadline time.Time, r liveReq, rig
 		return res
 	}
 	f := lc.flightLocked(e, nil)
+	if f == nil { // the instance's request fetches are all busy: what the cache has, at once
+		res := liveResult{pending: true, result: CachePending}
+		if s, ok := e.staleResult(now); ok {
+			res = s
+		}
+		lc.mu.Unlock()
+		lc.count(res.result)
+		return res
+	}
 	lc.mu.Unlock()
 
 	var timeout <-chan time.Time
@@ -308,7 +348,7 @@ func (lc *liveCache) get(ctx context.Context, deadline time.Time, r liveReq, rig
 		} else {
 			res.err = f.err
 			lc.mu.Lock()
-			if cur := lc.entries[key]; cur != nil {
+			if cur := lc.entries[key]; cur != nil && !noStaleAfter(f.err, r.strict) {
 				if s, ok := cur.staleResult(lc.o.now()); ok {
 					res.body, res.stale, res.asOf = s.body, true, s.asOf
 				}
@@ -348,7 +388,8 @@ func (lc *liveCache) cached(r liveReq, rights string) (liveResult, bool) {
 
 // flightLocked returns the running fetch of e when it started in the instance's current generation, else starts
 // one (a fetch from before an invalidation may hold old data). sem non-nil = a background refresh that holds a slot
-// of sem until it ends. lc.mu is held.
+// of sem until it ends. A request (sem nil) starts one only while the instance has fewer than liveRequestFlights
+// request fetches running (unless e.req is unbounded); else it gets nil. lc.mu is held.
 func (lc *liveCache) flightLocked(e *liveEntry, sem chan struct{}) *liveFlight {
 	in := lc.instLocked(e.inst)
 	if f := e.flight; f != nil && f.gen == in.gen {
@@ -356,6 +397,13 @@ func (lc *liveCache) flightLocked(e *liveEntry, sem chan struct{}) *liveFlight {
 			<-sem // joined: the slot is not used
 		}
 		return f
+	}
+	request := sem == nil
+	if request {
+		if in.requests >= liveRequestFlights && !e.req.unbounded {
+			return nil
+		}
+		in.requests++
 	}
 	lc.seq++
 	f := &liveFlight{done: make(chan struct{}), gen: in.gen, seq: lc.seq}
@@ -366,6 +414,13 @@ func (lc *liveCache) flightLocked(e *liveEntry, sem chan struct{}) *liveFlight {
 		defer lc.wg.Done()
 		if sem != nil {
 			defer func() { <-sem }()
+		}
+		if request {
+			defer func() {
+				lc.mu.Lock()
+				in.requests--
+				lc.mu.Unlock()
+			}()
 		}
 		body, code := lc.doFetch(in.ctx, r)
 		f.body, f.err, f.at = body, code, lc.o.now()
@@ -400,6 +455,11 @@ func (lc *liveCache) finish(key string, in *liveInst, f *liveFlight) {
 	}
 	e.dataSeq = f.seq
 	e.err = f.err
+	if refusal(f.err) && e.body != nil { // made with rights the instance does not grant any more: never served again
+		lc.bytes -= int64(len(e.body))
+		e.size -= int64(len(e.body))
+		e.body, e.bodyAt = nil, time.Time{}
+	}
 	if f.err == "" {
 		size := int64(len(f.body))
 		lc.bytes += size - int64(len(e.body))
@@ -515,7 +575,7 @@ func (lc *liveCache) tick() {
 			continue
 		}
 		early := e.ttl * 3 / 4
-		if used > liveRefreshWindow || e.body == nil || e.flight != nil || now.Sub(e.startedAt) < early ||
+		if e.req.noRefresh || used > liveRefreshWindow || e.body == nil || e.flight != nil || now.Sub(e.startedAt) < early ||
 			(!e.expired && now.Sub(e.bodyAt) < early) {
 			continue
 		}

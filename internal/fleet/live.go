@@ -199,8 +199,11 @@ func (s *Service) live(ctx context.Context, op LiveOp, sel string, path string, 
 			target += "?" + q.Encode()
 		}
 		st, compatible, connected, ok := c.Lookup(e.ID)
-		req := liveReq{inst: e.ID, op: op, target: target, body: body, caller: caller}
-		rights := rightsFingerprint(caller.Scopes, presetOf(st))
+		preset := presetOf(st)
+		// strict: an instance that reports no preset (older version) may cut the controller's rights unseen
+		req := liveReq{inst: e.ID, op: op, target: target, body: body, caller: caller, strict: preset == "",
+			unbounded: deadline.IsZero()}
+		rights := rightsFingerprint(caller.Scopes, preset)
 		if !ok || !connected {
 			e.State, e.Error = ListOffline, "instance_offline"
 			if res, have := s.lc.cached(req, rights); have {
@@ -253,9 +256,10 @@ const LocalLiveID = "local"
 // of the request) and the call waits at most the live budget (WithoutLiveBudget: until it ends); after that the
 // entry gets the last answer (Stale) or state pending and the fetch goes on and fills the cache. target is the
 // request path with its encoded query, body the JSON body of a POST operation (nil = GET), rights the caller's
-// fingerprint (LocalRights). fetch must not use the request's context. Without the live cache (no controller side)
-// fetch runs at once with ctx. The entry has ID LocalLiveID and no name.
-func (s *Service) LiveLocal(ctx context.Context, op LiveOp, target string, body []byte, rights string,
+// fingerprint (LocalRights). refresh false = the entry is never refreshed in the background (a token or OAuth
+// principal, which may be revoked meanwhile). fetch must not use the request's context. Without the live cache (no
+// controller side) fetch runs at once with ctx. The entry has ID LocalLiveID and no name.
+func (s *Service) LiveLocal(ctx context.Context, op LiveOp, target string, body []byte, rights string, refresh bool,
 	fetch func(ctx context.Context) (json.RawMessage, string)) LiveEntry {
 	e := LiveEntry{ID: LocalLiveID, State: ListOnline}
 	if s == nil || s.lc == nil {
@@ -267,8 +271,10 @@ func (s *Service) LiveLocal(ctx context.Context, op LiveOp, target string, body 
 		defer cancel()
 		return fetch(ctx)
 	}
-	req := liveReq{inst: LocalLiveID, op: op, target: target, body: body, fetch: run}
-	res := s.lc.get(ctx, s.liveDeadline(ctx), req, rights)
+	deadline := s.liveDeadline(ctx)
+	req := liveReq{inst: LocalLiveID, op: op, target: target, body: body, fetch: run, noRefresh: !refresh,
+		unbounded: deadline.IsZero()}
+	res := s.lc.get(ctx, deadline, req, rights)
 	e.Body, e.Error, e.Stale, e.AsOf = res.body, res.err, res.stale, res.asOf
 	if res.pending {
 		e.State = ListPending

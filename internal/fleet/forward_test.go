@@ -59,6 +59,7 @@ type forwardHarness struct {
 	ctrl       *fleet.Controller
 	id         string
 	stopMember func()
+	member     *fleet.Member
 }
 
 // newForwardHarness runs a controller (role controller, display name "home") and one managed instance "edge" with
@@ -123,7 +124,7 @@ func newForwardHarness(t *testing.T, ctx context.Context, ctrlVersion, memberVer
 		_, _, connected, _ := ctrl.Lookup(inst.ID)
 		return connected
 	})
-	return &forwardHarness{svc: svc, ctrl: ctrl, id: inst.ID, stopMember: stopMember}
+	return &forwardHarness{svc: svc, ctrl: ctrl, id: inst.ID, stopMember: stopMember, member: m}
 }
 
 func (h *forwardHarness) forward(ctx context.Context, t *testing.T, method, path string, c fleet.Caller, hdr http.Header) (*http.Response, error) {

@@ -487,7 +487,9 @@ func localLive(ctx context.Context, d Deps, root *rootHandler, outer *http.Reque
 		}
 	}
 	rights := fleet.LocalRights(p, base, rp.ID, rp.Origin)
-	e := d.Fleet.LiveLocal(ctx, op, target, body, rights, func(fctx context.Context) (json.RawMessage, string) {
+	// a token or OAuth principal may be revoked after the request: its answers are never refreshed in the background
+	refresh := p.Kind == authz.PrincipalSession
+	e := d.Fleet.LiveLocal(ctx, op, target, body, rights, refresh, func(fctx context.Context) (json.RawMessage, string) {
 		fctx = WithBaseURL(fctx, base)
 		if admin {
 			fctx = WithAdminRequest(fctx, rp.ID, rp.Origin)

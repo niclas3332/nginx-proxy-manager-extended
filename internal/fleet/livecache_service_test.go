@@ -126,7 +126,7 @@ func TestLiveLocalBudget(t *testing.T) {
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		local = h.svc.LiveLocal(reqCtx, op, "/api/v1/analytics/summary?range=24h", nil, rights, slowLocal)
+		local = h.svc.LiveLocal(reqCtx, op, "/api/v1/analytics/summary?range=24h", nil, rights, true, slowLocal)
 	}()
 	remote := h.svc.Live(reqCtx, op, "all", op.Path, url.Values{"range": {"24h"}}, nil, caller)
 	wg.Wait()
@@ -142,7 +142,7 @@ func TestLiveLocalBudget(t *testing.T) {
 	}
 	// the local call fills the cache in the background: the next request gets it at once, without a second call
 	waitFor(t, ctx, "local answer cached", func() bool {
-		e := h.svc.LiveLocal(ctx, op, "/api/v1/analytics/summary?range=24h", nil, rights, slowLocal)
+		e := h.svc.LiveLocal(ctx, op, "/api/v1/analytics/summary?range=24h", nil, rights, true, slowLocal)
 		return string(e.Body) == `{"local":1}` && !e.Stale && e.State == fleet.ListOnline
 	})
 	if n := calls.Load(); n != 1 {
@@ -159,7 +159,7 @@ func TestLiveLocalBudget(t *testing.T) {
 	writes := h.svc.LocalWrites(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusCreated) }))
 	writes.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/api/v1/hosts", nil))
 	start = time.Now()
-	e := h.svc.LiveLocal(ctx, op, "/api/v1/analytics/summary?range=24h", nil, rights, slowLocal)
+	e := h.svc.LiveLocal(ctx, op, "/api/v1/analytics/summary?range=24h", nil, rights, true, slowLocal)
 	if el := time.Since(start); el > fleet.DefaultLiveBudget+time.Second {
 		t.Fatalf("stale local took %v", el)
 	}
@@ -167,7 +167,31 @@ func TestLiveLocalBudget(t *testing.T) {
 		t.Fatalf("after a write %+v", e)
 	}
 	waitFor(t, ctx, "new local answer", func() bool {
-		e := h.svc.LiveLocal(ctx, op, "/api/v1/analytics/summary?range=24h", nil, rights, slowLocal)
+		e := h.svc.LiveLocal(ctx, op, "/api/v1/analytics/summary?range=24h", nil, rights, true, slowLocal)
 		return string(e.Body) == `{"local":2}` && !e.Stale
 	})
+}
+
+// TestSetPresetHealthAtOnce (review I1): a changed preset reaches the controller at once (not at the next health
+// poll), so the live answers made with the old rights are dropped right away.
+func TestSetPresetHealthAtOnce(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	h := newForwardHarness(t, ctx, "1.2.0", "1.2.3", &stubAPI{})
+	waitFor(t, ctx, "first health", func() bool {
+		st, _, _, _ := h.ctrl.Lookup(h.id)
+		return st.Health != nil
+	})
+	start := time.Now()
+	if err := h.member.SetPreset(ctx, authz.Principal{Kind: authz.PrincipalSession, UserID: "u", Label: "admin"}, "analytics-readonly"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, ctx, "new preset on the controller", func() bool {
+		st, _, _, _ := h.ctrl.Lookup(h.id)
+		return st.Health != nil && st.Health.Preset == "analytics-readonly"
+	})
+	// the member's health poll is 5 s: an answer well before it came from the immediate send
+	if el := time.Since(start); el > 3*time.Second {
+		t.Fatalf("preset reached the controller after %v", el)
+	}
 }

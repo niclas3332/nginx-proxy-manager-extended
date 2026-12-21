@@ -232,6 +232,33 @@ const pendingRefetch = 2_000;
 /** Some instance has not answered within the controller's budget and has nothing cached (state pending). */
 const anyPending = (instances: { state: string }[] | undefined) => (instances ?? []).some((i) => i.state === "pending");
 
+/** Some connected instance answered with its last data (stale): the controller's fetch goes on. */
+const anyStale = (instances: { state: string; stale?: boolean }[] | undefined) =>
+  (instances ?? []).some((i) => i.stale === true && i.state !== "offline");
+
+/** How many answers in a row with a stale instance are asked again after pendingRefetch. */
+const staleRetries = 3;
+/** Per query: the answer (dataUpdatedAt) last counted and the number of stale answers in a row. */
+const staleTries = new WeakMap<object, { at: number; n: number }>();
+
+/**
+ * pendingRefetch while an instance is pending, and for up to staleRetries answers in a row while a connected
+ * instance is stale (the banner says "updating"); else undefined (the page's own interval). q is the query.
+ */
+function soonInterval(q: object, updatedAt: number, instances: { state: string; stale?: boolean }[] | undefined): number | undefined {
+  if (anyPending(instances)) return pendingRefetch;
+  if (!anyStale(instances)) {
+    staleTries.delete(q);
+    return undefined;
+  }
+  let t = staleTries.get(q);
+  if (!t || t.at !== updatedAt) {
+    t = { at: updatedAt, n: (t?.n ?? 0) + 1 };
+    staleTries.set(q, t);
+  }
+  return t.n <= staleRetries ? pendingRefetch : undefined;
+}
+
 type Merged<T> = { items: Tagged<T>[]; instances: ListInstance[] };
 
 /** Items of every entry with a body (tagged with its instance) and the state of every entry. */
@@ -364,14 +391,11 @@ export function useLiveFleet<T>(
   const fleetFn = async ({ signal }: { signal: AbortSignal }): Promise<Merged<T>> => toMerged(await getLive(op, selected, query, signal), pick);
   // retry and keepPrevious: reports that answer analytics_unavailable once and keep the old answer on screen.
   const extra = { retry: opts.retry, placeholderData: opts.keepPrevious ? keepPreviousData : undefined };
-  // A pending instance is asked again soon; otherwise the page's own interval.
+  // A pending (or, a few times, a stale) instance is asked again soon; otherwise the page's own interval.
   const pageInterval = opts.refetchInterval;
-  const fleetInterval = (q: { state: { data?: unknown; error: Error | null } }) =>
-    anyPending((q.state.data as Merged<T> | undefined)?.instances)
-      ? pendingRefetch
-      : typeof pageInterval === "function"
-        ? pageInterval(q)
-        : pageInterval;
+  const fleetInterval = (q: { state: { data?: unknown; dataUpdatedAt: number; error: Error | null } }) =>
+    soonInterval(q, q.state.dataUpdatedAt, (q.state.data as Merged<T> | undefined)?.instances) ??
+    (typeof pageInterval === "function" ? pageInterval(q) : pageInterval);
   const options = remote
     ? { queryKey: fleetKey, queryFn: fleetFn, select: selectItems<T>, refetchInterval: fleetInterval, enabled, ...extra }
     : {
@@ -397,8 +421,8 @@ export function useLiveFleet<T>(
 
 type LivePage<T> = { entries: PageEntry<T>[] };
 
-/** Some instance of the loaded pages is pending. */
-const pagesPending = <T,>(pages: LivePage<T>[] | undefined) => (pages ?? []).some((p) => anyPending(p.entries));
+/** The entries of every loaded page. */
+const pageEntries = <T,>(pages: LivePage<T>[] | undefined) => (pages ?? []).flatMap((p) => p.entries);
 
 /**
  * One page of a paged live list. selection null = not a controller: the operation's own path on this instance with
@@ -482,7 +506,8 @@ export function useLivePages<T>(
     queryFn: ({ pageParam, signal }) => fetchLivePage(op, remote ? selection : null, query, pageParam, signal, pick, localName),
     getNextPageParam: (_last, all) => nextCursors(pageSources(all.map((p) => p.entries)), time),
     refetchInterval: (q) =>
-      pagesPending(q.state.data?.pages) ? pendingRefetch : typeof ri === "function" ? ri(q.state.data?.pages.length ?? 0) : ri,
+      soonInterval(q, q.state.dataUpdatedAt, pageEntries(q.state.data?.pages)) ??
+      (typeof ri === "function" ? ri(q.state.data?.pages.length ?? 0) : ri),
     retry: opts.retry,
     placeholderData: opts.keepPrevious ? keepPreviousData : undefined,
     enabled: opts.enabled !== false && !sel.pending,
@@ -540,7 +565,7 @@ export function useLoadMore<T>(
     enabled: from !== null && !sel.pending,
     refetchOnWindowFocus: false,
     staleTime: Infinity,
-    refetchInterval: (q) => (pagesPending(q.state.data?.pages) ? pendingRefetch : false),
+    refetchInterval: (q) => soonInterval(q, q.state.dataUpdatedAt, pageEntries(q.state.data?.pages)) ?? false,
   });
   const pages = result.data?.pages;
   const merged = useMemo(() => {

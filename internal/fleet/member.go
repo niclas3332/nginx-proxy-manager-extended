@@ -166,6 +166,9 @@ type Member struct {
 	repMu   sync.Mutex
 	reports []queuedReport
 	reportC chan struct{}
+	// healthNow asks the notice loop to send a health report at once (the preset changed: the controller drops the
+	// live answers made with the old rights without waiting for the next poll)
+	healthNow chan struct{}
 }
 
 type peerConnInfo struct{ id, fp string }
@@ -203,7 +206,7 @@ func NewMember(o MemberOptions) *Member {
 
 	base, stop := context.WithCancel(context.Background())
 	m := &Member{
-		o: o, changed: make(chan struct{}, 1), reportC: make(chan struct{}, 1), baseCtx: base, baseStop: stop,
+		o: o, changed: make(chan struct{}, 1), reportC: make(chan struct{}, 1), healthNow: make(chan struct{}, 1), baseCtx: base, baseStop: stop,
 		api: o.API, start: o.Now(), delay: o.OfflineDelay,
 		peerByFP: map[string]string{}, ctrlConns: map[*transport.Conn]struct{}{},
 		peerConns: map[*transport.Conn]peerConnInfo{}, heard: map[string]PeerState{}, pubPeers: map[string]bool{},
@@ -800,6 +803,7 @@ func (m *Member) sendHealth(ctx context.Context, conn *transport.Conn) {
 	t := time.NewTicker(m.o.HealthPoll)
 	defer t.Stop()
 	for {
+		force := false
 		select {
 		case <-ctx.Done():
 			return
@@ -852,10 +856,12 @@ func (m *Member) sendHealth(ctx context.Context, conn *transport.Conn) {
 				}
 			}
 			continue
+		case <-m.healthNow:
+			force = true
 		case <-t.C:
 		}
 		h := m.health(ctx)
-		if h == last && time.Since(lastSent) < m.o.HealthEvery {
+		if !force && h == last && time.Since(lastSent) < m.o.HealthEvery {
 			continue
 		}
 		if err := send(h); err != nil {
@@ -1232,6 +1238,10 @@ func (m *Member) SetPreset(ctx context.Context, actor authz.Principal, preset st
 	m.mu.Lock()
 	m.setMembershipLocked(&mem)
 	m.mu.Unlock()
+	select { // the controller learns the new preset at once
+	case m.healthNow <- struct{}{}:
+	default:
+	}
 	if old != "" {
 		if err := m.o.Tokens.RevokeFleet(context.WithoutCancel(ctx), old); err != nil {
 			m.o.Log.Error("fleet: revoke the old fleet token", "error", err)

@@ -4,10 +4,16 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
 )
+
+// NoticeAnyWrite is the operation a changed notice names for every successful write through the REST API, also
+// when the write changes no cached list (settings, tokens, backups, OAuth clients): the controller then asks the
+// instance again for its live answers. Cached lists ignore it (not a cached operation).
+const NoticeAnyWrite = "write"
 
 // DefaultNoticeDebounce is the wait between the first change of a burst and the changed notice (spec §7.2).
 const DefaultNoticeDebounce = time.Second
@@ -83,7 +89,8 @@ func (n *Notices) Take() []string {
 }
 
 // Middleware marks the lists a write changed: after next returns with a 2xx status for a method other than GET,
-// HEAD or OPTIONS, it marks ListsForPath of the request path.
+// HEAD or OPTIONS, it marks ListsForPath of the request path, and NoticeAnyWrite unless the request was a dry run or
+// a read with a body (the live operations with a body, the fleet live calls).
 func (n *Notices) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
@@ -94,7 +101,11 @@ func (n *Notices) Middleware(next http.Handler) http.Handler {
 		sw := &statusWriter{ResponseWriter: w}
 		next.ServeHTTP(sw, r)
 		if sw.status >= 200 && sw.status < 300 {
-			n.Mark(ListsForPath(r.URL.Path)...)
+			ops := ListsForPath(r.URL.Path)
+			if dry, _ := strconv.ParseBool(r.URL.Query().Get("dry_run")); !dry && !liveReadPath(r.URL.Path) {
+				ops = append(ops, NoticeAnyWrite)
+			}
+			n.Mark(ops...)
 		}
 	})
 }
