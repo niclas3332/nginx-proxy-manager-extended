@@ -58,6 +58,11 @@ export function analyticsOff(error: unknown, instances: ListInstance[] | null): 
 /**
  * One analytics read over the selected instances (a host filter that names an instance narrows it to that one) and
  * the merge of their answers. Without a fleet it is the plain local query under the page's own key.
+ *
+ * A fleet answer can hold no body at all: every instance is still pending (none answered within the controller's
+ * budget; asked again in about 2 s) or failed. The result is then never a success without data (the cards would read
+ * the fields of undefined): pending while an instance is pending (or the instance states are not read yet), else the
+ * error of noAnswer. The instance states stay in instances for InstanceBanners.
  */
 export function useAnalyticsLive<T, M>(
   op: LiveOpId,
@@ -72,10 +77,24 @@ export function useAnalyticsLive<T, M>(
   const { query: q, instances } = useLiveFleet(op, query, pick, { key, selection, ...common, ...opts });
   const items = q.data;
   const data = useMemo(() => (items && (items.length > 0 || !remote) ? merge(items, remote) : undefined), [items, remote]); // eslint-disable-line react-hooks/exhaustive-deps
-  const failed = remote && !q.isPending && !q.isError && items?.length === 0 ? noAnswer(instances) : null;
   const result = withData(q, data) as UseQueryResult<M>;
-  const out = failed ? ({ ...result, data: undefined, error: failed, isError: true, isSuccess: false, status: "error" } as UseQueryResult<M>) : result;
+  let out = result;
+  if (!q.isPending && !q.isError && data === undefined) {
+    const failed = remote ? emptyFleetError(instances) : null;
+    out = failed
+      ? ({ ...result, data: undefined, error: failed, isError: true, isSuccess: false, status: "error" } as UseQueryResult<M>)
+      : ({ ...result, data: undefined, isPending: true, isLoading: q.isFetching, isSuccess: false, status: "pending" } as UseQueryResult<M>);
+  }
   return Object.assign(out, { instances }) as AnalyticsResult<M>;
+}
+
+/**
+ * The error of a fleet answer without any body: null while an instance is pending or the instance states are not
+ * read yet (the result stays pending), else the error of noAnswer (no instances at all: instance_unavailable).
+ */
+export function emptyFleetError(instances: ListInstance[] | null): ApiError | null {
+  if (!instances || instances.some((i) => i.state === "pending")) return null;
+  return noAnswer(instances) ?? new ApiError({ status: 503, code: "instance_unavailable", detail: "No instance answered." });
 }
 
 export const bodies = <T,>(b: unknown): T[] => [b as T];
