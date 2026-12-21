@@ -1,5 +1,6 @@
-// Settings cards under All on a controller: the values of every instance (equal values once, differing ones per
-// instance), "Edit" for one chosen instance (the card's own form in its InstanceProvider) and "Apply to all
+// Settings cards under All on a controller: the values of every instance (fleet grouping: a value equal everywhere
+// once with "All instances", differing values with the instances that have them; "Show per instance" ungroups into
+// one column per instance with its own Edit), "Edit" for one chosen instance (the card's own form in its InstanceProvider) and "Apply to all
 // instances" for the values that are not instance-specific. Without All (one instance, no fleet) the card's own
 // form, unchanged.
 import { createContext, useContext, useState, type ReactNode } from "react";
@@ -15,10 +16,12 @@ import { Skeleton } from "../../components/ui/skeleton";
 import { Table, TBody, TD, TH, THead, TR } from "../../components/ui/table";
 import { toProblem } from "../../lib/problem";
 import { useCan } from "../auth/useMe";
+import { answeredInstances, groupByFleet, type InstanceInfo } from "./fleetGroup";
+import { InstancesCell, PerInstanceToggle, useFleetGrouping } from "./FleetGrouping";
 import { InstanceBanners } from "./InstanceBanners";
 import { InstanceProvider, useInstance, type InstanceRef } from "./instance";
 import { livePath, useFleetInstances, useLiveFleet, useSelection, type LiveOpId, type ListInstance, type Tagged } from "./lists";
-import { applyFailure, applyTargets, settingRows, type SettingField } from "./settingsOverview";
+import { applyFailure, applyTargets, type SettingField } from "./settingsOverview";
 
 export type { SettingField } from "./settingsOverview";
 
@@ -80,29 +83,44 @@ function AllInstances<B>({ op, queryKey, what, fields, apply, enabled = true, ch
   const list = instances ?? [];
   const editRef = editing === undefined ? undefined : (list.find((i) => i.id === editing)?.ref ?? (editing === "local" ? null : editing));
   const editName = list.find((i) => i.id === editing)?.name ?? editing;
+  // Instances with exactly the same values form one group; "Show per instance" ungroups the table.
+  const grouping = useFleetGrouping(query.data, (x) => fields.map((f) => f.text(x)).join("\u0000"), instances);
+  const of = answeredInstances(instances, "");
+  const edit = (ref: InstanceRef) => setEditing(ref ?? "local");
   return (
     <div className="space-y-4">
       <InstanceBanners instances={instances} what={`the ${what}`} />
       <QueryState query={query} loading={<Skeleton className="h-24" />} isEmpty={() => false}>
-        {() => <Overview fields={fields} items={items} />}
+        {() =>
+          grouping.perInstance ? (
+            <PerInstance fields={fields} items={items} onEdit={edit} canEdit={(ref) => editable(list, ref)} />
+          ) : (
+            <Overview fields={fields} items={items} of={of} total={grouping.total} />
+          )
+        }
       </QueryState>
-      <div className="flex flex-wrap items-end gap-2">
-        <FormField label="Edit the settings of" className="min-w-56">
-          <Select
-            value={editing}
-            onValueChange={setEditing}
-            placeholder="Choose an instance"
-            options={list.map((i) => ({
-              value: i.id,
-              label: i.name,
-              disabled: i.state === "offline" || i.state === "pending",
-              description: i.ref === null ? "This instance" : i.state === "offline" ? "Offline" : i.state === "version_mismatch" ? "Another version: read-only" : undefined,
-            }))}
-          />
-        </FormField>
+      <div className="flex flex-wrap items-end gap-3">
+        {!grouping.perInstance && (
+          <FormField label="Edit the settings of" className="min-w-56">
+            <Select
+              value={editing}
+              onValueChange={setEditing}
+              placeholder="Choose an instance"
+              options={list.map((i) => ({
+                value: i.id,
+                label: i.name,
+                disabled: !editable(list, i.ref),
+                description: i.ref === null ? "This instance" : i.state === "offline" ? "Offline" : i.state === "version_mismatch" ? "Another version: read-only" : undefined,
+              }))}
+            />
+          </FormField>
+        )}
         {apply && can(apply.scope, "*") && fields.some((f) => f.shared) && items.length > 1 && (
           <ApplyDialog op={op} queryKey={queryKey} what={what} fields={fields} apply={apply} items={items} instances={list} />
         )}
+        <span className="pb-2">
+          <PerInstanceToggle grouping={grouping} />
+        </span>
       </div>
       {editing !== undefined && editRef !== undefined && (
         <section aria-label={`Settings of ${editName}`} className="space-y-4 border-t border-line pt-5">
@@ -125,10 +143,18 @@ function AllInstances<B>({ op, queryKey, what, fields, apply, enabled = true, ch
   );
 }
 
-/** One line per value: the value once ("all instances") when it is equal everywhere, else one entry per instance. */
-function Overview<B>({ fields, items }: { fields: SettingField<B>[]; items: Tagged<B>[] }) {
+/** An instance whose form can open: not offline and answered (pending has no values yet). */
+function editable(list: ListInstance[], ref: InstanceRef): boolean {
+  const i = list.find((x) => x.ref === ref);
+  return !i || (i.state !== "offline" && i.state !== "pending");
+}
+
+/**
+ * Grouped: one line per setting; a value every instance has once with "All instances", otherwise each value with the
+ * instances that have it (fleet grouping by the value text).
+ */
+function Overview<B>({ fields, items, of, total }: { fields: SettingField<B>[]; items: Tagged<B>[]; of: InstanceInfo[]; total: number }) {
   if (items.length === 0) return <p className="text-[13px] text-muted">No instance answered.</p>;
-  const rows = settingRows(fields, items);
   return (
     <Table>
       <THead>
@@ -138,30 +164,83 @@ function Overview<B>({ fields, items }: { fields: SettingField<B>[]; items: Tagg
         </tr>
       </THead>
       <TBody>
-        {rows.map((r) => (
-          <TR key={r.label}>
-            <TD className="align-top text-[13px] font-medium">{r.label}</TD>
-            <TD className="text-[13px]">
-              {r.same !== null ? (
-                <span className="break-words">
-                  {r.same}
-                  {items.length > 1 && <span className="text-muted"> · all instances</span>}
-                </span>
-              ) : (
-                <ul className="space-y-0.5">
-                  {r.per.map((p, n) => (
-                    // Two instances may carry the same name: keyed by position (the list is rebuilt as a whole).
-                    <li key={n} className="break-words">
-                      <span className="text-muted">{p.name}:</span> {p.text}
+        {fields.map((f) => {
+          const values = groupByFleet(items, f.text, of);
+          return (
+            <TR key={f.label}>
+              <TD className="align-top text-[13px] font-medium">
+                {f.label}
+                {!f.shared && <span className="block text-xs font-normal text-muted">Per instance</span>}
+              </TD>
+              <TD className="text-[13px]">
+                <ul className="space-y-1">
+                  {values.map((v) => (
+                    <li key={v.key} className="flex flex-wrap items-start gap-x-3 gap-y-0.5">
+                      <span className="break-words">{f.text(v.row)}</span>
+                      {total > 1 && <InstancesCell entry={v} total={total} />}
                     </li>
                   ))}
                 </ul>
-              )}
-            </TD>
-          </TR>
-        ))}
+              </TD>
+            </TR>
+          );
+        })}
       </TBody>
     </Table>
+  );
+}
+
+/** Ungrouped: one column per instance with its own Edit; values that differ between instances are marked. */
+function PerInstance<B>({
+  fields,
+  items,
+  onEdit,
+  canEdit,
+}: {
+  fields: SettingField<B>[];
+  items: Tagged<B>[];
+  onEdit: (ref: InstanceRef) => void;
+  canEdit: (ref: InstanceRef) => boolean;
+}) {
+  return (
+    <div className="overflow-x-auto">
+      <Table>
+        <THead>
+          <tr>
+            <TH>Setting</TH>
+            {items.map((x) => (
+              <TH key={x._instance ?? "local"}>
+                <span className="flex flex-wrap items-center gap-2">
+                  {x._instanceName}
+                  <Button variant="secondary" size="sm" disabled={!canEdit(x._instance)} onClick={() => onEdit(x._instance)}>
+                    Edit
+                  </Button>
+                </span>
+              </TH>
+            ))}
+          </tr>
+        </THead>
+        <TBody>
+          {fields.map((f) => {
+            const texts = items.map((x) => f.text(x));
+            const differs = texts.some((t) => t !== texts[0]);
+            return (
+              <TR key={f.label}>
+                <TD className="align-top text-[13px] font-medium">
+                  {f.label}
+                  {differs && <span className="block text-xs font-normal text-warn">Differs</span>}
+                </TD>
+                {items.map((x, n) => (
+                  <TD key={x._instance ?? "local"} className="align-top text-[13px] break-words">
+                    {texts[n]}
+                  </TD>
+                ))}
+              </TR>
+            );
+          })}
+        </TBody>
+      </Table>
+    </div>
   );
 }
 

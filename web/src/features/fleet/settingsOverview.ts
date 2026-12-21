@@ -1,8 +1,8 @@
-// Pure parts of the per-instance settings overview (FleetSettings): which values are equal on every instance, and
-// which instances "Apply to all instances" writes or skips.
+// Pure parts of the per-instance settings overview (FleetSettings): the fields and which instances "Apply to all
+// instances" writes or skips. Equal values are grouped with fleetGroup.groupByFleet.
 import type { Problem } from "../../api/client";
 import type { InstanceRef } from "./context";
-import type { ListInstance, Tagged } from "./merge";
+import type { ListInstance } from "./merge";
 
 /** One value of a settings card: label, display text, and whether "Apply to all instances" copies it. */
 export type SettingField<B> = {
@@ -11,17 +11,6 @@ export type SettingField<B> = {
   /** Not instance-specific (no port, path, address or secret): copied by "Apply to all instances". */
   shared?: boolean;
 };
-
-/** One line of the overview: same = the text when every answering instance has it, else per = one entry per instance. */
-export type SettingRow = { label: string; shared: boolean; same: string | null; per: { name: string; text: string }[] };
-
-export function settingRows<B>(fields: SettingField<B>[], items: Tagged<B>[]): SettingRow[] {
-  return fields.map((f) => {
-    const per = items.map((x) => ({ name: x._instanceName, text: f.text(x) }));
-    const same = per.length > 0 && per.every((p) => p.text === per[0].text) ? per[0].text : null;
-    return { label: f.label, shared: f.shared === true, same, per };
-  });
-}
 
 /** An instance "Apply to all instances" writes; skip = why it is not written. */
 export type ApplyTarget = { id: string; ref: InstanceRef; name: string; skip?: string };

@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { ExternalLink } from "lucide-react";
-import type { ReactNode } from "react";
-import { useNavigate } from "react-router";
+import { useEffect, type ReactNode } from "react";
+import { useLocation, useNavigate, useSearchParams } from "react-router";
 import { clientFor, unwrap } from "../../api/client";
 import { qk } from "../../api/keys";
 import { PageHeader } from "../../components/PageHeader";
@@ -12,6 +12,7 @@ import { Button } from "../../components/ui/button";
 import { Card, CardContent, CardHeader } from "../../components/ui/card";
 import { Skeleton } from "../../components/ui/skeleton";
 import { Table, TBody, TD, TH, THead, TR } from "../../components/ui/table";
+import { Tabs, TabsList, TabsTrigger } from "../../components/ui/tabs";
 import { formatDateTime } from "../../lib/format";
 import { toProblem } from "../../lib/problem";
 import { AppsSettingsCard } from "../apps/AppsSettingsCard";
@@ -187,35 +188,145 @@ function SetupWizardCard() {
   );
 }
 
-/** The feature settings cards of one instance (the provider above decides which); the rights follow that instance. */
-function FeatureCards({ afterAnalytics }: { afterAnalytics?: ReactNode }) {
-  const can = useCan();
+/** The tabs of the Settings page (?tab=, deep-linkable; a card anchor like #crowdsec opens its tab). */
+const tabs = [
+  { value: "analytics", label: "Analytics" },
+  { value: "monitoring", label: "Monitoring" },
+  { value: "security", label: "Security" },
+  { value: "hosting", label: "Hosting" },
+  { value: "access", label: "Access & login" },
+  { value: "server", label: "Server & about" },
+] as const;
+
+type TabId = (typeof tabs)[number]["value"];
+
+/** The tab of a card anchor (links like /settings#crowdsec). */
+const anchorTab: Record<string, TabId> = {
+  analytics: "analytics",
+  notifications: "monitoring",
+  uptime: "monitoring",
+  domains: "monitoring",
+  errors: "monitoring",
+  scanner: "security",
+  crowdsec: "security",
+  security: "security",
+  apps: "hosting",
+  builds: "hosting",
+  "admin-port": "access",
+  oidc: "access",
+  oauth: "access",
+  wizard: "access",
+  nginx: "server",
+  about: "server",
+};
+
+/** The tab of the URL: ?tab=, else the tab of the #anchor, else the first. */
+export function settingsTab(tab: string | null, hash: string): TabId {
+  const t = tabs.find((x) => x.value === tab);
+  if (t) return t.value;
+  return anchorTab[hash.replace(/^#/, "")] ?? "analytics";
+}
+
+/** A card with an anchor id (#uptime), so links can open it. */
+function Anchor({ id, children }: { id: string; children: ReactNode }) {
   return (
-    <>
-      {can("analytics:read", "any") && <AnalyticsSettingsForm />}
-      {afterAnalytics}
-      {can("notifications:read") && <NotificationSettingsCard />}
-      {can("uptime:read", "*") && <UptimeSettingsCard />}
-      {can("hosts:read", "*") && <DomainExpiryCard />}
-      {can("logs:read", "*") && <ErrorSettingsCard />}
-      {can("logs:read", "*") && <ScannerSettingsCard />}
-      {can("apps:read", "app", "*") && <AppsSettingsCard />}
-      <BuildsSettingsCard />
-      {(can("sites:read", "site", "*") || can("apps:read", "app", "*")) && <SecuritySettingsCard />}
-    </>
+    <div id={id} className="scroll-mt-20">
+      {children}
+    </div>
   );
 }
 
-/** CrowdSec and nginx of one instance. */
-function ServerCards() {
+/** The cards of one tab for one instance (the provider above decides which); the rights follow that instance. */
+function TabCards({ tab }: { tab: TabId }) {
   const can = useCan();
-  return (
-    <>
-      <CrowdSecCard />
-      {can("hosts:read") && <NginxStatusCard />}
-      {can("hosts:snippets") && <NginxConfigViewer />}
-    </>
-  );
+  switch (tab) {
+    case "analytics":
+      return can("analytics:read", "any") ? (
+        <Anchor id="analytics">
+          <AnalyticsSettingsForm />
+        </Anchor>
+      ) : null;
+    case "monitoring":
+      return (
+        <>
+          {can("notifications:read") && (
+            <Anchor id="notifications">
+              <NotificationSettingsCard />
+            </Anchor>
+          )}
+          {can("uptime:read", "*") && (
+            <Anchor id="uptime">
+              <UptimeSettingsCard />
+            </Anchor>
+          )}
+          {can("hosts:read", "*") && (
+            <Anchor id="domains">
+              <DomainExpiryCard />
+            </Anchor>
+          )}
+          {can("logs:read", "*") && (
+            <Anchor id="errors">
+              <ErrorSettingsCard />
+            </Anchor>
+          )}
+        </>
+      );
+    case "security":
+      return (
+        <>
+          {can("logs:read", "*") && (
+            <Anchor id="scanner">
+              <ScannerSettingsCard />
+            </Anchor>
+          )}
+          {/* The CrowdSec card carries its own #crowdsec anchor. */}
+          <CrowdSecCard />
+          {(can("sites:read", "site", "*") || can("apps:read", "app", "*")) && (
+            <Anchor id="security">
+              <SecuritySettingsCard />
+            </Anchor>
+          )}
+        </>
+      );
+    case "hosting":
+      return (
+        <>
+          {can("apps:read", "app", "*") && (
+            <Anchor id="apps">
+              <AppsSettingsCard />
+            </Anchor>
+          )}
+          <Anchor id="builds">
+            <BuildsSettingsCard />
+          </Anchor>
+        </>
+      );
+    case "access":
+      return (
+        <>
+          {can("settings:write") && (
+            <Anchor id="admin-port">
+              <AdminPortCard />
+            </Anchor>
+          )}
+          <Anchor id="oidc">
+            <OidcCard />
+          </Anchor>
+          <Anchor id="oauth">
+            <OAuthCard />
+          </Anchor>
+        </>
+      );
+    case "server":
+      return (
+        <Anchor id="nginx">
+          <div className="space-y-6">
+            {can("hosts:read") && <NginxStatusCard />}
+            {can("hosts:snippets") && <NginxConfigViewer />}
+          </div>
+        </Anchor>
+      );
+  }
 }
 
 export function SettingsPage() {
@@ -237,11 +348,28 @@ function SettingsContent() {
   const can = useCan();
   const fleet = useFleetInstances();
   const sel = useSelection();
+  const [params, setParams] = useSearchParams();
+  const { hash } = useLocation();
+  const tab = settingsTab(params.get("tab"), hash);
   // With All the settings are those of this instance; one instance selected: the cards work on it through the proxy.
   const ref = selectionRef(sel.value) ?? null;
   const inst = ref === null ? undefined : fleet.find(ref);
   // The wizard and the admin port need a login session (not an API token) and settings:write.
   const session = useMe().data?.kind === "session";
+  // The page loads lazily: jump to a card anchor once its tab is shown.
+  useEffect(() => {
+    const id = hash.replace(/^#/, "");
+    if (id) document.getElementById(id)?.scrollIntoView();
+  }, [hash, tab]);
+  const setTab = (v: string) =>
+    setParams(
+      (p) => {
+        const n = new URLSearchParams(p);
+        n.set("tab", v);
+        return n;
+      },
+      { replace: true },
+    );
   return (
     <>
       <PageHeader
@@ -250,9 +378,9 @@ function SettingsContent() {
       />
       {fleet.isController && sel.value === "all" && (
         <p role="status" className="mb-4 rounded-lg border border-line bg-raised px-3.5 py-2.5 text-[13px]">
-          Every card shows the settings of every instance: a value that is the same everywhere once, different values per instance. “Edit the settings
-          of” opens the form of one instance; “Apply to all instances” copies the values that are not instance-specific (never addresses, ports, paths or
-          secrets).
+          Every card shows the settings of every instance: a value that is the same everywhere once with “All instances”, a different value with the
+          instances that have it (“Show per instance” puts the instances side by side, each with its own Edit). “Edit the settings of” opens the form of
+          one instance; “Apply to all instances” copies the values that are not instance-specific (never addresses, ports, paths or secrets).
         </p>
       )}
       {inst && (
@@ -261,20 +389,32 @@ function SettingsContent() {
           {inst.state !== "online" && ` (${inst.state === "version_mismatch" ? `runs ${inst.version}: read-only until both run the same version` : "offline: nothing can load or save until it is back"})`}.
         </p>
       )}
+      <Tabs value={tab} onValueChange={setTab}>
+        <TabsList aria-label="Settings sections" className="mb-5">
+          {tabs.map((t) => (
+            <TabsTrigger key={t.value} value={t.value}>
+              {t.label}
+            </TabsTrigger>
+          ))}
+        </TabsList>
+      </Tabs>
       <div className="space-y-6">
         <InstanceProvider value={ref}>
-          <FeatureCards afterAnalytics={can("settings:write") && <AdminPortCard />} />
-          <OidcCard />
-          <OAuthCard />
-          <ServerCards />
+          <TabCards tab={tab} />
         </InstanceProvider>
         {/* The wizard needs a login session (here; another instance accepts it through the controller). */}
-        {session && can("settings:write") && (
+        {tab === "access" && session && can("settings:write") && (
           <InstanceProvider value={ref}>
-            <SetupWizardCard />
+            <Anchor id="wizard">
+              <SetupWizardCard />
+            </Anchor>
           </InstanceProvider>
         )}
-        <About instance={ref} all={fleet.isController && sel.value === "all"} />
+        {tab === "server" && (
+          <Anchor id="about">
+            <About instance={ref} all={fleet.isController && sel.value === "all"} />
+          </Anchor>
+        )}
       </div>
     </>
   );

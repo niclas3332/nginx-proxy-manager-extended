@@ -106,7 +106,7 @@ export function HostUptimeSection({ hostId }: { hostId: string }) {
                   {off ? (
                     <>
                       Default checks are off (
-                      <Link to={listPath("/settings")} className="text-accent hover:underline">
+                      <Link to={listPath("/settings#uptime")} className="text-accent hover:underline">
                         Settings → Uptime
                       </Link>
                       ).

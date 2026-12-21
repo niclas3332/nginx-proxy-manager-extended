@@ -405,7 +405,7 @@ function certItems(certs: Tagged<Certificate>[], hosts: Tagged<Host>[] | undefin
 function nginxItems(s: { running: boolean; last_exit?: string; last_reload_error?: string }, name: string | null): Attention[] {
   const out: Attention[] = [];
   const at = name ? ` on ${name}` : "";
-  const to = name ? "/fleet" : "/settings";
+  const to = name ? "/fleet" : "/settings#nginx";
   const key = name ?? "local";
   if (!s.running) {
     out.push({
@@ -720,7 +720,7 @@ function NginxCard() {
       <CardHeader
         title={remote ? `nginx on ${remote.name}` : "nginx"}
         actions={
-          <Link to={remote || all ? "/fleet" : "/settings"} className="text-[13px] font-medium text-accent hover:underline">
+          <Link to={remote || all ? "/fleet" : "/settings#nginx"} className="text-[13px] font-medium text-accent hover:underline">
             Details
           </Link>
         }

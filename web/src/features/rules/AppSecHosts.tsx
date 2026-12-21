@@ -71,7 +71,7 @@ export function AppSecHosts({ showInstance }: { showInstance: boolean }) {
         {off.length > 0 && (
           <p role="note" className="rounded-lg border border-warn/40 bg-warn-soft px-3.5 py-2.5 text-[13px]">
             CrowdSec is off{showInstance ? ` on ${off.map((x) => x._instanceName).join(", ")}` : ""}, so AppSec checks nothing there. Turn CrowdSec on in{" "}
-            <Link to={listPath(off[0]._instance, "/settings")} className="font-medium text-accent hover:underline">
+            <Link to={listPath(off[0]._instance, "/settings#crowdsec")} className="font-medium text-accent hover:underline">
               Settings
             </Link>
             .

@@ -55,7 +55,7 @@ export function BrokenEndpoints({ host, hostNames, showInstance }: { host: strin
           <span className="flex flex-wrap justify-center gap-2">
             {off.map((a) => (
               <Button key={a._instance ?? "local"} asChild variant="secondary">
-                <Link to={listPath(a._instance, "/settings")}>{off.length > 1 ? `Open settings of ${a._instanceName}` : "Open settings"}</Link>
+                <Link to={listPath(a._instance, "/settings#errors")}>{off.length > 1 ? `Open settings of ${a._instanceName}` : "Open settings"}</Link>
               </Button>
             ))}
           </span>
@@ -140,7 +140,7 @@ export function BrokenEndpoints({ host, hostNames, showInstance }: { host: strin
           {off.map((a, n) => (
             <span key={a._instance ?? "local"}>
               {n > 0 && ", "}
-              <Link to={listPath(a._instance, "/settings")} className="font-medium text-accent hover:underline">
+              <Link to={listPath(a._instance, "/settings#errors")} className="font-medium text-accent hover:underline">
                 {a._instanceName}
               </Link>
             </span>

@@ -1,22 +1,5 @@
 import { expect, test } from "vitest";
-import { applyFailure, applyTargets, settingRows, type SettingField } from "./settingsOverview";
-
-type S = { days: number; on: boolean };
-
-const items = [
-  { days: 7, on: true, _instance: null, _instanceName: "ctl" },
-  { days: 7, on: false, _instance: "a", _instanceName: "alpha" },
-];
-
-test("equal values are shown once, different ones per instance", () => {
-  const fields: SettingField<S>[] = [
-    { label: "Days", text: (s) => `${s.days} days`, shared: true },
-    { label: "On", text: (s) => (s.on ? "on" : "off") },
-  ];
-  const rows = settingRows(fields, items);
-  expect(rows[0]).toMatchObject({ label: "Days", shared: true, same: "7 days" });
-  expect(rows[1]).toMatchObject({ same: null, per: [{ name: "ctl", text: "on" }, { name: "alpha", text: "off" }] });
-});
+import { applyFailure, applyTargets } from "./settingsOverview";
 
 test("apply skips the source, offline, read-only, unreadable and unauthorised instances", () => {
   const targets = applyTargets(

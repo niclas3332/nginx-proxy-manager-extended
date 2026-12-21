@@ -96,7 +96,7 @@ function OffBanner({ storedInvalid, off }: { storedInvalid: boolean; off?: { ref
             {off.map((i, n) => (
               <span key={i.ref ?? "local"}>
                 {n > 0 && " · "}
-                <Link to={listPathOf(i.ref, "/settings")} className="font-medium text-accent hover:underline">
+                <Link to={listPathOf(i.ref, "/settings#scanner")} className="font-medium text-accent hover:underline">
                   {off.length > 1 ? `Settings of ${i.name}` : "Open Settings"}
                 </Link>
               </span>
@@ -115,7 +115,7 @@ function OffBanner({ storedInvalid, off }: { storedInvalid: boolean; off?: { ref
           {storedInvalid
             ? "The stored scanner settings could not be read, so no address is blocked automatically until valid settings are saved."
             : "No address is blocked automatically. Blocks you add by hand still work."}{" "}
-          <Link to={listPath("/settings")} className="font-medium text-accent hover:underline">
+          <Link to={listPath("/settings#scanner")} className="font-medium text-accent hover:underline">
             Open Settings
           </Link>
         </p>

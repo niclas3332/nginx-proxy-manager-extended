@@ -52,7 +52,7 @@ export function domainItems(list: DedupedDomain[], several: boolean, hostName: (
       icon: CalendarClock,
       title: `${d.domain} ${expiryText(days)}`,
       detail,
-      to: host ? instancePath(d._instance, `/hosts/${host.id}`) : listPath(d._instance, "/settings"),
+      to: host ? instancePath(d._instance, `/hosts/${host.id}`) : listPath(d._instance, "/settings#domains"),
       action: host ? "Open host" : "Domain expiry settings",
     };
   });
