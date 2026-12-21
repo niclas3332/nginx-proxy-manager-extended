@@ -125,6 +125,8 @@ var catalog = []catalogEntry{
 	{op: "get-notification-settings"},
 	{op: "update-notification-settings"},
 	{op: "get-update-status"},
+	{op: "get-system-status"},
+	{op: "get-system-history"},
 
 	{op: "list-uptime-monitors"},
 	{op: "get-uptime-monitor"},

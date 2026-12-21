@@ -1877,7 +1877,7 @@ export interface paths {
         };
         /**
          * Ask every instance now
-         * @description Runs a live read operation (get-analytics-summary, get-analytics-timeseries, get-analytics-top, list-analytics-requests, list-audit, list-errors, list-error-groups, get-error-timeseries, list-notification-events, list-security-findings, list-uptime-incidents, get-uptime-overview, get-scanner-status, list-scanner-blocks, check-ip-block, list-crowdsec-decisions, get-crowdsec-status, get-crowdsec-analytics, list-crowdsec-history, list-scanner-allow-list, list-tokens, list-builds, list-error-incidents, get-apps-system, list-runtimes, get-sites-settings, get-uptime-settings, list-backups, list-proxy-profile-suggestions) on this instance and, on a controller, on every selected online instance in parallel (5 s per instance, analytics 15 s; errors instance_offline, instance_timeout, response_too_large). Every query parameter except instance, cursors and dimension is passed to the operation. Remote instances run it with the caller's scopes on all resources.
+         * @description Runs a live read operation (get-analytics-summary, get-analytics-timeseries, get-analytics-top, list-analytics-requests, list-audit, list-errors, list-error-groups, get-error-timeseries, list-notification-events, list-security-findings, list-uptime-incidents, get-uptime-overview, get-scanner-status, list-scanner-blocks, check-ip-block, list-crowdsec-decisions, get-crowdsec-status, get-crowdsec-analytics, list-crowdsec-history, list-scanner-allow-list, list-tokens, list-builds, list-error-incidents, get-apps-system, list-runtimes, get-sites-settings, get-uptime-settings, list-backups, list-proxy-profile-suggestions, get-system-status, get-system-history) on this instance and, on a controller, on every selected online instance in parallel (5 s per instance, analytics 15 s; errors instance_offline, instance_timeout, response_too_large). Every query parameter except instance, cursors and dimension is passed to the operation. Remote instances run it with the caller's scopes on all resources.
          */
         get: operations["get-fleet-live"];
         put?: never;
@@ -4089,6 +4089,46 @@ export interface paths {
          * @description Whether apps are enabled and can run (reason when not), the sandbox protections the kernel offers, the known limits, the container memory and the port and user ID ranges of apps. Needs apps:read on all apps.
          */
         get: operations["get-apps-system"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/system/history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the resource history of this instance
+         * @description Minute samples of the last 7 days, averaged per step (1h: 1 minute, 24h: 5 minutes, 7d: 1 hour). 503 analytics_unavailable when analytics storage is off. Needs metrics:read on all resources.
+         */
+        get: operations["get-system-history"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/system/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the resource use of this instance
+         * @description CPU and memory of the npme container (host values without a cgroup), the data disk, load, nginx connections, requests per second and workers (-1 when nginx has no stub_status module), the fill of the internal queues, the drops of the last minute and the folder sizes. Needs metrics:read on all resources.
+         */
+        get: operations["get-system-status"];
         put?: never;
         post?: never;
         delete?: never;
@@ -10038,6 +10078,18 @@ export interface components {
             /** @description GitHub token (fine-grained, read-only Contents), needed for private repositories. Omitted: keep the stored token; empty: remove it. Never returned. */
             token?: string;
         };
+        QueueFill: {
+            /**
+             * Format: int64
+             * @description Capacity of the queue
+             */
+            cap: number;
+            /**
+             * Format: int64
+             * @description Entries waiting
+             */
+            len: number;
+        };
         RangeBody: {
             /** Format: int64 */
             first: number;
@@ -10311,6 +10363,96 @@ export interface components {
             kind: "node" | "php";
             /** @example 24.11.0 */
             version: string;
+        };
+        Sample: {
+            /**
+             * Format: double
+             * @description CPU use of the npme container across its CPUs (host CPU without a cgroup), 0 to 100
+             */
+            cpu_percent: number;
+            /**
+             * Format: int64
+             * @description Bytes free on the data volume
+             */
+            disk_free: number;
+            /**
+             * Format: int64
+             * @description Bytes used on the data volume
+             */
+            disk_used: number;
+            /** @description Entries dropped in the last minute by queue: analytics, errors, events */
+            dropped: {
+                [key: string]: number;
+            };
+            /**
+             * Format: int64
+             * @description Goroutines of npme
+             */
+            goroutines: number;
+            /**
+             * Format: int64
+             * @description Memory of the host that is available in bytes
+             */
+            host_mem_available: number;
+            /**
+             * Format: int64
+             * @description Memory of the host in bytes
+             */
+            host_mem_total: number;
+            /**
+             * Format: double
+             * @description Load average of the host, 1 minute
+             */
+            load1: number;
+            /**
+             * Format: double
+             * @description Load average of the host, 15 minutes
+             */
+            load15: number;
+            /**
+             * Format: double
+             * @description Load average of the host, 5 minutes
+             */
+            load5: number;
+            /**
+             * Format: int64
+             * @description Memory limit of the container in bytes; 0 = no limit
+             */
+            mem_limit: number;
+            /**
+             * Format: int64
+             * @description Memory in use by the container in bytes (cgroup memory.current minus inactive file cache; host used memory without a cgroup)
+             */
+            mem_working_set: number;
+            /**
+             * Format: int64
+             * @description Active nginx connections; -1 = not available
+             */
+            nginx_active: number;
+            /**
+             * Format: int64
+             * @description Requests per second nginx handled; -1 = not available
+             */
+            nginx_req_per_sec: number;
+            /**
+             * Format: int64
+             * @description nginx worker processes; -1 = not available
+             */
+            nginx_workers: number;
+            /**
+             * Format: int64
+             * @description Open file descriptors of npme; -1 = not available
+             */
+            open_fds: number;
+            /** @description Fill of the internal queues: analytics, notify, uptime, errors */
+            queues: {
+                [key: string]: components["schemas"]["QueueFill"];
+            };
+            /**
+             * Format: int64
+             * @description Unix time in milliseconds
+             */
+            ts: number;
         };
         ScanSecurityInputBody: {
             /**
@@ -10979,6 +11121,38 @@ export interface components {
              */
             used_bytes: number;
         };
+        Sizes: {
+            /**
+             * Format: int64
+             * @description Analytics database files (SQLite; 0 with Postgres)
+             */
+            analytics_db: number;
+            /**
+             * Format: int64
+             * @description App versions and data; 0 without apps mode
+             */
+            apps: number;
+            /**
+             * Format: int64
+             * @description Unix time in milliseconds of the measurement; 0 = not measured yet
+             */
+            at: number;
+            /**
+             * Format: int64
+             * @description Backup files
+             */
+            backups: number;
+            /**
+             * Format: int64
+             * @description Certificates and keys
+             */
+            certs: number;
+            /**
+             * Format: int64
+             * @description Static site versions
+             */
+            sites: number;
+        };
         StatusOutputBody: {
             /**
              * Format: uri
@@ -11148,6 +11322,51 @@ export interface components {
             };
             /** @description off, starting (no sync yet), ok or failing (the current blocks stay) */
             state: string;
+        };
+        SystemHistoryOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/SystemHistoryOutputBody.json
+             */
+            readonly $schema?: string;
+            /** @description The window */
+            range: string;
+            /** @description Averaged samples, oldest first; steps without data are left out. dropped = the total of the step */
+            samples: components["schemas"]["Sample"][] | null;
+            /**
+             * Format: int64
+             * @description Seconds between two samples
+             */
+            step_seconds: number;
+        };
+        SystemStatusOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/SystemStatusOutputBody.json
+             */
+            readonly $schema?: string;
+            /** @description The last sample (every 10 s); dropped = the drops of the last minute */
+            current: components["schemas"]["Sample"];
+            /** @description Minute samples are stored (needs analytics storage) */
+            history_available: boolean;
+            /** @description nginx has the stub_status module, so the nginx values are real */
+            nginx_status_available: boolean;
+            /** @description Sizes of the data folders, measured every 15 minutes */
+            sizes: components["schemas"]["Sizes"];
+            /**
+             * Format: date-time
+             * @description Start time of this npme process
+             */
+            started_at: string;
+            /**
+             * Format: int64
+             * @description Seconds since StartedAt
+             */
+            uptime_seconds: number;
+            /** @description Server version */
+            version: string;
         };
         TestBackupRemoteInputBody: {
             /**
@@ -22185,6 +22404,67 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AppsSystemOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "get-system-history": {
+        parameters: {
+            query?: {
+                /** @description Window: 1h = 1 minute steps, 24h = 5 minute steps, 7d = 1 hour steps */
+                range?: "1h" | "24h" | "7d";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SystemHistoryOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "get-system-status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SystemStatusOutputBody"];
                 };
             };
             /** @description Error */

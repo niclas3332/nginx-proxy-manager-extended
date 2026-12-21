@@ -274,6 +274,18 @@ func (s *Service) History() *HistoryDeps {
 // storage runs, at every privacy level).
 func (s *Service) CSHistory() *CSHistory { return s.cs }
 
+// Writer returns the writer of the analytics database, or nil when storage is off.
+func (s *Service) Writer() *Writer { return s.w }
+
+// QueueFill returns the number of rows waiting for the writer and the capacity of its queue (0, 0 when storage is
+// off).
+func (s *Service) QueueFill() (n, capacity int) {
+	if s.w == nil {
+		return 0, 0
+	}
+	return len(s.w.rows), cap(s.w.rows)
+}
+
 // Live returns the live request stream hub, or nil when storage is off.
 func (s *Service) Live() *Live { return s.live }
 

@@ -10250,6 +10250,21 @@ components:
         - enabled
         - repo
       type: object
+    QueueFill:
+      additionalProperties: false
+      properties:
+        cap:
+          description: Capacity of the queue
+          format: int64
+          type: integer
+        len:
+          description: Entries waiting
+          format: int64
+          type: integer
+      required:
+        - len
+        - cap
+      type: object
     RangeBody:
       additionalProperties: false
       properties:
@@ -10776,6 +10791,104 @@ components:
       required:
         - kind
         - version
+      type: object
+    Sample:
+      additionalProperties: false
+      properties:
+        cpu_percent:
+          description: CPU use of the npme container across its CPUs (host CPU without a cgroup), 0 to 100
+          format: double
+          type: number
+        disk_free:
+          description: Bytes free on the data volume
+          format: int64
+          type: integer
+        disk_used:
+          description: Bytes used on the data volume
+          format: int64
+          type: integer
+        dropped:
+          additionalProperties:
+            format: int64
+            type: integer
+          description: "Entries dropped in the last minute by queue: analytics, errors, events"
+          type: object
+        goroutines:
+          description: Goroutines of npme
+          format: int64
+          type: integer
+        host_mem_available:
+          description: Memory of the host that is available in bytes
+          format: int64
+          type: integer
+        host_mem_total:
+          description: Memory of the host in bytes
+          format: int64
+          type: integer
+        load1:
+          description: Load average of the host, 1 minute
+          format: double
+          type: number
+        load15:
+          description: Load average of the host, 15 minutes
+          format: double
+          type: number
+        load5:
+          description: Load average of the host, 5 minutes
+          format: double
+          type: number
+        mem_limit:
+          description: Memory limit of the container in bytes; 0 = no limit
+          format: int64
+          type: integer
+        mem_working_set:
+          description: Memory in use by the container in bytes (cgroup memory.current minus inactive file cache; host used memory without a cgroup)
+          format: int64
+          type: integer
+        nginx_active:
+          description: Active nginx connections; -1 = not available
+          format: int64
+          type: integer
+        nginx_req_per_sec:
+          description: Requests per second nginx handled; -1 = not available
+          format: int64
+          type: integer
+        nginx_workers:
+          description: nginx worker processes; -1 = not available
+          format: int64
+          type: integer
+        open_fds:
+          description: Open file descriptors of npme; -1 = not available
+          format: int64
+          type: integer
+        queues:
+          additionalProperties:
+            $ref: "#/components/schemas/QueueFill"
+          description: "Fill of the internal queues: analytics, notify, uptime, errors"
+          type: object
+        ts:
+          description: Unix time in milliseconds
+          format: int64
+          type: integer
+      required:
+        - ts
+        - cpu_percent
+        - load1
+        - load5
+        - load15
+        - mem_working_set
+        - mem_limit
+        - host_mem_total
+        - host_mem_available
+        - disk_used
+        - disk_free
+        - nginx_active
+        - nginx_req_per_sec
+        - nginx_workers
+        - goroutines
+        - open_fds
+        - queues
+        - dropped
       type: object
     ScanSecurityInputBody:
       additionalProperties: false
@@ -12003,6 +12116,41 @@ components:
         - sites_quota_mb
         - used_bytes
       type: object
+    Sizes:
+      additionalProperties: false
+      properties:
+        analytics_db:
+          description: Analytics database files (SQLite; 0 with Postgres)
+          format: int64
+          type: integer
+        apps:
+          description: App versions and data; 0 without apps mode
+          format: int64
+          type: integer
+        at:
+          description: Unix time in milliseconds of the measurement; 0 = not measured yet
+          format: int64
+          type: integer
+        backups:
+          description: Backup files
+          format: int64
+          type: integer
+        certs:
+          description: Certificates and keys
+          format: int64
+          type: integer
+        sites:
+          description: Static site versions
+          format: int64
+          type: integer
+      required:
+        - analytics_db
+        - sites
+        - apps
+        - backups
+        - certs
+        - at
+      type: object
     StatusOutputBody:
       additionalProperties: false
       properties:
@@ -12289,6 +12437,77 @@ components:
         - alerts
         - alert_error
         - skipped
+      type: object
+    SystemHistoryOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/SystemHistoryOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        range:
+          description: The window
+          type: string
+        samples:
+          description: Averaged samples, oldest first; steps without data are left out. dropped = the total of the step
+          items:
+            $ref: "#/components/schemas/Sample"
+          type:
+            - array
+            - "null"
+        step_seconds:
+          description: Seconds between two samples
+          format: int64
+          type: integer
+      required:
+        - range
+        - step_seconds
+        - samples
+      type: object
+    SystemStatusOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/SystemStatusOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        current:
+          $ref: "#/components/schemas/Sample"
+          description: The last sample (every 10 s); dropped = the drops of the last minute
+        history_available:
+          description: Minute samples are stored (needs analytics storage)
+          type: boolean
+        nginx_status_available:
+          description: nginx has the stub_status module, so the nginx values are real
+          type: boolean
+        sizes:
+          $ref: "#/components/schemas/Sizes"
+          description: Sizes of the data folders, measured every 15 minutes
+        started_at:
+          description: Start time of this npme process
+          format: date-time
+          type: string
+        uptime_seconds:
+          description: Seconds since StartedAt
+          format: int64
+          type: integer
+        version:
+          description: Server version
+          type: string
+      required:
+        - version
+        - started_at
+        - uptime_seconds
+        - current
+        - sizes
+        - history_available
+        - nginx_status_available
       type: object
     TestBackupRemoteInputBody:
       additionalProperties: false
@@ -20386,7 +20605,7 @@ paths:
         - fleet
   /api/v1/fleet/live/{operation}:
     get:
-      description: Runs a live read operation (get-analytics-summary, get-analytics-timeseries, get-analytics-top, list-analytics-requests, list-audit, list-errors, list-error-groups, get-error-timeseries, list-notification-events, list-security-findings, list-uptime-incidents, get-uptime-overview, get-scanner-status, list-scanner-blocks, check-ip-block, list-crowdsec-decisions, get-crowdsec-status, get-crowdsec-analytics, list-crowdsec-history, list-scanner-allow-list, list-tokens, list-builds, list-error-incidents, get-apps-system, list-runtimes, get-sites-settings, get-uptime-settings, list-backups, list-proxy-profile-suggestions) on this instance and, on a controller, on every selected online instance in parallel (5 s per instance, analytics 15 s; errors instance_offline, instance_timeout, response_too_large). Every query parameter except instance, cursors and dimension is passed to the operation. Remote instances run it with the caller's scopes on all resources.
+      description: Runs a live read operation (get-analytics-summary, get-analytics-timeseries, get-analytics-top, list-analytics-requests, list-audit, list-errors, list-error-groups, get-error-timeseries, list-notification-events, list-security-findings, list-uptime-incidents, get-uptime-overview, get-scanner-status, list-scanner-blocks, check-ip-block, list-crowdsec-decisions, get-crowdsec-status, get-crowdsec-analytics, list-crowdsec-history, list-scanner-allow-list, list-tokens, list-builds, list-error-incidents, get-apps-system, list-runtimes, get-sites-settings, get-uptime-settings, list-backups, list-proxy-profile-suggestions, get-system-status, get-system-history) on this instance and, on a controller, on every selected online instance in parallel (5 s per instance, analytics 15 s; errors instance_offline, instance_timeout, response_too_large). Every query parameter except instance, cursors and dimension is passed to the operation. Remote instances run it with the caller's scopes on all resources.
       operationId: get-fleet-live
       parameters:
         - description: A live operation, for example get-analytics-summary
@@ -25718,6 +25937,65 @@ paths:
         - bearer: []
         - session: []
       summary: Get the apps sandbox status
+      tags:
+        - system
+  /api/v1/system/history:
+    get:
+      description: "Minute samples of the last 7 days, averaged per step (1h: 1 minute, 24h: 5 minutes, 7d: 1 hour). 503 analytics_unavailable when analytics storage is off. Needs metrics:read on all resources."
+      operationId: get-system-history
+      parameters:
+        - description: "Window: 1h = 1 minute steps, 24h = 5 minute steps, 7d = 1 hour steps"
+          explode: false
+          in: query
+          name: range
+          schema:
+            default: 1h
+            description: "Window: 1h = 1 minute steps, 24h = 5 minute steps, 7d = 1 hour steps"
+            enum:
+              - 1h
+              - 24h
+              - 7d
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SystemHistoryOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Get the resource history of this instance
+      tags:
+        - system
+  /api/v1/system/status:
+    get:
+      description: CPU and memory of the npme container (host values without a cgroup), the data disk, load, nginx connections, requests per second and workers (-1 when nginx has no stub_status module), the fill of the internal queues, the drops of the last minute and the folder sizes. Needs metrics:read on all resources.
+      operationId: get-system-status
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SystemStatusOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Get the resource use of this instance
       tags:
         - system
   /api/v1/system/update:

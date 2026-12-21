@@ -47,6 +47,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/sites"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/sso"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/sysstats"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/uptime"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/version"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/wizard"
@@ -135,8 +136,12 @@ type Deps struct {
 	LoginIPs *auth.LoginIPs
 	// ProxyHints counts requests with a forwarding header from untrusted addresses; nil lists no suggestions.
 	ProxyHints *analytics.ProxyHints
-	Now        func() time.Time
-	Log        *slog.Logger // nil uses slog.Default()
+	// System samples the resources of this instance (System page); nil answers 503 system_unavailable.
+	System *sysstats.Sampler
+	// SystemStore holds the minute history; nil (analytics storage off) answers the history with 503 analytics_unavailable.
+	SystemStore *sysstats.Store
+	Now         func() time.Time
+	Log         *slog.Logger // nil uses slog.Default()
 
 	// AdminGate may be nil (tests, OpenAPI export): a changed admin port access then applies at the next re-read.
 	AdminGate *adminnet.Gate

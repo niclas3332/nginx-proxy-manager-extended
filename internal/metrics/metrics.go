@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -25,6 +26,9 @@ const scrapeTimeout = 2 * time.Second
 // Metrics holds the npme metrics. All methods are safe for concurrent use.
 type Metrics struct {
 	reg *prometheus.Registry
+
+	// drop totals for the System page (sysstats): the same events as the drop counters below
+	droppedAnalytics, droppedErrors, droppedEvents atomic.Int64
 
 	requests     *prometheus.CounterVec
 	duration     *prometheus.HistogramVec
@@ -411,7 +415,10 @@ func (m *Metrics) ObserveRequest(host string, status int, seconds float64, bytes
 func (m *Metrics) IngestLine() { m.ingestLines.Inc() }
 
 // IngestDropped counts one line that was not stored: reason is queue_full, parse, write or shutdown.
-func (m *Metrics) IngestDropped(reason string) { m.ingestDropped.WithLabelValues(reason).Inc() }
+func (m *Metrics) IngestDropped(reason string) {
+	m.ingestDropped.WithLabelValues(reason).Inc()
+	m.droppedAnalytics.Add(1)
+}
 
 // SetIngestLag sets the delay of the last processed line.
 func (m *Metrics) SetIngestLag(seconds float64) { m.ingestLag.Set(seconds) }
@@ -427,7 +434,10 @@ func (m *Metrics) NotificationEvent(eventType string) {
 }
 
 // NotificationEventDropped counts one event or resolve dropped because the queue was full.
-func (m *Metrics) NotificationEventDropped() { m.notifyDropped.Inc() }
+func (m *Metrics) NotificationEventDropped() {
+	m.notifyDropped.Inc()
+	m.droppedEvents.Add(1)
+}
 
 // NotificationDelivery counts one delivery outcome: sent, failed or suppressed.
 func (m *Metrics) NotificationDelivery(channelType, outcome string) {
@@ -473,7 +483,16 @@ func (m *Metrics) PrecreateErrorCauses(codes []string) {
 
 // ErrorDropped counts one error log line or error row that was lost or finalized early: reason is queue_full,
 // shutdown, held_full, buffer_full or store_failed.
-func (m *Metrics) ErrorDropped(reason string) { m.errorsDropped.WithLabelValues(reason).Inc() }
+func (m *Metrics) ErrorDropped(reason string) {
+	m.errorsDropped.WithLabelValues(reason).Inc()
+	m.droppedErrors.Add(1)
+}
+
+// DroppedTotals returns the number of entries dropped since start per queue: analytics (access log lines), errors
+// (error rows and log lines) and events (notification events).
+func (m *Metrics) DroppedTotals() map[string]int64 {
+	return map[string]int64{"analytics": m.droppedAnalytics.Load(), "errors": m.droppedErrors.Load(), "events": m.droppedEvents.Load()}
+}
 
 // RegisterErrorSpikes adds npme_error_spikes_open (the number of open error spikes). A nil open registers
 // nothing. Call it at most once.

@@ -92,6 +92,13 @@ type hostIndex struct {
 	spike map[string]bool // non-stream hosts
 }
 
+// QueueFill returns the number of error rows waiting for the sink and the capacity of the buffer.
+func (s *Service) QueueFill() (n, capacity int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.buf), maxBuffer
+}
+
 // New creates the service with the default settings; Load reads the stored ones.
 func New(o Options) *Service {
 	if o.Events == nil {

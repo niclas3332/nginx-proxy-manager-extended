@@ -64,6 +64,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/sites"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/sso"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/sysstats"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/tlsself"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/uablock"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/uptime"
@@ -263,6 +264,16 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 			log.Info("nginx has no HTTP/3 module; HTTP/3 is off")
 		}
 		opts.HTTP3 = h3
+		// connections and requests per second for the System page; without the module the nginx values are "n/a"
+		stub, err := nginx.HasStubStatus(ctx, cfg.NginxBin)
+		switch {
+		case err != nil:
+			log.Warn("cannot read the nginx build options; the System page has no nginx values", "error", err)
+		case !stub:
+			log.Info("nginx has no stub_status module; the System page has no nginx values")
+		default:
+			opts.StubStatusSocket = nginx.StubStatusSocket(runDir)
+		}
 	}
 	if cfg.Nginx {
 		check := opts
@@ -618,6 +629,41 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		observers = append(observers, h) // requests refused by CrowdSec markers per host
 	}
 	an.Pipeline().SetRequestObservers(observers...)
+	// System page: resource samples every 10 s, one averaged sample per minute in the analytics database
+	var sysStore *sysstats.Store
+	if adb != nil && an.Writer() != nil {
+		sysStore = sysstats.NewStore(adb, an.Writer())
+	}
+	sysOpts := sysstats.Options{
+		DataDir: dataDir, BackupDir: backupEng.Paths.BackupDir, Store: sysStore, Events: notifySvc, Log: log,
+		Instance: func() string { return fleetSvc.Name(context.WithoutCancel(ctx)) },
+		Queues: func() map[string]sysstats.QueueFill {
+			q := map[string]sysstats.QueueFill{}
+			n, c := an.QueueFill()
+			q["analytics"] = sysstats.QueueFill{Len: n, Cap: c}
+			n, c = notifySvc.QueueFill()
+			q["notify"] = sysstats.QueueFill{Len: n, Cap: c}
+			n, c = up.QueueFill()
+			q["uptime"] = sysstats.QueueFill{Len: n, Cap: c}
+			n, c = errs.QueueFill()
+			q["errors"] = sysstats.QueueFill{Len: n, Cap: c}
+			return q
+		},
+		Dropped: m.DroppedTotals,
+		AppsSize: func(ctx context.Context) int64 {
+			if ok, _, _ := appsSvc.Status(); !ok {
+				return 0
+			}
+			n, _ := appsSvc.ForeignUsage(ctx, appsDir)
+			return n
+		},
+	}
+	if opts.StubStatusSocket != "" {
+		sysOpts.NginxStatus = func(ctx context.Context) (int64, int64, int64, error) {
+			return nginx.StubStatus(ctx, opts.StubStatusSocket, nginx.PIDFile(runDir))
+		}
+	}
+	sysSampler := sysstats.New(sysOpts)
 	m.RegisterErrorSpikes(errs.OpenSpikes)
 	m.RegisterScannerBlocked(scan.ActiveCount)
 	m.RegisterUptime(up.MetricsStates)
@@ -716,6 +762,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	storeWG.Go(func() { errs.RunStore(storeCtx) })
 	prodWG.Go(func() { errs.Run(prodCtx) })
 	prodWG.Go(func() { scan.Run(prodCtx) })
+	prodWG.Go(func() { sysSampler.Run(prodCtx) }) // publishes system.resource_high; stops before notify
 	prodWG.Go(func() { sitesSvc.Run(prodCtx) })
 	prodWG.Go(func() { backupSvc.Run(prodCtx) })
 	prodWG.Go(func() { domainsSvc.Run(prodCtx) })
@@ -820,7 +867,9 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		Now:          now,
 		Log:          log,
 
-		ProxyHints: proxyHints,
+		ProxyHints:  proxyHints,
+		System:      sysSampler,
+		SystemStore: sysStore,
 
 		BuildLogs: buildLogs, // the LogStore of buildsSvc
 		Metrics:   m,

@@ -56,6 +56,8 @@ var LiveOps = []LiveOp{
 	{"list-backups", "/api/v1/backups", liveTimeout},
 	{"list-proxy-profile-suggestions", "/api/v1/proxy-profiles/suggestions", liveTimeout},
 	{"list-domain-expiry", "/api/v1/domains/expiry", liveTimeout},
+	{"get-system-status", "/api/v1/system/status", liveTimeout},
+	{"get-system-history", "/api/v1/system/history", liveAnalyticsTimeout},
 }
 
 // LiveOpByID returns the live operation with this ID.

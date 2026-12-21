@@ -71,6 +71,10 @@ type Options struct {
 	// AppSecSocket is the absolute path of the AppSec unix socket: hosts with CrowdSecAppSec check every request
 	// through it (auth_request). Required for such a host.
 	AppSecSocket string
+	// StubStatusSocket is the absolute path of the unix socket of the stub_status server (GET /status; nginx must
+	// have --with-http_stub_status_module, see HasStubStatus): npme reads connections and requests from it for the
+	// System page. "" = no status server.
+	StubStatusSocket string
 	// HTTP3: nginx has the HTTP/3 module (nginx -V lists --with-http_v3_module). Every TLS server of a host with HTTP/2
 	// on (never the admin host) then also listens for QUIC on the HTTPS port and advertises it with Alt-Svc.
 	HTTP3 bool
@@ -103,7 +107,7 @@ var (
 
 // Validate checks the options as Render does. GenDir must be set (any absolute path of a generation).
 func (o Options) Validate() error {
-	for name, p := range map[string]string{"GenDir": o.GenDir, "RunDir": o.RunDir, "CertsDir": o.CertsDir, "ACMEWebroot": o.ACMEWebroot, "StreamModule": o.StreamModule, "MimeTypes": o.MimeTypes, "AdminSocket": o.AdminSocket, "StatusSocket": o.StatusSocket, "SitesDir": o.SitesDir, "DeploySocket": o.DeploySocket, "FleetSocket": o.FleetSocket, "AppsDir": o.AppsDir, "AppMarkerDir": o.AppMarkerDir, "AccessLogSocket": o.AccessLogSocket, "ErrorLogSocket": o.ErrorLogSocket, "BlockDir": o.BlockDir, "CrowdSecBlockDir": o.CrowdSecBlockDir, "BlockNetFile": o.BlockNetFile, "UABlockFile": o.UABlockFile, "CaptchaDir": o.CaptchaDir, "CaptchaSocket": o.CaptchaSocket, "AppSecSocket": o.AppSecSocket} {
+	for name, p := range map[string]string{"GenDir": o.GenDir, "RunDir": o.RunDir, "CertsDir": o.CertsDir, "ACMEWebroot": o.ACMEWebroot, "StreamModule": o.StreamModule, "MimeTypes": o.MimeTypes, "AdminSocket": o.AdminSocket, "StatusSocket": o.StatusSocket, "SitesDir": o.SitesDir, "DeploySocket": o.DeploySocket, "FleetSocket": o.FleetSocket, "AppsDir": o.AppsDir, "AppMarkerDir": o.AppMarkerDir, "AccessLogSocket": o.AccessLogSocket, "ErrorLogSocket": o.ErrorLogSocket, "BlockDir": o.BlockDir, "CrowdSecBlockDir": o.CrowdSecBlockDir, "BlockNetFile": o.BlockNetFile, "UABlockFile": o.UABlockFile, "CaptchaDir": o.CaptchaDir, "CaptchaSocket": o.CaptchaSocket, "AppSecSocket": o.AppSecSocket, "StubStatusSocket": o.StubStatusSocket} {
 		if p != "" && !pathOptRe.MatchString(p) {
 			return fmt.Errorf("nginx options: %s contains characters that are not allowed in a config path", name)
 		}
@@ -144,7 +148,7 @@ func (o Options) Validate() error {
 	if o.CrowdSecBlockDir != "" && !filepath.IsAbs(o.CrowdSecBlockDir) {
 		return errors.New("nginx options: CrowdSecBlockDir must be an absolute path")
 	}
-	for name, p := range map[string]string{"BlockNetFile": o.BlockNetFile, "UABlockFile": o.UABlockFile, "CaptchaDir": o.CaptchaDir, "CaptchaSocket": o.CaptchaSocket, "AppSecSocket": o.AppSecSocket} {
+	for name, p := range map[string]string{"BlockNetFile": o.BlockNetFile, "UABlockFile": o.UABlockFile, "CaptchaDir": o.CaptchaDir, "CaptchaSocket": o.CaptchaSocket, "AppSecSocket": o.AppSecSocket, "StubStatusSocket": o.StubStatusSocket} {
 		if p != "" && !filepath.IsAbs(p) {
 			return fmt.Errorf("nginx options: %s must be an absolute path", name)
 		}

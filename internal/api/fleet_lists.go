@@ -259,7 +259,7 @@ func registerFleetLists(h huma.API, d Deps, root *rootHandler) {
 			"list-audit, list-errors, list-error-groups, get-error-timeseries, list-notification-events, list-security-findings, " +
 			"list-uptime-incidents, get-uptime-overview, get-scanner-status, list-scanner-blocks, check-ip-block, list-crowdsec-decisions, get-crowdsec-status, get-crowdsec-analytics, list-crowdsec-history, " +
 			"list-scanner-allow-list, list-tokens, list-builds, list-error-incidents, get-apps-system, list-runtimes, get-sites-settings, " +
-			"get-uptime-settings, list-backups, list-proxy-profile-suggestions) on this instance and, on a controller, on every selected online instance in parallel " +
+			"get-uptime-settings, list-backups, list-proxy-profile-suggestions, get-system-status, get-system-history) on this instance and, on a controller, on every selected online instance in parallel " +
 			"(5 s per instance, analytics 15 s; errors instance_offline, instance_timeout, response_too_large). Every query parameter " +
 			"except instance, cursors and dimension is passed to the operation. Remote instances run it with the caller's scopes on all resources.",
 	}, OpMeta{}, func(ctx context.Context, in *fleetLiveInput) (*fleetEntriesOutput, error) {

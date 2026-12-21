@@ -73,3 +73,23 @@ func shuttingDown(pid int) (done, known bool) {
 	}
 	return strings.Contains(string(b), "shutting down"), true
 }
+
+// countWorkers returns the number of worker processes among the children of the nginx master pid (the cache manager
+// and loader are not counted, nor a worker that is shutting down); -1 when the children cannot be read.
+func countWorkers(pid int) int64 {
+	kids, ok := childPIDs(pid)
+	if !ok {
+		return -1
+	}
+	var n int64
+	for c := range kids {
+		b, err := os.ReadFile("/proc/" + strconv.Itoa(c) + "/cmdline")
+		if err != nil {
+			continue
+		}
+		if t := strings.ReplaceAll(string(b), "\x00", " "); strings.Contains(t, "worker process") && !strings.Contains(t, "shutting down") {
+			n++
+		}
+	}
+	return n
+}

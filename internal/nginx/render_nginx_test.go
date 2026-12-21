@@ -70,6 +70,11 @@ func TestRenderedTLSConfigPasses(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Logf("HTTP/3 module: %v", o.HTTP3)
+	if stub, err := HasStubStatus(context.Background(), bin); err != nil { // the status server of the System page
+		t.Fatal(err)
+	} else if stub {
+		o.StubStatusSocket = StubStatusSocket(o.RunDir)
+	}
 	if _, err := os.Stat("/usr/lib/nginx/modules/ngx_stream_module.so"); err == nil { // checks the stream error_log line too
 		o.StreamModule = "/usr/lib/nginx/modules/ngx_stream_module.so"
 	}

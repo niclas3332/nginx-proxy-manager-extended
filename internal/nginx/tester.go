@@ -102,3 +102,19 @@ func HasHTTP3(ctx context.Context, bin string) (bool, error) {
 	}
 	return bytes.Contains(out.buf.Bytes(), []byte("--with-http_v3_module")), nil
 }
+
+// HasStubStatus reports whether the nginx binary was built with the stub_status module ("nginx -V" lists
+// --with-http_stub_status_module).
+func HasStubStatus(ctx context.Context, bin string) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, testTimeout)
+	defer cancel()
+	out := &cappedBuffer{max: 64 << 10}
+	cmd := exec.CommandContext(ctx, bin, "-V")
+	cmd.Env = minimalEnv()
+	cmd.Stdout, cmd.Stderr = out, out
+	cmd.WaitDelay = 2 * time.Second
+	if err := cmd.Run(); err != nil {
+		return false, fmt.Errorf("nginx -V: %w", err)
+	}
+	return bytes.Contains(out.buf.Bytes(), []byte("--with-http_stub_status_module")), nil
+}

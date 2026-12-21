@@ -228,6 +228,21 @@ http {
     }
 {{- end}}
 
+{{- if .StubStatusSocket}}
+
+    # connections and requests for the System page: only npme reads this socket
+    server {
+        listen unix:{{.StubStatusSocket}};
+        access_log off;
+        location = /status {
+            stub_status;
+        }
+        location / {
+            return 404;
+        }
+    }
+{{- end}}
+
     include {{.GenDir}}/http/*.conf;
 }
 {{- if .StreamModule}}

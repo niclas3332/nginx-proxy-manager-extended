@@ -90,6 +90,9 @@ func (s *Service) enqueue(op queued) {
 	}
 }
 
+// QueueFill returns the number of events waiting in the publisher queue and its capacity.
+func (s *Service) QueueFill() (n, capacity int) { return len(s.queue), cap(s.queue) }
+
 func (s *Service) kick() {
 	select {
 	case s.wake <- struct{}{}:

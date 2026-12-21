@@ -130,6 +130,9 @@ func New(o Options) *Service {
 	}
 }
 
+// QueueFill returns the number of records waiting for the writer and the capacity of its queue.
+func (s *Service) QueueFill() (n, capacity int) { return len(s.w.in), cap(s.w.in) }
+
 // SetOnChange sets fn, called (without a lock of the service) after the writer stored an incident that opened or
 // closed or a monitor that was paused or resumed. fn must not block. nil removes it.
 func (s *Service) SetOnChange(fn func()) {

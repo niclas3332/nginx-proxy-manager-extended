@@ -16,8 +16,8 @@ func TestCatalog(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildCatalog: %v", err)
 	}
-	if len(tools) != 199 {
-		t.Fatalf("len(tools) = %d, want 199", len(tools))
+	if len(tools) != 201 {
+		t.Fatalf("len(tools) = %d, want 201", len(tools))
 	}
 	byName := map[string]Tool{}
 	for _, tl := range tools {
