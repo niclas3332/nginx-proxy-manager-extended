@@ -213,6 +213,7 @@ type worker struct {
 	skipped     []string          // of the last reconcile
 	copies      []CopyState       // the instance's copies at the last reconcile
 	copiesKnown bool              // copies holds a reported state
+	heldBlocks  []heldBlocks      // blocks notices received while copiesKnown was false (takeBlocks, Reconcile)
 	probeSkips  map[string]string // monitor ID → why the instance does not run the check (last reconcile)
 	syncedAt    time.Time         // start of the last after-connect sync
 	syncFailed  bool              // the last sync failed (reconcile error or first peers push)

@@ -824,7 +824,10 @@ func (c *Controller) Reconcile(ctx context.Context, instanceID string) error {
 	w.copies = cloneCopies(state.Copies)
 	w.copiesKnown = true
 	w.probeSkips = probeSkips(probes, state)
+	held := w.heldBlocks
+	w.heldBlocks = nil
 	c.mu.Unlock()
+	c.releaseHeldBlocks(ctx, held, instanceID)
 	return nil
 }
 

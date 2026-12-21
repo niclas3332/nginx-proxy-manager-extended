@@ -447,6 +447,9 @@ func (s *Service) acceptReports(ctx context.Context, sourceID, source string, re
 		in := FleetBlockInput{Target: r.Target, Rule: r.Rule, Source: source, SourceID: sourceID, Patterns: r.Patterns}
 		if !r.Forever {
 			in.Until = received.Add(time.Duration(min(r.ExpiresInMS, maxReportMS)) * time.Millisecond)
+			if !in.Until.After(s.o.Now()) {
+				continue // ended while the controller held it (takeBlocks)
+			}
 		}
 		_, _, err := s.CreateFleetBlock(ctx, fleetRulesActor, in)
 		switch {
@@ -608,13 +611,54 @@ type FleetScanner interface {
 // blockSink is the controller's handler of blocks notices (set by NewService).
 type blockSink func(ctx context.Context, instanceID string, reports []scanner.BlockReport, received time.Time)
 
+// heldBlocks is a blocks notice the controller received before it knew the instance's copies.
+type heldBlocks struct {
+	reports  []scanner.BlockReport
+	received time.Time
+}
+
 // takeBlocks hands a blocks notice of an instance to the sink (the notice reader of the instance; one at a time).
+// Whether the reports become fleet blocks depends on the instance's copies (takesBlocks: the fleet blocks marker), which
+// the controller learns at its first reconcile with the instance after the start. A member sends its queued reports at
+// once when the connection is up, so a notice that comes before that reconcile is held (at most maxBlockReports
+// reports per instance, the oldest are dropped) and handed to the sink when the reconcile has the copies
+// (releaseHeldBlocks); dropping it would lose every block made while the controller was down.
 func (c *Controller) takeBlocks(ctx context.Context, id string, reports []scanner.BlockReport) {
-	if fn := c.blocks.Load(); fn != nil && len(reports) > 0 {
-		if len(reports) > maxReportsPerLine {
-			reports = reports[:maxReportsPerLine]
+	fn := c.blocks.Load()
+	if fn == nil || len(reports) == 0 {
+		return
+	}
+	if len(reports) > maxReportsPerLine {
+		reports = reports[:maxReportsPerLine]
+	}
+	received := c.o.Now()
+	c.mu.Lock()
+	if w := c.workers[id]; w != nil && !w.copiesKnown && c.o.Shares != nil {
+		w.heldBlocks = append(w.heldBlocks, heldBlocks{reports: reports, received: received})
+		n := 0
+		for _, h := range w.heldBlocks {
+			n += len(h.reports)
 		}
-		(*fn)(ctx, id, reports, c.o.Now())
+		for n > maxBlockReports {
+			n -= len(w.heldBlocks[0].reports)
+			w.heldBlocks = w.heldBlocks[1:]
+		}
+		c.mu.Unlock()
+		return
+	}
+	c.mu.Unlock()
+	(*fn)(ctx, id, reports, received)
+}
+
+// releaseHeldBlocks hands the blocks notices held for the instance to the sink, with the time they were received (so
+// the blocks end when they would have ended). Reconcile calls it after it learned the copies.
+func (c *Controller) releaseHeldBlocks(ctx context.Context, held []heldBlocks, id string) {
+	fn := c.blocks.Load()
+	if fn == nil {
+		return
+	}
+	for _, h := range held {
+		(*fn)(ctx, id, h.reports, h.received)
 	}
 }
 
