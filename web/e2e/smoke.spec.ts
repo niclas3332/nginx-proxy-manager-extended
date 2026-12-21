@@ -187,9 +187,18 @@ test.describe.serial("smoke", () => {
 
     await nav.getByRole("link", { name: "Rules", exact: true }).click();
     await expect(page.getByRole("heading", { level: 1, name: "Rules" })).toBeVisible();
-    for (const title of ["Attack paths", "Host sweep", "Default server", "No user agent", "Blocked user agents", "Honeypot hosts", "Request rate per address", "Ban on flooding"]) {
-      await expect(page.getByRole("heading", { level: 2, name: title, exact: true })).toBeVisible();
+    // The rules are split into tabs (owner UX round 2026-12-21): each rule card is on its tab.
+    const tabs: [string, string[]][] = [
+      ["Blocking rules", ["Attack paths", "Host sweep", "Default server", "No user agent"]],
+      ["User agents", ["Blocked user agents"]],
+      ["Honeypot", ["Honeypot hosts"]],
+      ["DoS limits", ["Request rate per address", "Ban on flooding"]],
+    ];
+    for (const [tab, titles] of tabs) {
+      await page.getByRole("tab", { name: tab, exact: true }).click();
+      for (const title of titles) await expect(page.getByRole("heading", { level: 2, name: title, exact: true })).toBeVisible();
     }
+    await page.getByRole("tab", { name: "User agents", exact: true }).click();
 
     // An own blocked user agent: nginx closes the connection of requests that send it (also from never-blocked
     // addresses like the runner's), and serves the rest as before.

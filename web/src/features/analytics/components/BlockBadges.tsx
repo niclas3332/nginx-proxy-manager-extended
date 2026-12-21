@@ -1,4 +1,3 @@
-import { useQueryClient } from "@tanstack/react-query";
 import { MoreHorizontal } from "lucide-react";
 import { useState } from "react";
 import { Link } from "react-router";
@@ -11,14 +10,15 @@ import { Tooltip } from "../../../components/ui/tooltip";
 import { formatDateTime } from "../../../lib/format";
 import { toProblem } from "../../../lib/problem";
 import { useCan } from "../../auth/useMe";
-import { InstanceProvider, listPath, type InstanceRef } from "../../fleet/instance";
+import { InstanceProvider, listPath, useInstance, type InstanceRef } from "../../fleet/instance";
 import { useFleetInstances, useSelection } from "../../fleet/lists";
 import { AllowAddressDialog } from "../../scanner/AllowDialog";
 import { useUnblockIP } from "../../scanner/api";
 import { BlockDialog } from "../../scanner/BlockDialog";
 import { profileHref } from "../../threats/api";
 import { blockReasonLabel, refusedHelp, refusedLabel, sourceNames } from "../../threats/labels";
-import { invalidateBlockState, type BlockSource, type IPBlock, type UAMatch } from "../blockState";
+import { invalidateBlockState } from "../../scanner/invalidateBlockState";
+import type { BlockSource, IPBlock, UAMatch } from "../blockState";
 import { validAddress } from "../conds";
 import { limitBadge } from "../../rules/model";
 
@@ -103,7 +103,7 @@ export function UABadge({ match, link = true, instance }: { match?: UAMatch; lin
 
 function Menu({ ip, info }: { ip: string; info?: IPBlock }) {
   const can = useCan();
-  const qc = useQueryClient();
+  const inst = useInstance();
   const [dialog, setDialog] = useState<"block" | "unblock" | "allow" | null>(null);
   const unblock = useUnblockIP();
   const canBlock = can("scanner:write", "*");
@@ -114,7 +114,7 @@ function Menu({ ip, info }: { ip: string; info?: IPBlock }) {
   const close = (o: boolean) => {
     if (!o) {
       setDialog(null);
-      void invalidateBlockState(qc);
+      void invalidateBlockState([inst]);
     }
   };
   return (
@@ -142,7 +142,7 @@ function Menu({ ip, info }: { ip: string; info?: IPBlock }) {
         onConfirm={async () => {
           for (const s of active) await unblock.mutateAsync({ id: String(s.id), fleet: s.kind === "fleet" });
           toast({ title: "Address unblocked", description: ip });
-          await invalidateBlockState(qc);
+          await invalidateBlockState([inst, null]);
         }}
         pending={unblock.isPending}
         problem={unblock.error ? toProblem(unblock.error) : null}

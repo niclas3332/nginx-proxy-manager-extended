@@ -3,6 +3,7 @@ import { clientFor, unwrap } from "../../api/client";
 import { qk } from "../../api/keys";
 import type { components } from "../../api/schema";
 import { ikey, invalidateFor, useInstance, type InstanceRef } from "../fleet/instance";
+import { invalidateBlockState } from "../scanner/invalidateBlockState";
 
 export type CrowdSecSettings = components["schemas"]["CrowdSecSettingsBody"];
 export type CrowdSecSettingsInput = components["schemas"]["UpdateCrowdSecSettingsInputBody"];
@@ -60,7 +61,7 @@ export function useDeleteCrowdSecDecision() {
   const inst = useInstance();
   return useMutation({
     mutationFn: async (id: number) => unwrap(await clientFor(inst).DELETE("/api/v1/crowdsec/decisions/{id}", { params: { path: { id } } })),
-    onSettled: () => Promise.all([invalidateFor(inst, ["crowdsec"]), invalidateFor(inst, qk.scanner)]),
+    onSettled: () => invalidateBlockState([inst]),
   });
 }
 

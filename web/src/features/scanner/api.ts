@@ -3,6 +3,7 @@ import { api, clientFor, unwrap } from "../../api/client";
 import { qk } from "../../api/keys";
 import type { components } from "../../api/schema";
 import { ikey, invalidateFor, useInstance, type InstanceRef } from "../fleet/instance";
+import { invalidateBlockState } from "./invalidateBlockState";
 
 export type ScannerStatus = components["schemas"]["GetScannerStatusOutputBody"];
 export type ScannerSuspect = components["schemas"]["ScannerSuspectBody"];
@@ -84,7 +85,7 @@ export function useBlockIP() {
   const inst = useInstance();
   return useMutation({
     mutationFn: async (body: BlockInput) => unwrap(await clientFor(body.fleet ? null : inst).POST("/api/v1/scanner/blocks", { body })),
-    onSettled: (_d, _e, body) => Promise.all([invalidateScanner(inst), body.fleet && inst !== null ? invalidateScanner(null) : undefined]),
+    onSettled: (_d, _e, body) => invalidateBlockState(body.fleet ? [inst, null] : [inst]),
   });
 }
 
@@ -97,8 +98,7 @@ export function useUnblockIP() {
   return useMutation({
     mutationFn: async ({ id, fleet }: { id: string; fleet?: boolean }) =>
       unwrap(await clientFor(fleet ? null : inst).DELETE("/api/v1/scanner/blocks/{id}", { params: { path: { id } } })),
-    onSettled: (_d, _e, v) =>
-      Promise.all([invalidateScanner(inst), invalidateFor(inst, ["crowdsec"]), v.fleet && inst !== null ? invalidateScanner(null) : undefined]),
+    onSettled: (_d, _e, v) => invalidateBlockState(v.fleet ? [inst, null] : [inst]),
   });
 }
 
@@ -150,9 +150,8 @@ export type AllowAdded = components["schemas"]["AddScannerAllowEntryOutputBody"]
 /** Key of the allow lists (under the scanner prefix, so every scanner refresh and change refetches it). */
 export const allowListKey = [...qk.scanner, "allow-list"] as const;
 
-/** What an allow-list change refetches on an instance: the scanner lists, its settings (allow_cidrs) and CrowdSec. */
-const invalidateAllow = (inst: InstanceRef) =>
-  Promise.all([invalidateScanner(inst), invalidateFor(inst, qk.scannerSettings), invalidateFor(inst, ["crowdsec"])]);
+/** What an allow-list change refetches on an instance: every view of block state (its settings hold allow_cidrs). */
+const invalidateAllow = (inst: InstanceRef) => invalidateBlockState([inst]);
 
 /** One allow-list entry: an address or CIDR, or a host name whose addresses are never blocked. */
 export type AllowTarget = { cidr: string } | { hostname: string };
