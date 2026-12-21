@@ -20,7 +20,7 @@ import { InstancesCell } from "../fleet/FleetGrouping";
 import { answeredInstances, groupByFleet, instanceKeys, instanceNames, instanceTotal, type FleetEntry } from "../fleet/fleetGroup";
 import { instancePath, type InstanceRef } from "../fleet/instance";
 import { useFleetInstances, useSelection, withData, type Tagged } from "../fleet/lists";
-import { deleteDNSRecord, recordOrigin, setDNSRecordProxied, useDNSRecords, useDNSZones, type DNSRecord, type DNSZone } from "./api";
+import { deleteDNSRecord, keeperRow, recordOrigin, setDNSRecordProxied, useDNSRecords, useDNSZones, type DNSRecord, type DNSZone } from "./api";
 import { DNSCredentialsCard } from "./DNSCredentialsCard";
 import { RecordDialog, type ZoneChoice } from "./RecordDialog";
 
@@ -29,6 +29,7 @@ type Row = FleetEntry<DNSRecord>;
 const originOptions = [
   { value: "host", label: "Host record (npme)" },
   { value: "npme", label: "Added in npme" },
+  { value: "other_npme", label: "Another npme installation" },
   { value: "other", label: "Not from npme" },
   { value: "tunnel", label: "Cloudflare Tunnel" },
 ];
@@ -53,8 +54,8 @@ export function shortName(r: { name: string; zone_name: string }): string {
   return r.name.endsWith(`.${r.zone_name}`) ? r.name.slice(0, -r.zone_name.length - 1) : r.name;
 }
 
-/** Badge of who made the record; the host record links to its host when the fleet knows the instance. */
-function OriginBadge({ r }: { r: DNSRecord }) {
+/** Badge of who made the record; the host record links to its host on the instance that keeps it. */
+function OriginBadge({ r }: { r: Tagged<DNSRecord> }) {
   const fleet = useFleetInstances();
   const o = recordOrigin(r);
   if (o === "tunnel")
@@ -64,7 +65,7 @@ function OriginBadge({ r }: { r: DNSRecord }) {
       </Tooltip>
     );
   if (o === "host") {
-    const ref: InstanceRef = r.instance === "local" || !r.instance ? null : r.instance;
+    const ref: InstanceRef = r._instance;
     const known = ref === null || fleet.find(ref);
     return known ? (
       <Link to={instancePath(ref, `/hosts/${r.host_id}`)} className="relative z-10">
@@ -75,6 +76,12 @@ function OriginBadge({ r }: { r: DNSRecord }) {
     );
   }
   if (o === "npme") return <Badge tone="accent">npme</Badge>;
+  if (o === "other_npme")
+    return (
+      <Tooltip content="A host record of another npme installation (or of a host this instance does not have): npme leaves it alone and asks before changing it.">
+        <Badge>Other npme</Badge>
+      </Tooltip>
+    );
   return null;
 }
 
@@ -106,7 +113,9 @@ export function DNSPage() {
   );
   const zoneErrors = (recsQ.query.data ?? []).flatMap((p) => (p.errors ?? []).map((e) => ({ ...e, instanceName: p._instanceName })));
   const of = answeredInstances(recsQ.instances, fleet.localName);
-  const entries = useMemo(() => groupByFleet(recRows, (r) => `${r.zone_id}|${r.id}`, of), [recRows, of]);
+  // a zone several instances reach lists the record once per instance; the row shows (and changes it through) the
+  // instance that keeps the record
+  const entries = useMemo(() => groupByFleet(recRows, (r) => `${r.zone_id}|${r.id}`, of).map((e) => ({ ...e, row: keeperRow(e.rows) })), [recRows, of]);
   const total = instanceTotal(recRows, of);
 
   const [editing, setEditing] = useState<Row | "new" | null>(null);

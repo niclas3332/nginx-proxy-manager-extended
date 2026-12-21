@@ -141,10 +141,16 @@ export function zoneOf<Z extends { name: string }>(name: string, zones: readonly
   return undefined;
 }
 
-/** What a record is: a Cloudflare Tunnel record, npme's own (host or DNS page) or someone else's. */
-export function recordOrigin(r: DNSRecord): "tunnel" | "host" | "npme" | "other" {
+/** What a record is: a Cloudflare Tunnel record, npme's own (host or DNS page), another npme installation's host record or someone else's. */
+export function recordOrigin(r: DNSRecord): "tunnel" | "host" | "npme" | "other_npme" | "other" {
   if (r.tunnel) return "tunnel";
   if (r.host_id) return "host";
   if (r.managed) return "npme";
+  if (r.other_installation) return "other_npme";
   return "other";
+}
+
+/** The copy of a record (one per instance that lists it) from the instance that keeps it: its host record, else one it manages, else the first. */
+export function keeperRow<T extends DNSRecord>(rows: readonly T[]): T {
+  return rows.find((r) => r.host_id) ?? rows.find((r) => r.managed) ?? rows[0];
 }
