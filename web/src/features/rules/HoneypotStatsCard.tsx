@@ -18,7 +18,7 @@ import { instancePath } from "../fleet/instance";
 import { useLiveFleet, type Tagged } from "../fleet/lists";
 import { THREAT_RANGES, threatRangeNames, type ThreatRange } from "../threats/api";
 import { durationText } from "../threats/Funnel";
-import { instanceTotals, medianTimeToFirstHit, mergeTotals, timeToFirstHit, type CountryCount, type HoneypotHost, type HoneypotStats, type HoneypotTotals } from "./honeypotStats";
+import { instanceTotals, medianTimeToFirstHit, mergeTotals, newSalt, timeToFirstHit, type CountryCount, type HoneypotHost, type HoneypotStats, type HoneypotTotals } from "./honeypotStats";
 
 type HostRow = Tagged<HoneypotHost>;
 type InstanceRow = { key: string; name: string; totals: HoneypotTotals };
@@ -131,9 +131,11 @@ export function HoneypotStatsCard({ showInstance }: { showInstance: boolean }) {
   const can = useCan();
   const allowed = can("analytics:read", "*") && can("logs:read", "*");
   const [range, setRange] = useState<ThreatRange>("24h");
-  const query = { range };
+  // One salt for the life of the card: the same for every instance and every refetch (so the cache keeps working).
+  const [salt] = useState(newSalt);
+  const query = { range, salt };
   const live = useLiveFleet<HoneypotStats>("get-honeypot-stats", query, pickOne, {
-    key: ["analytics", "honeypot-stats", range],
+    key: ["analytics", "honeypot-stats", range, salt],
     enabled: allowed,
     retry: analyticsRetry,
     keepPrevious: true,

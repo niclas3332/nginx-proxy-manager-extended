@@ -27,6 +27,15 @@ export type HoneypotTotals = {
 
 const TOP = 5;
 
+/**
+ * A random 16-byte salt (hex) for one statistics query: every instance gets the same one, so their address hashes
+ * match each other, and nobody without it can reverse a hash (an unsalted hash of an IPv4 address can be brute-forced).
+ */
+export function newSalt(): string {
+  const b = crypto.getRandomValues(new Uint8Array(16));
+  return Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+}
+
 /** The totals of one instance's answer. */
 export function instanceTotals(s: HoneypotStats): HoneypotTotals {
   const t = s.total;

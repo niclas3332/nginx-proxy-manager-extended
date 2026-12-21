@@ -28,14 +28,15 @@ type CountryCount struct {
 	Addresses int64
 }
 
-// HoneypotHostRaw are the raw numbers of one honeypot host: hits (every row, also truncated addresses), distinct full
-// addresses and its countries by distinct addresses (all of them, largest first).
+// HoneypotHostRaw are the raw numbers of one honeypot host: hits (every row), distinct stored addresses (the full
+// address, or its /24 or /48 where the privacy level truncated it; rows without an address are not counted) and its
+// countries by distinct addresses (all of them, largest first).
 type HoneypotHostRaw struct {
 	Hits, Addresses int64
 	Countries       []CountryCount
 }
 
-// HoneypotAddr is a full address that hit a honeypot: its country (of its rows, "" = unknown) and its hits on all
+// HoneypotAddr is a stored address (full, or truncated to its /24 or /48) that hit a honeypot: its country (of its rows, "" = unknown) and its hits on all
 // honeypots.
 type HoneypotAddr struct {
 	Country string
@@ -43,7 +44,7 @@ type HoneypotAddr struct {
 }
 
 // HoneypotRaw are the raw rows of the honeypot hosts in a range: per host (hosts without a row are missing) and the
-// caught full addresses of all of them. Sampled: more than MaxHoneypotPairs (host, address) pairs; the first ones in
+// caught stored addresses of all of them (keys: the stored text, a full address or a truncated prefix). Sampled: more than MaxHoneypotPairs (host, address) pairs; the first ones in
 // address order were read.
 type HoneypotRaw struct {
 	Hosts   map[string]*HoneypotHostRaw
@@ -88,7 +89,7 @@ func (q *Query) HoneypotRaw(ctx context.Context, ids []string, from, to time.Tim
 			return fmt.Errorf("honeypot hits: %w", err)
 		}
 		pairs := 0
-		err = q.each(ctx, `SELECT r.host_id, r.ip, MAX(r.country), COUNT(*) `+base+` AND r.ip_state = 0 GROUP BY r.host_id, r.ip ORDER BY 2, 1 LIMIT `+
+		err = q.each(ctx, `SELECT r.host_id, r.ip, MAX(r.country), COUNT(*) `+base+` AND r.ip_state < 2 GROUP BY r.host_id, r.ip ORDER BY 2, 1 LIMIT `+
 			strconv.Itoa(MaxHoneypotPairs+1), args, func(rs *sql.Rows) error {
 			var id, ip, country string
 			var n int64
