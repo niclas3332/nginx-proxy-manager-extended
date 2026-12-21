@@ -3,97 +3,85 @@ import { useState } from "react";
 import { useSearchParams } from "react-router";
 import { qk } from "../../api/keys";
 import { ProblemAlert } from "../../components/ProblemAlert";
-import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
 import { formatDateTime } from "../../lib/format";
 import { toProblem } from "../../lib/problem";
 import { InstanceBanners } from "../fleet/InstanceBanners";
-import { InstanceProvider } from "../fleet/instance";
-import { useLiveFleet } from "../fleet/lists";
-import { useCheckIPBlock, type IPBlockCheck } from "./api";
-import { RemoveDecisionButton } from "./RemoveDecision";
+import type { InstanceRef } from "../fleet/instance";
+import { useFleetInstances, useLiveFleet, useSelection, type Tagged } from "../fleet/lists";
+import { BlockEvidence } from "../threats/BlockEvidence";
+import { BlockStatePanel } from "../threats/BlockState";
+import type { IPBlockCheck } from "./api";
 
-function Result({ r }: { r: IPBlockCheck }) {
-  const scanner = r.scanner ?? [];
-  const crowdsec = (r.crowdsec ?? []).filter((d) => d.applied);
-  const lines: { key: string; text: string; decision?: { id: number; value: string } }[] = [];
-  for (const b of scanner) {
-    const what = b.ip.includes("/") ? `range ${b.ip}` : "its address";
-    const text = `Blocked by the scanner blocker (${b.reason.startsWith("fleet:") ? (b.reason === "fleet:manual" ? "fleet, manual" : "fleet, automatic") : b.reason !== "manual" ? "automatic" : "manual"} block of ${what}${b.expires_at ? `, until ${formatDateTime(b.expires_at)}` : ""}).`;
-    lines.push({ key: `s:${b.id}`, text });
-  }
-  for (const d of crowdsec) {
-    const what = d.scope.toLowerCase() === "range" ? `range ${d.value}` : "its address";
-    const verb = d.type === "captcha" ? "Gets the captcha page" : "Blocked by CrowdSec";
-    lines.push({ key: `c:${d.id}`, text: `${verb} (${d.scenario || d.origin}, ${what}, until ${formatDateTime(d.until)}).`, decision: { id: d.id, value: d.value } });
-  }
-  const tone = r.blocked ? "danger" : r.captcha ? "warn" : "ok";
-  const label = r.blocked ? "blocked" : r.captcha ? "captcha" : "not blocked";
-  return (
-    <div role="status" className="space-y-1 text-sm">
-      <p className="flex flex-wrap items-center gap-2">
-        <span className="font-mono text-[13px]">{r.ip}</span>
-        <Badge tone={tone} dot>
-          {label}
-        </Badge>
-        {r.never_blocked && <span className="text-[13px] text-muted">This address is never blocked (loopback, trusted proxy, allow list or private network).</span>}
-      </p>
-      {lines.map((l) => (
-        <p key={l.key} className="flex flex-wrap items-center gap-2 text-[13px]">
-          <span>{l.text}</span>
-          {l.decision && <RemoveDecisionButton id={l.decision.id} value={l.decision.value} />}
-        </p>
-      ))}
-    </div>
-  );
+type Check = Tagged<IPBlockCheck>;
+type Block = NonNullable<IPBlockCheck["scanner"]>[number] & { _instance: InstanceRef };
+
+/**
+ * The block whose requests explain the result: the newest active scanner block of the address on any instance, and
+ * its origin: the row's instance for its own block; for a fleet copy the instance that holds the same address as its
+ * own block made within 2 minutes (the one that reported it), else undefined (All).
+ */
+export function explainBlock(checks: readonly Check[]): { at: number; origin: InstanceRef | undefined } | null {
+  const all: Block[] = checks.flatMap((c) => (c.scanner ?? []).map((b) => ({ ...b, _instance: c._instance })));
+  const active = all.filter((b) => b.active);
+  const list = active.length > 0 ? active : all;
+  if (list.length === 0) return null;
+  const b = list.reduce((x, y) => (Date.parse(y.created_at) > Date.parse(x.created_at) ? y : x));
+  const at = Date.parse(b.created_at);
+  if (!b.fleet) return { at, origin: b._instance };
+  const own = all.find((x) => !x.fleet && x.ip === b.ip && Math.abs(Date.parse(x.created_at) - at) <= 120_000);
+  return { at, origin: own ? own._instance : undefined };
 }
 
-/** Results of every instance (a controller with All selected): one card per instance that answered. */
-function AllResults({ ip }: { ip: string }) {
-  const { query, instances } = useLiveFleet<IPBlockCheck>("check-ip-block", { ip }, (b) => [b as IPBlockCheck], {
-    key: [...qk.scanner, "check", ip],
-    retry: () => false,
-  });
-  if (query.isError) return <ProblemAlert problem={toProblem(query.error)} />;
-  if (!query.data) return null;
+/**
+ * The answer of the check: the block state of every asked instance with Unblock / Block / Allow and the instance
+ * choice (the profile's BlockStatePanel: scanner, fleet, honeypot and CrowdSec ban or captcha), then the requests
+ * that led to the newest block (not the refused requests after it).
+ */
+function Result({ ip }: { ip: string }) {
+  const selection = useSelection().value;
+  const checks = useLiveFleet<IPBlockCheck>("check-ip-block", { ip }, (b) => [b as IPBlockCheck], { key: [...qk.scanner, "check", ip], retry: () => false });
+  const fleet = useFleetInstances();
+  if (checks.query.isError) return <ProblemAlert problem={toProblem(checks.query.error)} />;
+  if (!checks.query.data) return null;
   // A malformed address fails on every instance alike: one line instead of a banner per instance.
-  if (query.data.length === 0 && instances?.length && instances.every((i) => i.error === "invalid_input")) {
+  if (checks.query.data.length === 0 && checks.instances?.length && checks.instances.every((i) => i.error === "invalid_input")) {
     return <p className="text-[13px] text-danger">Enter one IPv4 or IPv6 address, for example 203.0.113.9.</p>;
   }
+  const never = checks.query.data.filter((c) => c.never_blocked).map((c) => c._instanceName);
+  const why = explainBlock(checks.query.data);
   return (
     <div className="space-y-3">
-      <InstanceBanners instances={instances} what="the address check" />
-      <div className="grid gap-3 md:grid-cols-2">
-        {query.data.map((r) => (
-          <div key={r._instance ?? "local"} className="rounded-lg border border-line px-3.5 py-3">
-            <p className="mb-1.5 text-[13px] font-medium">{r._instanceName}</p>
-            <InstanceProvider value={r._instance}>
-              <Result r={r} />
-            </InstanceProvider>
-          </div>
-        ))}
-      </div>
+      <InstanceBanners instances={checks.instances} what="the address check" />
+      {never.length > 0 && (
+        <p className="text-[13px] text-muted">
+          Never blocked{checks.query.data.length > 1 ? ` on ${never.join(", ")}` : ""} (loopback, trusted proxy, allow list or private network).
+        </p>
+      )}
+      <BlockStatePanel ip={ip} selection={selection} />
+      {why && (
+        <section aria-label="Why it was blocked" className="space-y-2">
+          <h3 className="text-sm font-medium">
+            Why it was blocked
+            <span className="ml-2 font-normal text-muted">
+              block at {formatDateTime(why.at)}
+              {why.origin !== undefined && checks.query.data.length > 1 ? ` on ${fleet.nameOf(why.origin)}` : why.origin === undefined && checks.query.data.length > 1 ? ", requests of every instance" : ""}
+            </span>
+          </h3>
+          <BlockEvidence ip={ip} at={why.at} origin={why.origin} compact />
+        </section>
+      )}
     </div>
-  );
-}
-
-function InstanceResult({ ip }: { ip: string }) {
-  const q = useCheckIPBlock(ip);
-  return (
-    <>
-      {q.isError && <ProblemAlert problem={toProblem(q.error)} />}
-      {q.data && <Result r={q.data} />}
-    </>
   );
 }
 
 /**
- * Field "Check an address": whether the scanner blocker or CrowdSec blocks it, and why. all (a controller with All
- * selected): the answer of every instance. ?ip= in the page URL checks that address at once (badge links of the
+ * Field "Check an address": whether the scanner blocker or CrowdSec blocks it on the selected instances, its actions
+ * and the requests that led to the block. ?ip= in the page URL checks that address at once (badge links of the
  * analytics views).
  */
-export function IPCheck({ all }: { all: boolean }) {
+export function IPCheck() {
   const [sp] = useSearchParams();
   const start = (sp.get("ip") ?? "").trim().slice(0, 64);
   const [input, setInput] = useState(start);
@@ -124,7 +112,7 @@ export function IPCheck({ all }: { all: boolean }) {
           Check
         </Button>
       </form>
-      {ip !== "" && (all ? <AllResults ip={ip} /> : <InstanceResult ip={ip} />)}
+      {ip !== "" && <Result key={ip} ip={ip} />}
     </section>
   );
 }
