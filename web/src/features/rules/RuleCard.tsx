@@ -4,7 +4,7 @@ import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Card, CardContent } from "../../components/ui/card";
 import { Switch } from "../../components/ui/switch";
-import { Table, TBody, TD, TH, THead, TR } from "../../components/ui/table";
+import { DataTable, type Column } from "../../components/ui/data-table";
 import { toast } from "../../components/ui/toast";
 import { formatNumber } from "../../lib/format";
 import { toProblem } from "../../lib/problem";
@@ -134,30 +134,33 @@ export type LimitRow = { key: string; host: string; instance?: string; rate: num
 export function LimitsTable({ rows, showInstance, only }: { rows: LimitRow[]; showInstance: boolean; only?: "rate" }) {
   const list = only === "rate" ? rows.filter((r) => r.rate > 0) : rows;
   if (list.length === 0) return <p className="text-[13px] text-muted">No host was limited.</p>;
+  const columns: Column<LimitRow>[] = [
+    {
+      key: "host",
+      header: "Host",
+      sort: (r) => r.host,
+      className: "max-w-64",
+      cell: (r) => (
+        <span className="block truncate text-[13px]" title={r.host}>
+          {r.host}
+        </span>
+      ),
+    },
+  ];
+  if (showInstance) columns.push({ key: "instance", header: "Instance", sort: (r) => r.instance, className: "max-w-32 truncate text-[13px]", cell: (r) => r.instance });
+  columns.push({ key: "rate", header: "429 answers", sort: { value: (r) => r.rate, desc: true }, className: "text-right text-[13px] tabular-nums", cell: (r) => formatNumber(r.rate) });
+  if (only !== "rate") columns.push({ key: "conn", header: "503 answers", sort: { value: (r) => r.conn, desc: true }, className: "text-right text-[13px] tabular-nums", cell: (r) => formatNumber(r.conn) });
   return (
-    <Table>
-      <THead>
-        <tr>
-          <TH>Host</TH>
-          {showInstance && <TH>Instance</TH>}
-          <TH className="text-right">429 answers</TH>
-          {only !== "rate" && <TH className="text-right">503 answers</TH>}
-        </tr>
-      </THead>
-      <TBody>
-        {list.map((r) => (
-          <TR key={r.key}>
-            <TD className="max-w-64">
-              <span className="block truncate text-[13px]" title={r.host}>
-                {r.host}
-              </span>
-            </TD>
-            {showInstance && <TD className="max-w-32 truncate text-[13px]">{r.instance}</TD>}
-            <TD className="text-right text-[13px] tabular-nums">{formatNumber(r.rate)}</TD>
-            {only !== "rate" && <TD className="text-right text-[13px] tabular-nums">{formatNumber(r.conn)}</TD>}
-          </TR>
-        ))}
-      </TBody>
-    </Table>
+    <DataTable
+      rows={list}
+      rowKey={(r) => r.key}
+      columns={columns}
+      search={(r) => [r.host, r.instance]}
+      filters={showInstance ? [{ key: "instance", label: "Instance", value: (r) => r.instance }] : []}
+      initial={{ sort: { key: "rate", dir: "desc" } }}
+      label="Search limited hosts"
+      placeholder="Search host"
+      what="hosts"
+    />
   );
 }

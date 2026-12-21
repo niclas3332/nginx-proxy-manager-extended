@@ -2,7 +2,7 @@
 // from the settings each instance uses (its own rules, or the shared ones with its overrides applied).
 import type { components } from "../../api/schema";
 import { formatNumber } from "../../lib/format";
-import type { CompareField } from "../fleet/settingsCompare";
+import type { SettingField } from "../fleet/settingsOverview";
 import type { RulesView } from "./api";
 import { ruleTitle } from "./model";
 
@@ -35,40 +35,40 @@ function rateText(s: InUse): string {
   return onOff(r.enabled, parts.join(", "));
 }
 
-/** The fields of the comparison; never_block_private belongs to each instance (never copied). */
-export const rulesCompareFields: CompareField<RulesView>[] = [
-  { key: "source", label: "Rules in use", show: (v) => (v.source === "fleet" ? `Shared by ${v.controller || "the controller"}` : "Own rules") },
-  { key: "enabled", label: "Block scanners automatically", show: (v) => onOff(v.settings.enabled) },
+/** The fields of the comparison; shared = copied by "Apply to all instances" (never_block_private and the source stay). */
+export const rulesCompareFields: SettingField<RulesView>[] = [
+  { label: "Rules in use", text: (v) => (v.source === "fleet" ? `Shared by ${v.controller || "the controller"}` : "Own rules") },
+  { label: "Block scanners automatically", text: (v) => onOff(v.settings.enabled), shared: true },
   {
-    key: "thresholds",
     label: "Thresholds",
-    show: (v) => `${n(v.settings.threshold)} hits in ${n(v.settings.window_minutes)} min → block for ${n(v.settings.block_minutes)} min`,
+    text: (v) => `${n(v.settings.threshold)} hits in ${n(v.settings.window_minutes)} min → block for ${n(v.settings.block_minutes)} min`,
+    shared: true,
   },
-  { key: "escalate", label: "Longer blocks for repeat offenders", show: (v) => onOff(v.settings.escalate) },
-  { key: "ipv6", label: "Block the whole IPv6 /64", show: (v) => onOff(v.settings.ipv6_prefix_block === "64") },
-  { key: "private", label: "Never block private addresses", show: (v) => onOff(v.settings.never_block_private), perInstance: true },
+  { label: "Longer blocks for repeat offenders", text: (v) => onOff(v.settings.escalate), shared: true },
+  { label: "Block the whole IPv6 /64", text: (v) => onOff(v.settings.ipv6_prefix_block === "64"), shared: true },
+  { label: "Never block private addresses", text: (v) => onOff(v.settings.never_block_private) },
   {
-    key: "host_sweep",
     label: ruleTitle("host_sweep"),
-    show: (v) => onOff(v.settings.host_sweep?.enabled, v.settings.host_sweep && `${n(v.settings.host_sweep.hosts)} domains in ${n(v.settings.host_sweep.window_minutes)} min`),
+    text: (v) => onOff(v.settings.host_sweep?.enabled, v.settings.host_sweep && `${n(v.settings.host_sweep.hosts)} domains in ${n(v.settings.host_sweep.window_minutes)} min`),
+    shared: true,
   },
-  { key: "default_server", label: ruleTitle("default_server"), show: (v) => onOff(v.settings.default_server?.enabled) },
-  { key: "no_user_agent", label: ruleTitle("no_user_agent"), show: (v) => onOff(v.settings.no_user_agent?.enabled) },
-  { key: "user_agents", label: ruleTitle("user_agents"), show: (v) => uaText(v.settings) },
-  { key: "honeypot", label: ruleTitle("honeypot"), show: (v) => onOff(v.settings.honeypot?.enabled) },
+  { label: ruleTitle("default_server"), text: (v) => onOff(v.settings.default_server?.enabled), shared: true },
+  { label: ruleTitle("no_user_agent"), text: (v) => onOff(v.settings.no_user_agent?.enabled), shared: true },
+  { label: ruleTitle("user_agents"), text: (v) => uaText(v.settings), shared: true },
+  { label: ruleTitle("honeypot"), text: (v) => onOff(v.settings.honeypot?.enabled), shared: true },
   {
-    key: "attack_paths",
     label: ruleTitle("attack_paths"),
-    show: (v) => {
+    text: (v) => {
       const own = v.settings.custom_patterns?.length ?? 0;
       const ownText = own > 0 ? `${n(own)} own ${own === 1 ? "path" : "paths"}` : "";
       if (v.settings.builtin_patterns) return `On: built-in paths${ownText ? ` + ${ownText}` : ""}`;
       return ownText ? `Built-in off, ${ownText}` : "Off";
     },
+    shared: true,
   },
-  { key: "many_404s", label: ruleTitle("many_404s"), show: (v) => onOff(v.settings.not_found_threshold > 0, `${n(v.settings.not_found_threshold)} answers 404`) },
-  { key: "request_rate", label: ruleTitle("request_rate"), show: (v) => rateText(v.settings) },
-  { key: "rate_limit", label: ruleTitle("rate_limit"), show: (v) => onOff(v.settings.rate_limit?.enabled, v.settings.rate_limit && `${n(v.settings.rate_limit.threshold)} answers 429 per minute`) },
+  { label: ruleTitle("many_404s"), text: (v) => onOff(v.settings.not_found_threshold > 0, `${n(v.settings.not_found_threshold)} answers 404`), shared: true },
+  { label: ruleTitle("request_rate"), text: (v) => rateText(v.settings), shared: true },
+  { label: ruleTitle("rate_limit"), text: (v) => onOff(v.settings.rate_limit?.enabled, v.settings.rate_limit && `${n(v.settings.rate_limit.threshold)} answers 429 per minute`), shared: true },
 ];
 
 /** The rule defaults of the server, used when a stored rule object is missing. */

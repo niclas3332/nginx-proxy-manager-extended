@@ -3,7 +3,7 @@ import { clientFor, unwrap } from "../../api/client";
 import { qk } from "../../api/keys";
 import type { components } from "../../api/schema";
 import { ikey, invalidateFor, useInstance, type InstanceRef } from "../fleet/instance";
-import { useLiveFleet, type Tagged } from "../fleet/lists";
+import { useLiveFleet } from "../fleet/lists";
 import { rulesOf } from "./compare";
 
 export type RulesView = components["schemas"]["GetScannerRulesOutputBody"];
@@ -50,18 +50,19 @@ export async function setRuleOverridesOn(instance: InstanceRef, off: string[]): 
 }
 
 /**
- * "Apply to all instances" of the rules: target takes the rules source uses. A target that uses the shared rules
- * only drops its own overrides when the source is the controller (the rules are already the controller's); from
- * another source it cannot take them (the error says why). A target with own rules gets source's rules stored, with
- * its own never_block_private and allow list kept.
+ * "Apply to all instances" of the rules on one instance: target (its current view) takes the rules of source. A
+ * target that uses the shared rules only drops its own overrides, and only when source has the controller's rules
+ * (controller: the rules the controller shares); it cannot take other rules (the error says why). A target with own
+ * rules gets source's rules stored, its never_block_private and allow list kept.
  */
-export async function applyRules(source: Tagged<RulesView>, target: Tagged<RulesView>): Promise<void> {
+export async function applyRules(instance: InstanceRef, target: RulesView, source: RulesView, controller: RulesView | undefined): Promise<void> {
   if (target.source === "fleet") {
-    if (source._instance !== null) throw new Error(`uses the rules shared by ${target.controller || "the controller"}; apply from the controller or stop sharing first`);
-    if ((target.overrides ?? []).length > 0) await setRuleOverridesOn(target._instance, []);
+    const same = controller !== undefined && JSON.stringify(rulesOf(source.settings)) === JSON.stringify(rulesOf(controller.settings));
+    if (!same) throw new Error(`uses the rules shared by ${target.controller || "the controller"}; apply from the controller or stop sharing the rules first`);
+    if ((target.overrides ?? []).length > 0) await setRuleOverridesOn(instance, []);
     return;
   }
-  const client = clientFor(target._instance);
+  const client = clientFor(instance);
   try {
     const stored = unwrap(await client.GET("/api/v1/settings/scanner"));
     unwrap(
@@ -75,7 +76,7 @@ export async function applyRules(source: Tagged<RulesView>, target: Tagged<Rules
       }),
     );
   } finally {
-    await Promise.all([invalidateFor(target._instance, qk.scanner), invalidateFor(target._instance, qk.scannerSettings)]);
+    await Promise.all([invalidateFor(instance, qk.scanner), invalidateFor(instance, qk.scannerSettings)]);
   }
 }
 

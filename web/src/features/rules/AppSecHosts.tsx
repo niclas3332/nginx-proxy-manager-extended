@@ -1,12 +1,13 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Link } from "react-router";
 import { qk } from "../../api/keys";
 import { ProblemAlert } from "../../components/ProblemAlert";
 import { Card, CardContent, CardHeader } from "../../components/ui/card";
+import { DataTable, type Column, type FilterDef, type GroupDef } from "../../components/ui/data-table";
 import { SkeletonRows } from "../../components/ui/skeleton";
 import { Switch } from "../../components/ui/switch";
-import { Table, TBody, TD, TH, THead, TR } from "../../components/ui/table";
 import { toast } from "../../components/ui/toast";
+import { otherGroup, streamsGroup } from "../../lib/domainGroup";
 import { toProblem } from "../../lib/problem";
 import { savedButNotLoaded } from "../../lib/useDryRunSave";
 import { useCan } from "../auth/useMe";
@@ -14,10 +15,13 @@ import { InstanceProvider, instancePath, listPath } from "../fleet/instance";
 import { useLiveFleet, useMergedList, type Tagged } from "../fleet/lists";
 import { useReadOnlyInstances } from "../fleet/listUtil";
 import { hostsQuery, type Host } from "../hosts/api";
+import { hostDomainGroup } from "../hosts/model";
 import type { CrowdSecStatus } from "../settings/crowdsec";
 import { useSetHostAppSec } from "./api";
 
 const appSecKinds = new Set(["proxy", "site", "app"]);
+const kindNames: Record<string, string> = { proxy: "Proxy", site: "Static site", app: "App" };
+const on = (h: Host) => h.crowdsec_appsec === true;
 const pickHosts = (b: unknown) => (b as { hosts?: Host[] | null }).hosts ?? [];
 const pickCrowdSec = (b: unknown) => [b as CrowdSecStatus];
 
@@ -50,6 +54,77 @@ function AppSecSwitch({ h, disabled }: { h: Tagged<Host>; disabled: boolean }) {
   );
 }
 
+function columns(showInstance: boolean, readOnly: Set<string>): Column<Tagged<Host>>[] {
+  const out: Column<Tagged<Host>>[] = [
+    {
+      key: "host",
+      header: "Host",
+      sort: (h) => h.name,
+      className: "max-w-72",
+      cell: (h) => (
+        <>
+          <Link to={instancePath(h._instance, `/hosts/${h.id}`)} className="block truncate text-[13px] font-medium hover:underline" title={h.name}>
+            {h.name}
+          </Link>
+          {(h.domains ?? []).length > 1 && (
+            <span className="block truncate text-xs text-muted" title={(h.domains ?? []).join(", ")}>
+              {(h.domains ?? []).join(", ")}
+            </span>
+          )}
+        </>
+      ),
+    },
+  ];
+  if (showInstance) out.push({ key: "instance", header: "Instance", sort: (h) => h._instanceName, className: "max-w-32 truncate text-[13px]", cell: (h) => h._instanceName });
+  out.push(
+    { key: "kind", header: "Kind", sort: (h) => kindNames[h.kind] ?? h.kind, className: "hidden text-[13px] sm:table-cell", cell: (h) => kindNames[h.kind] ?? h.kind },
+    {
+      key: "state",
+      header: "AppSec",
+      sort: (h) => on(h),
+      className: "w-24 text-right",
+      cell: (h) => (
+        <InstanceProvider value={h._instance}>
+          <AppSecSwitch h={h} disabled={readOnly.has(h._instance ?? "local")} />
+        </InstanceProvider>
+      ),
+    },
+  );
+  return out;
+}
+
+function filters(showInstance: boolean): FilterDef<Tagged<Host>>[] {
+  const out: FilterDef<Tagged<Host>>[] = [
+    {
+      key: "state",
+      label: "AppSec",
+      kind: "chips",
+      value: (h) => (on(h) ? "on" : "off"),
+      options: [
+        { value: "on", label: "On" },
+        { value: "off", label: "Off" },
+      ],
+    },
+    { key: "kind", label: "Kind", value: (h) => h.kind, labelOf: (k) => kindNames[k] ?? k },
+  ];
+  if (showInstance) out.push({ key: "instance", label: "Instance", value: (h) => h._instanceName });
+  return out;
+}
+
+function groups(showInstance: boolean): GroupDef<Tagged<Host>>[] {
+  const out: GroupDef<Tagged<Host>>[] = [
+    {
+      key: "state",
+      label: "Group by AppSec on/off",
+      value: (h) => (on(h) ? { key: "on", name: "AppSec on" } : { key: "off", name: "AppSec off" }),
+      compare: (a, b) => (a.key === b.key ? 0 : a.key === "on" ? -1 : 1),
+    },
+    { key: "domain", label: "Group by domain", value: (h) => hostDomainGroup(h, "domain"), last: [streamsGroup, otherGroup] },
+  ];
+  if (showInstance) out.splice(1, 0, { key: "instance", label: "Group by instance", value: (h) => ({ key: h._instance ?? "local", name: h._instanceName }) });
+  return out;
+}
+
 /**
  * "CrowdSec AppSec": the proxy, site and app hosts of the selected instances with their AppSec switch
  * (set-host-crowdsec-appsec on the row's instance). Notes the instances where CrowdSec is off.
@@ -60,12 +135,13 @@ export function AppSecHosts({ showInstance }: { showInstance: boolean }) {
   const readOnly = useReadOnlyInstances(instances);
   const cs = useLiveFleet<CrowdSecStatus>("get-crowdsec-status", {}, pickCrowdSec, { key: qk.crowdsecStatus, refetchInterval: 60_000 });
   const off = (cs.query.data ?? []).filter((x) => x.state === "off");
-  const rows = (query.data ?? []).filter((h) => appSecKinds.has(h.kind));
+  const rows = useMemo(() => (query.data ?? []).filter((h) => appSecKinds.has(h.kind)), [query.data]);
+  const count = rows.filter(on).length;
   return (
     <Card>
       <CardHeader
         title="CrowdSec AppSec"
-        description="nginx asks the CrowdSec AppSec component about every request of these hosts before it answers. A request AppSec refuses gets 403; when AppSec does not answer within 500 ms, the request goes through."
+        description={`nginx asks the CrowdSec AppSec component about every request of the hosts with AppSec on before it answers. A request AppSec refuses gets 403; when AppSec does not answer within 500 ms, the request goes through.${rows.length > 0 ? ` On for ${count} of ${rows.length} hosts.` : ""}`}
       />
       <CardContent className="space-y-4">
         {off.length > 0 && (
@@ -86,32 +162,18 @@ export function AppSecHosts({ showInstance }: { showInstance: boolean }) {
         ) : rows.length === 0 ? (
           <p className="text-[13px] text-muted">No proxy, site or app hosts.</p>
         ) : (
-          <Table>
-            <THead>
-              <tr>
-                <TH>Host</TH>
-                {showInstance && <TH>Instance</TH>}
-                <TH className="w-20 text-right">AppSec</TH>
-              </tr>
-            </THead>
-            <TBody>
-              {rows.map((h) => (
-                <TR key={`${h._instance ?? "local"}:${h.id}`}>
-                  <TD className="max-w-72">
-                    <Link to={instancePath(h._instance, `/hosts/${h.id}`)} className="block truncate text-[13px] font-medium hover:underline" title={h.name}>
-                      {h.name}
-                    </Link>
-                  </TD>
-                  {showInstance && <TD className="max-w-32 truncate text-[13px]">{h._instanceName}</TD>}
-                  <TD className="text-right">
-                    <InstanceProvider value={h._instance}>
-                      <AppSecSwitch h={h} disabled={readOnly.has(h._instance ?? "local")} />
-                    </InstanceProvider>
-                  </TD>
-                </TR>
-              ))}
-            </TBody>
-          </Table>
+          <DataTable
+            rows={rows}
+            rowKey={(h) => `${h._instance ?? "local"}:${h.id}`}
+            columns={columns(showInstance, readOnly)}
+            search={(h) => [h.name, ...(h.domains ?? []), showInstance ? h._instanceName : null]}
+            filters={filters(showInstance)}
+            groups={groups(showInstance)}
+            initial={{ sort: { key: "host", dir: "asc" } }}
+            label="Search hosts"
+            placeholder="Search host or domain"
+            what="hosts"
+          />
         )}
       </CardContent>
     </Card>

@@ -293,7 +293,16 @@ function RulesForm({ saved, view, counts, limits, honeypots, showInstance, inFle
   );
 
   return (
-    <form noValidate onSubmit={submit} className="space-y-5" hidden={!FORM_TABS.includes(tab)}>
+    <form
+      noValidate
+      onSubmit={submit}
+      // Enter in a table search box (honeypots, limited hosts) must not save the rules.
+      onKeyDown={(e) => {
+        if (e.key === "Enter" && (e.target as HTMLElement).getAttribute("type") === "search") e.preventDefault();
+      }}
+      className="space-y-5"
+      hidden={!FORM_TABS.includes(tab)}
+    >
       {saved.stored_invalid && (
         <p role="alert" className="rounded-lg border border-warn/40 bg-warn-soft px-3.5 py-2.5 text-sm">
           The stored scanner settings were unreadable, so the scanner blocker is off. The form shows the defaults: check them and save.
@@ -570,23 +579,80 @@ function useRulesTab(fleet: boolean): [RulesTab, (t: RulesTab) => void] {
   return [tab, set];
 }
 
-function Rules({ all }: { all: boolean }) {
+/**
+ * The rules form of the current instance (useInstance) with its loading and error states. views: the rule views the
+ * counters, limits and honeypots come from (under All every instance's; default this instance's own).
+ */
+function RulesEditor({ tab, onTab, all, views: fleetViews, scope }: { tab: RulesTab; onTab: (t: RulesTab) => void; all: boolean; views?: Tagged<RulesView>[]; scope?: (id: RuleId) => ReactNode }) {
   const can = useCan();
   const inst = useInstance();
   const fleet = useFleetInstances();
-  const allowed = can("logs:read", "*");
-  const rules = useScannerRules(allowed);
-  const settings = useScannerSettings(allowed);
-  const fleetRules = useFleetRules(allowed && all);
+  const rules = useScannerRules();
+  const settings = useScannerSettings();
   const { query: hostList } = useMergedList({ op: "list-hosts", local: hostsQuery, pick: (b) => (b as { hosts?: Host[] | null }).hosts ?? [], enabled: can("hosts:read") });
   const names = useMemo(() => (hostList.data ? new Map(hostList.data.map((h) => [`${h._instance ?? "local"}:${h.id}`, h.name])) : null), [hostList.data]);
   const views: Tagged<RulesView>[] = useMemo(() => {
-    if (all) return fleetRules.query.data ?? [];
+    if (fleetViews) return fleetViews;
     return rules.data ? [{ ...rules.data, _instance: inst, _instanceName: fleet.nameOf(inst) }] : [];
-  }, [all, fleetRules.query.data, rules.data, inst, fleet]);
+  }, [fleetViews, rules.data, inst, fleet]);
   const counts = useMemo(() => counters(views), [views]);
   const limits = useMemo(() => limitRows(views, names), [views, names]);
   const inFleet = fleet.isController || rules.data?.source === "fleet";
+  const error = rules.error ?? settings.error;
+  if (!rules.data || !settings.data) {
+    if (!FORM_TABS.includes(tab)) return null;
+    return error ? <ProblemAlert problem={toProblem(error)} /> : <Skeleton className="h-96" />;
+  }
+  return (
+    <RulesForm
+      key={inst ?? "local"}
+      saved={settings.data}
+      view={rules.data}
+      counts={counts}
+      limits={limits}
+      honeypots={views}
+      showInstance={all}
+      inFleet={inFleet}
+      canWrite={can("settings:write", "*")}
+      tab={tab}
+      onTab={onTab}
+      scope={scope}
+    />
+  );
+}
+
+/** The form tabs as a tab list (the page's tabs, and the inline editor of one instance under Rules → Instances). */
+function TabBar({ tab, tabs, onTab, label }: { tab: RulesTab; tabs: RulesTab[]; onTab: (t: RulesTab) => void; label: string }) {
+  return (
+    <Tabs value={tab} onValueChange={(v) => onTab(v as RulesTab)}>
+      <TabsList aria-label={label}>
+        {tabs.map((t) => (
+          <TabsTrigger key={t} value={t}>
+            {rulesTabNames[t]}
+          </TabsTrigger>
+        ))}
+      </TabsList>
+    </Tabs>
+  );
+}
+
+/** The rules form of one instance inside Rules → Instances ("Edit the settings of"): its own form tabs. */
+function InlineRulesEditor() {
+  const [tab, setTab] = useState<RulesTab>("blocking");
+  return (
+    <div className="space-y-4">
+      <TabBar tab={tab} tabs={FORM_TABS} onTab={setTab} label="Rules sections of this instance" />
+      <RulesEditor tab={tab} onTab={setTab} all={false} />
+    </div>
+  );
+}
+
+function Rules({ all }: { all: boolean }) {
+  const can = useCan();
+  const fleet = useFleetInstances();
+  const allowed = can("logs:read", "*");
+  const fleetRules = useFleetRules(allowed && all);
+  const views = useMemo(() => fleetRules.query.data ?? [], [fleetRules.query.data]);
   const [tab, setTab] = useRulesTab(all);
   const tabs = (Object.keys(rulesTabNames) as RulesTab[]).filter((t) => all || !FLEET_TABS.includes(t));
   const scope = all && views.length > 1 ? (id: RuleId) => <ScopeBadge views={views} id={id} onCompare={() => setTab("instances")} /> : undefined;
@@ -600,21 +666,12 @@ function Rules({ all }: { all: boolean }) {
       </>
     );
   }
-  const error = rules.error ?? settings.error;
   const same = all && views.length > 1 ? sameEverywhere(views) : null;
   return (
     <>
       {header}
       <div className="space-y-5">
-        <Tabs value={tab} onValueChange={(v) => setTab(v as RulesTab)}>
-          <TabsList aria-label="Rules sections">
-            {tabs.map((t) => (
-              <TabsTrigger key={t} value={t}>
-                {rulesTabNames[t]}
-              </TabsTrigger>
-            ))}
-          </TabsList>
-        </Tabs>
+        <TabBar tab={tab} tabs={tabs} onTab={setTab} label="Rules sections" />
         {all && FORM_TABS.includes(tab) && (
           <div role="note" className="flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-lg border border-line bg-raised/50 px-3.5 py-2.5 text-[13px]">
             {same === true ? (
@@ -626,39 +683,20 @@ function Rules({ all }: { all: boolean }) {
                 The instances use different rules
               </Badge>
             ) : null}
-            <span className="text-muted">
-              This form edits the rules of {fleet.localName} (this controller); the instances that take the shared rules use them.
-            </span>
+            <span className="text-muted">This form edits the rules of {fleet.localName} (this controller); the instances that take the shared rules use them.</span>
             <button type="button" className="font-medium text-accent hover:underline" onClick={() => setTab("instances")}>
               Compare and edit per instance
             </button>
           </div>
         )}
-        {FORM_TABS.includes(tab) &&
-          (error && !(rules.data && settings.data) ? (
-            <ProblemAlert problem={toProblem(error)} />
-          ) : !rules.data || !settings.data ? (
-            <Skeleton className="h-96" />
-          ) : null)}
-        {rules.data && settings.data && (
-          <RulesForm
-            key={inst ?? "local"}
-            saved={settings.data}
-            view={rules.data}
-            counts={counts}
-            limits={limits}
-            honeypots={views}
-            showInstance={all}
-            inFleet={inFleet}
-            canWrite={can("settings:write", "*")}
-            tab={tab}
-            onTab={setTab}
-            scope={scope}
-          />
-        )}
+        <RulesEditor tab={tab} onTab={setTab} all={all} views={all ? views : undefined} scope={scope} />
         {tab === "appsec" && <AppSecHosts showInstance={all} />}
-        {tab === "instances" && all && <RulesInstances views={fleetRules.query.data ?? []} instances={fleetRules.instances} pending={fleetRules.query.isPending} />}
-        {tab === "sharing" && all && <RuleSharing views={fleetRules.query.data ?? []} />}
+        {tab === "instances" && all && (
+          <RulesInstances views={views} instances={fleetRules.instances} pending={fleetRules.query.isPending}>
+            <InlineRulesEditor />
+          </RulesInstances>
+        )}
+        {tab === "sharing" && all && <RuleSharing views={views} />}
       </div>
     </>
   );
