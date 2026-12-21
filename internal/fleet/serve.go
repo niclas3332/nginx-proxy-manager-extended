@@ -56,7 +56,7 @@ func ControllerHandler(apiHandler, internal http.Handler,
 
 		switch {
 		case strings.HasPrefix(r.URL.Path, "/fleet/"):
-			internal.ServeHTTP(w, r)
+			internal.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), fleetActorKey{}, actor)))
 		case strings.HasPrefix(r.URL.Path, "/api/v1/"):
 			p, err := resolve(r, actor, scopes)
 			if err != nil {
@@ -139,6 +139,14 @@ func (b *bufferWriter) Write(p []byte) (int, error) {
 		return len(p), nil
 	}
 	return b.buf.Write(p)
+}
+
+type fleetActorKey struct{}
+
+// internalActor is the acting controller user of an internal /fleet/ request (X-NPME-Fleet-Actor, sanitized); "" = none.
+func internalActor(ctx context.Context) string {
+	a, _ := ctx.Value(fleetActorKey{}).(string)
+	return a
 }
 
 func cleanActor(s string) string {

@@ -75,6 +75,16 @@ type updateCrowdSecSettingsOutput struct {
 	}
 }
 
+type updateCrowdSecCaptchaInput struct {
+	clientInfo
+	DryRun bool `query:"dry_run" doc:"Validate without saving"`
+	Body   struct {
+		Provider string  `json:"provider" enum:"none,turnstile,hcaptcha" doc:"Captcha provider: none (captcha decisions are skipped), turnstile or hcaptcha"`
+		SiteID   string  `json:"site_id,omitempty" maxLength:"255" doc:"Public site key of the provider; required with a provider"`
+		Secret   *string `json:"secret,omitempty" maxLength:"512" doc:"Secret key of the provider. Absent: keep; empty: remove; required with a provider when none is stored"`
+	}
+}
+
 type CrowdSecStatusBody struct {
 	State               string         `json:"state" doc:"off, starting (no sync yet), ok or failing (the current blocks stay)"`
 	LastSyncAt          time.Time      `json:"last_sync_at,omitzero" doc:"Last sync attempt; absent before the first"`
@@ -311,6 +321,58 @@ func registerCrowdSec(h huma.API, d Deps) {
 			d.record(ctx, p, in.ip, "settings.crowdsec_updated", "settings", "crowdsec",
 				map[string]any{"before": before, "after": after, "key_changed": changed.Key,
 					"machine_password_changed": changed.MachinePassword, "captcha_secret_changed": changed.CaptchaSecret})
+		}
+		out := &updateCrowdSecSettingsOutput{}
+		out.Body.CrowdSecSettingsBody, out.Body.DryRun = crowdsecSettingsOf(d, after, sec, false), in.DryRun
+		return out, nil
+	})
+
+	Register(h, huma.Operation{
+		OperationID: "update-crowdsec-captcha", Method: http.MethodPatch, Path: "/api/v1/settings/crowdsec/captcha",
+		Summary: "Change only the captcha provider, site key and secret", Tags: []string{tag},
+		Description: "Changes the three captcha fields of the CrowdSec settings and keeps every other setting as it is stored now (one " +
+			"save under the settings lock, so a concurrent change is never undone; the Local API is not checked). secret: absent keeps, " +
+			"empty removes. 409 stored_settings_invalid while the stored settings cannot be read (save the whole settings first). " +
+			"Recorded in the audit log as settings.crowdsec_updated with captcha_secret_changed (never the secret). Needs settings:write on all resources.",
+	}, OpMeta{Scope: authz.ScopeSettingsWrite}, func(ctx context.Context, in *updateCrowdSecCaptchaInput) (*updateCrowdSecSettingsOutput, error) {
+		if err := requireGlobal(ctx, authz.ScopeSettingsWrite); err != nil {
+			return nil, err
+		}
+		if d.CrowdSec == nil {
+			return nil, noCrowdSec()
+		}
+		b := in.Body
+		before, after, changed, err := d.CrowdSec.SaveCaptcha(ctx, b.Provider, b.SiteID, b.Secret, in.DryRun)
+		var verr *hosts.ValidationError
+		switch {
+		case errors.As(err, &verr):
+			field := map[string]string{"captcha_provider": "provider", "captcha_site_id": "site_id", "captcha_secret": "secret"}[verr.Field]
+			if field == "" {
+				field = verr.Field
+			}
+			return nil, invalidAnalyticsInput(field, verr.Reason)
+		case errors.Is(err, crowdsec.ErrStoredInvalid):
+			return nil, Err(http.StatusConflict, "stored_settings_invalid", "The stored CrowdSec settings cannot be read.",
+				"Save the whole CrowdSec settings first (update-crowdsec-settings).")
+		case err != nil:
+			if ctx.Err() == nil {
+				d.Log.Error("update crowdsec captcha", "error", err)
+			}
+			return nil, internalError()
+		}
+		sec, err := d.CrowdSec.StoredSecrets(ctx)
+		if err != nil {
+			d.Log.Error("update crowdsec captcha: read back", "error", err)
+			return nil, internalError()
+		}
+		if in.DryRun && b.Secret != nil {
+			sec.CaptchaSecret = strings.TrimSpace(*b.Secret) != ""
+		}
+		if !in.DryRun {
+			p, _ := authz.FromContext(ctx)
+			d.record(ctx, p, in.ip, "settings.crowdsec_updated", "settings", "crowdsec",
+				map[string]any{"before": before, "after": after, "key_changed": false, "machine_password_changed": false,
+					"captcha_secret_changed": changed.CaptchaSecret})
 		}
 		out := &updateCrowdSecSettingsOutput{}
 		out.Body.CrowdSecSettingsBody, out.Body.DryRun = crowdsecSettingsOf(d, after, sec, false), in.DryRun

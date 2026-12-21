@@ -310,6 +310,7 @@ var catalog = []catalogEntry{
 	{op: "get-crowdsec-status"},
 	{op: "get-crowdsec-settings"},
 	{op: "update-crowdsec-settings", notes: []string{noteReplace}},
+	{op: "update-crowdsec-captcha"},
 	{op: "sync-crowdsec"},
 	{op: "list-crowdsec-decisions", notes: []string{noteDecisions}},
 	{op: "delete-crowdsec-decision", notes: []string{noteDelete}},
@@ -371,7 +372,6 @@ var openWorld = map[string]bool{
 	"trigger-build":                 true,
 	"scan-security":                 true,
 	"update-crowdsec-settings":      true,
-	"copy-captcha-secret":           true, // the targets check their CrowdSec Local API like update-crowdsec-settings
 	"sync-crowdsec":                 true,
 	"delete-crowdsec-decision":      true,
 	"unblock-ip":                    true, // deletes the CrowdSec decisions of the address while CrowdSec is on

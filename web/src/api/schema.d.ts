@@ -2029,7 +2029,7 @@ export interface paths {
         put?: never;
         /**
          * Use the captcha secret of one instance on others
-         * @description Reads the CrowdSec captcha provider, site key and secret key of the instance from (local = this controller; a managed instance answers only while its preset for this controller has settings:write) and writes all three to every instance of to through update-crowdsec-settings (the other CrowdSec settings of a target stay; a target with CrowdSec on checks its Local API like every save). The secret is never returned, logged or written to the audit log: the targets record settings.crowdsec_updated with captcha_secret_changed, this controller fleet.captcha_secret_copied (instance names and provider). A source without provider, site key or secret: 409 captcha_secret_missing. Each target has its own result (a failed target does not stop the others). Needs settings:write on all resources. Controller only.
+         * @description Reads the CrowdSec captcha provider, site key and secret key of the instance from (local = this controller; a managed instance answers only while its preset for this controller has settings:write, and records fleet.captcha_secret_read) and writes all three to every instance of to through update-crowdsec-captcha (only these fields change; the other CrowdSec settings of a target stay). The secret is never returned, logged or written to the audit log: the targets record settings.crowdsec_updated with captcha_secret_changed, this controller fleet.captcha_secret_copied (instance names and provider). A dry run never reads or sends the secret: it checks the source's settings and lets every target validate a placeholder. A source without provider, site key or secret: 409 captcha_secret_missing. Each target has its own result (a failed target does not stop the others). Needs settings:write on all resources, and config:export-secrets on all resources when a target is not local (the secret then leaves this controller; else 403 missing_scope). Controller only.
          */
         post: operations["copy-captcha-secret"];
         delete?: never;
@@ -3797,6 +3797,26 @@ export interface paths {
         options?: never;
         head?: never;
         patch?: never;
+        trace?: never;
+    };
+    "/api/v1/settings/crowdsec/captcha": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Change only the captcha provider, site key and secret
+         * @description Changes the three captcha fields of the CrowdSec settings and keeps every other setting as it is stored now (one save under the settings lock, so a concurrent change is never undone; the Local API is not checked). secret: absent keeps, empty removes. 409 stored_settings_invalid while the stored settings cannot be read (save the whole settings first). Recorded in the audit log as settings.crowdsec_updated with captcha_secret_changed (never the secret). Needs settings:write on all resources.
+         */
+        patch: operations["update-crowdsec-captcha"];
         trace?: never;
     };
     "/api/v1/settings/dns-check": {
@@ -13951,6 +13971,23 @@ export interface components {
              */
             workspace_max_mb: number;
         };
+        UpdateCrowdSecCaptchaInputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/UpdateCrowdSecCaptchaInputBody.json
+             */
+            readonly $schema?: string;
+            /**
+             * @description Captcha provider: none (captcha decisions are skipped), turnstile or hcaptcha
+             * @enum {string}
+             */
+            provider: "none" | "turnstile" | "hcaptcha";
+            /** @description Secret key of the provider. Absent: keep; empty: remove; required with a provider when none is stored */
+            secret?: string;
+            /** @description Public site key of the provider; required with a provider */
+            site_id?: string;
+        };
         UpdateCrowdSecSettingsInputBody: {
             /**
              * Format: uri
@@ -19895,7 +19932,7 @@ export interface operations {
     "copy-captcha-secret": {
         parameters: {
             query?: {
-                /** @description Only check: the source is read and every target validates the settings (and checks its Local API like a save), nothing is written */
+                /** @description Only check: the source's settings are checked without reading its secret, every target validates the change with a placeholder secret, nothing is written */
                 dry_run?: boolean;
             };
             header?: never;
@@ -23999,6 +24036,42 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["UpdateCrowdSecSettingsInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpdateCrowdSecSettingsOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "update-crowdsec-captcha": {
+        parameters: {
+            query?: {
+                /** @description Validate without saving */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateCrowdSecCaptchaInputBody"];
             };
         };
         responses: {

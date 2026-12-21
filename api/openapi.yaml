@@ -16115,6 +16115,34 @@ components:
         - cache_max_mb
         - repo_max_mb
       type: object
+    UpdateCrowdSecCaptchaInputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/UpdateCrowdSecCaptchaInputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        provider:
+          description: "Captcha provider: none (captcha decisions are skipped), turnstile or hcaptcha"
+          enum:
+            - none
+            - turnstile
+            - hcaptcha
+          type: string
+        secret:
+          description: "Secret key of the provider. Absent: keep; empty: remove; required with a provider when none is stored"
+          maxLength: 512
+          type: string
+        site_id:
+          description: Public site key of the provider; required with a provider
+          maxLength: 255
+          type: string
+      required:
+        - provider
+      type: object
     UpdateCrowdSecSettingsInputBody:
       additionalProperties: false
       properties:
@@ -24729,15 +24757,15 @@ paths:
         - analytics
   /api/v1/fleet/captcha-secret/copy:
     post:
-      description: "Reads the CrowdSec captcha provider, site key and secret key of the instance from (local = this controller; a managed instance answers only while its preset for this controller has settings:write) and writes all three to every instance of to through update-crowdsec-settings (the other CrowdSec settings of a target stay; a target with CrowdSec on checks its Local API like every save). The secret is never returned, logged or written to the audit log: the targets record settings.crowdsec_updated with captcha_secret_changed, this controller fleet.captcha_secret_copied (instance names and provider). A source without provider, site key or secret: 409 captcha_secret_missing. Each target has its own result (a failed target does not stop the others). Needs settings:write on all resources. Controller only."
+      description: "Reads the CrowdSec captcha provider, site key and secret key of the instance from (local = this controller; a managed instance answers only while its preset for this controller has settings:write, and records fleet.captcha_secret_read) and writes all three to every instance of to through update-crowdsec-captcha (only these fields change; the other CrowdSec settings of a target stay). The secret is never returned, logged or written to the audit log: the targets record settings.crowdsec_updated with captcha_secret_changed, this controller fleet.captcha_secret_copied (instance names and provider). A dry run never reads or sends the secret: it checks the source's settings and lets every target validate a placeholder. A source without provider, site key or secret: 409 captcha_secret_missing. Each target has its own result (a failed target does not stop the others). Needs settings:write on all resources, and config:export-secrets on all resources when a target is not local (the secret then leaves this controller; else 403 missing_scope). Controller only."
       operationId: copy-captcha-secret
       parameters:
-        - description: "Only check: the source is read and every target validates the settings (and checks its Local API like a save), nothing is written"
+        - description: "Only check: the source's settings are checked without reading its secret, every target validates the change with a placeholder secret, nothing is written"
           explode: false
           in: query
           name: dry_run
           schema:
-            description: "Only check: the source is read and every target validates the settings (and checks its Local API like a save), nothing is written"
+            description: "Only check: the source's settings are checked without reading its secret, every target validates the change with a placeholder secret, nothing is written"
             type: boolean
       requestBody:
         content:
@@ -28994,6 +29022,43 @@ paths:
         - bearer: []
         - session: []
       summary: Change the CrowdSec bouncer settings
+      tags:
+        - crowdsec
+  /api/v1/settings/crowdsec/captcha:
+    patch:
+      description: "Changes the three captcha fields of the CrowdSec settings and keeps every other setting as it is stored now (one save under the settings lock, so a concurrent change is never undone; the Local API is not checked). secret: absent keeps, empty removes. 409 stored_settings_invalid while the stored settings cannot be read (save the whole settings first). Recorded in the audit log as settings.crowdsec_updated with captcha_secret_changed (never the secret). Needs settings:write on all resources."
+      operationId: update-crowdsec-captcha
+      parameters:
+        - description: Validate without saving
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Validate without saving
+            type: boolean
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateCrowdSecCaptchaInputBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UpdateCrowdSecSettingsOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Change only the captcha provider, site key and secret
       tags:
         - crowdsec
   /api/v1/settings/dns-check:

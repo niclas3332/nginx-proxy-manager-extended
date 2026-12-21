@@ -17,7 +17,7 @@ import (
 
 type copyCaptchaSecretInput struct {
 	clientInfo
-	DryRun bool `query:"dry_run" doc:"Only check: the source is read and every target validates the settings (and checks its Local API like a save), nothing is written"`
+	DryRun bool `query:"dry_run" doc:"Only check: the source's settings are checked without reading its secret, every target validates the change with a placeholder secret, nothing is written"`
 	Body   struct {
 		From string   `json:"from" minLength:"1" maxLength:"64" example:"local" doc:"Instance that has the captcha secret: an instance ID, or local for this controller"`
 		To   []string `json:"to" minItems:"1" maxItems:"100" doc:"Instances that get the provider, site key and secret: instance IDs, or local for this controller"`
@@ -56,12 +56,14 @@ func registerFleetCaptcha(h huma.API, d Deps, begin func(ctx context.Context, ip
 		OperationID: "copy-captcha-secret", Method: http.MethodPost, Path: "/api/v1/fleet/captcha-secret/copy",
 		Summary: "Use the captcha secret of one instance on others", Tags: []string{"fleet"},
 		Description: "Reads the CrowdSec captcha provider, site key and secret key of the instance from (local = this controller; a managed " +
-			"instance answers only while its preset for this controller has settings:write) and writes all three to every instance of to " +
-			"through update-crowdsec-settings (the other CrowdSec settings of a target stay; a target with CrowdSec on checks its Local API " +
-			"like every save). The secret is never returned, logged or written to the audit log: the targets record settings.crowdsec_updated " +
-			"with captcha_secret_changed, this controller fleet.captcha_secret_copied (instance names and provider). A source without provider, " +
+			"instance answers only while its preset for this controller has settings:write, and records fleet.captcha_secret_read) and writes " +
+			"all three to every instance of to through update-crowdsec-captcha (only these fields change; the other CrowdSec settings of a " +
+			"target stay). The secret is never returned, logged or written to the audit log: the targets record settings.crowdsec_updated " +
+			"with captcha_secret_changed, this controller fleet.captcha_secret_copied (instance names and provider). A dry run never reads " +
+			"or sends the secret: it checks the source's settings and lets every target validate a placeholder. A source without provider, " +
 			"site key or secret: 409 captcha_secret_missing. Each target has its own result (a failed target does not stop the others). " +
-			"Needs settings:write on all resources. Controller only.",
+			"Needs settings:write on all resources, and config:export-secrets on all resources when a target is not local (the secret then " +
+			"leaves this controller; else 403 missing_scope). Controller only.",
 	}, OpMeta{Scope: authz.ScopeSettingsWrite}, func(ctx context.Context, in *copyCaptchaSecretInput) (*copyCaptchaSecretOutput, error) {
 		s, p, ctx, err := begin(ctx, in.ip)
 		if err != nil {
@@ -96,20 +98,33 @@ func registerFleetCaptcha(h huma.API, d Deps, begin func(ctx context.Context, ip
 				to = append(to, id)
 			}
 		}
+		// A secret sent to another instance can be read there by whoever controls it: like an export with secrets.
+		if slices.ContainsFunc(to, func(id string) bool { return id != "local" }) && !slices.Contains(authz.GlobalScopes(p), authz.ScopeConfigExportSecrets) {
+			return nil, Err(http.StatusForbidden, "missing_scope", "Copying the captcha secret to another instance needs config:export-secrets on all resources.",
+				"Use a user or token with config:export-secrets (the admin's web session has it), or copy only to this controller (local).")
+		}
 
 		var src fleet.CaptchaCredentials
-		if in.Body.From == "local" {
+		switch {
+		case in.DryRun:
+			// never read or send the secret on a dry run: the source's settings say whether it has one
+			if src, err = captchaPublic(ctx, d, root, p, in.Body.From); err != nil {
+				return nil, err
+			}
+		case in.Body.From == "local":
 			src.Provider, src.SiteID, src.Secret, err = d.CrowdSec.CaptchaCredentials(ctx)
 			if err != nil {
 				d.Log.Error("copy captcha secret: read the local settings", "error", err)
 				return nil, internalError()
 			}
-		} else if src, err = s.CaptchaSecret(ctx, in.Body.From); err != nil {
-			var rp *fleet.RemoteProblem
-			if errors.As(err, &rp) {
-				return nil, Err(rp.Status, rp.Code, fromName+": "+rp.Detail, rp.Hint)
+		default:
+			if src, err = s.CaptchaSecret(ctx, in.Body.From, p.Label); err != nil {
+				var rp *fleet.RemoteProblem
+				if errors.As(err, &rp) {
+					return nil, Err(rp.Status, rp.Code, fromName+": "+rp.Detail, rp.Hint)
+				}
+				return nil, fleetError(ctx, d, err)
 			}
-			return nil, fleetError(ctx, d, err)
 		}
 		if src.Provider == "" || src.Provider == crowdsec.CaptchaNone || src.SiteID == "" || src.Secret == "" {
 			return nil, captchaSecretMissing(fromName)
@@ -138,35 +153,57 @@ func registerFleetCaptcha(h huma.API, d Deps, begin func(ctx context.Context, ip
 	})
 }
 
-// writeCaptcha writes provider, site key and secret to one instance with its other CrowdSec settings unchanged:
-// get-crowdsec-settings, then update-crowdsec-settings in process (local) or through the fleet proxy. It returns the
-// problem of a failed step; the secret is only in the request body.
-func writeCaptcha(ctx context.Context, root *rootHandler, p authz.Principal, id string, c fleet.CaptchaCredentials, dry bool) *Problem {
-	base := "/api/v1/settings/crowdsec"
-	if id != "local" {
-		base = "/api/v1/fleet/instances/" + url.PathEscape(id) + base
+// dryRunSecret stands in for the secret on a dry run: it passes the validation of the targets.
+const dryRunSecret = "npme-dry-run-placeholder"
+
+// captchaPublic is the captcha state of an instance without its secret (get-crowdsec-settings): Secret is
+// dryRunSecret when one is stored, else "".
+func captchaPublic(ctx context.Context, d Deps, root *rootHandler, p authz.Principal, id string) (fleet.CaptchaCredentials, error) {
+	if id == "local" {
+		set, _, err := d.CrowdSec.Settings(ctx)
+		if err == nil {
+			var sec crowdsec.SecretsSet
+			if sec, err = d.CrowdSec.StoredSecrets(ctx); err == nil {
+				c := fleet.CaptchaCredentials{Provider: set.CaptchaProvider, SiteID: set.CaptchaSiteID}
+				if sec.CaptchaSecret {
+					c.Secret = dryRunSecret
+				}
+				return c, nil
+			}
+		}
+		d.Log.Error("copy captcha secret: read the local settings", "error", err)
+		return fleet.CaptchaCredentials{}, internalError()
 	}
-	status, raw := instanceCall(ctx, root, p, http.MethodGet, base, nil)
+	status, raw := instanceCall(ctx, root, p, http.MethodGet, "/api/v1/fleet/instances/"+url.PathEscape(id)+"/api/v1/settings/crowdsec", nil)
 	if status != http.StatusOK {
-		return callProblem(status, raw)
+		return fleet.CaptchaCredentials{}, callProblem(status, raw)
 	}
 	var cur CrowdSecSettingsBody
 	if err := json.Unmarshal(raw, &cur); err != nil {
-		return &Problem{Code: "fleet_instance_error", ErrorModel: huma.ErrorModel{Status: http.StatusBadGateway, Detail: "The instance's CrowdSec settings are not readable."}}
+		return fleet.CaptchaCredentials{}, callProblem(http.StatusBadGateway, nil)
+	}
+	c := fleet.CaptchaCredentials{Provider: cur.CaptchaProvider, SiteID: cur.CaptchaSiteID}
+	if cur.CaptchaSecretSet {
+		c.Secret = dryRunSecret
+	}
+	return c, nil
+}
+
+// writeCaptcha writes provider, site key and secret to one instance with update-crowdsec-captcha (only these fields
+// change), in process (local) or through the fleet proxy. A dry run sends dryRunSecret instead of the secret. It
+// returns the problem of a failed write; the secret is only in the request body.
+func writeCaptcha(ctx context.Context, root *rootHandler, p authz.Principal, id string, c fleet.CaptchaCredentials, dry bool) *Problem {
+	target := "/api/v1/settings/crowdsec/captcha"
+	if id != "local" {
+		target = "/api/v1/fleet/instances/" + url.PathEscape(id) + target
 	}
 	secret := c.Secret
-	removeProtected := cur.RemoveProtected
-	body := map[string]any{
-		"enabled": cur.Enabled, "lapi_url": cur.LAPIURL, "poll_seconds": cur.PollSeconds, "origins": cur.Origins,
-		"machine_id": cur.MachineID, "appsec_url": cur.AppSecURL, "access_log_file": cur.AccessLogFile,
-		"captcha_provider": c.Provider, "captcha_site_id": c.SiteID, "captcha_secret": &secret,
-		"captcha_grace_minutes": cur.CaptchaGraceMinutes, "remove_protected": &removeProtected,
-	}
-	target := base
 	if dry {
 		target += "?dry_run=true"
+		secret = dryRunSecret
 	}
-	if status, raw = instanceCall(ctx, root, p, http.MethodPut, target, body); status/100 != 2 {
+	body := map[string]any{"provider": c.Provider, "site_id": c.SiteID, "secret": secret}
+	if status, raw := instanceCall(ctx, root, p, http.MethodPatch, target, body); status/100 != 2 {
 		return callProblem(status, raw)
 	}
 	return nil

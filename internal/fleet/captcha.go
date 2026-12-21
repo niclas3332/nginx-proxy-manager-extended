@@ -38,7 +38,8 @@ func (e *RemoteProblem) Error() string {
 // captchaSecret is POST /fleet/captcha-secret: this instance's captcha provider, site key and secret for the
 // controller, which writes them to other instances. Only the controller connection reaches /fleet/ paths, and only
 // while the fleet token holds settings:write on all resources (the right to change these settings here); else 403
-// missing_scope. The answer is never cached and never logged.
+// missing_scope. The answer is never cached and never logged; every answered read is recorded here as
+// fleet.captcha_secret_read (actor: the controller and its acting user, never the secret).
 func (m *Member) captchaSecret(w http.ResponseWriter, r *http.Request) {
 	ok, err := m.holdsGlobal(r.Context(), authz.ScopeSettingsWrite)
 	if err != nil {
@@ -57,14 +58,20 @@ func (m *Member) captchaSecret(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, http.StatusInternalServerError, "internal_error", "Internal error.", "Check the npme log.")
 		return
 	}
+	label := m.controllerName()
+	if a := internalActor(r.Context()); a != "" {
+		label += " (" + a + ")"
+	}
+	m.audit(r.Context(), authz.Principal{Kind: authz.PrincipalFleet, Label: label}, "fleet.captcha_secret_read",
+		map[string]any{"provider": c.Provider, "secret_set": c.Secret != ""})
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, c)
 }
 
-// CaptchaSecret reads the captcha credentials of a managed instance over the fleet transport (controller only). An
-// instance that refuses answers a *RemoteProblem; an instance without the route (another npme version) a
-// *RemoteProblem with code fleet_version_mismatch.
-func (s *Service) CaptchaSecret(ctx context.Context, instanceID string) (CaptchaCredentials, error) {
+// CaptchaSecret reads the captcha credentials of a managed instance over the fleet transport (controller only); actor
+// is the acting user, recorded by the instance. An instance that refuses answers a *RemoteProblem; an instance
+// without the route (another npme version) a *RemoteProblem with code fleet_version_mismatch.
+func (s *Service) CaptchaSecret(ctx context.Context, instanceID, actor string) (CaptchaCredentials, error) {
 	c, err := s.needController(ctx)
 	if err != nil {
 		return CaptchaCredentials{}, err
@@ -73,6 +80,7 @@ func (s *Service) CaptchaSecret(ctx context.Context, instanceID string) (Captcha
 	if err != nil {
 		return CaptchaCredentials{}, err
 	}
+	req.Header.Set(headerActor, cleanActor(actor))
 	resp, err := c.Do(ctx, instanceID, req)
 	if err != nil {
 		return CaptchaCredentials{}, err

@@ -66,6 +66,9 @@ var Origins = []string{"crowdsec", "cscli", "CAPI", "lists", "console"}
 // ErrDisabled is returned by SyncNow while CrowdSec is off.
 var ErrDisabled = errors.New("crowdsec disabled")
 
+// ErrStoredInvalid: the stored settings cannot be read, so a partial change (SaveCaptcha) has nothing to keep.
+var ErrStoredInvalid = errors.New("crowdsec: the stored settings are invalid")
+
 // ErrRateLimited is returned by SyncNow above 6 calls per minute.
 var ErrRateLimited = errors.New("too many sync requests, wait a minute")
 
@@ -239,6 +242,9 @@ type Service struct {
 	now  func() time.Time
 	log  *slog.Logger
 	wake chan struct{}
+
+	// saveMu serializes the saves (Save, SaveCaptcha): each reads the stored settings and writes them back
+	saveMu sync.Mutex
 
 	mu          sync.Mutex
 	loaded      bool
@@ -683,6 +689,30 @@ func (s *Service) SaveSettings(ctx context.Context, v Settings, key *string, che
 // Save is SaveSettings with every secret (nil = keep, "" = remove, else replace). With enabled, check and machine
 // credentials it also logs in at /v1/watchers/login. changed reports which secrets changed.
 func (s *Service) Save(ctx context.Context, v Settings, in Secrets, check, dryRun bool) (before, after Settings, changed SecretsSet, err error) {
+	s.saveMu.Lock()
+	defer s.saveMu.Unlock()
+	return s.save(ctx, v, in, check, dryRun)
+}
+
+// SaveCaptcha changes only the captcha provider ("" or none = off), the site key and the secret (nil = keep, "" =
+// remove) and keeps every other stored setting; it runs under the same lock as Save, so a concurrent save is never
+// undone. The Local API is not checked (nothing it uses changes). ErrStoredInvalid when the stored settings cannot be
+// read. Results like Save.
+func (s *Service) SaveCaptcha(ctx context.Context, provider, siteID string, secret *string, dryRun bool) (before, after Settings, changed SecretsSet, err error) {
+	s.saveMu.Lock()
+	defer s.saveMu.Unlock()
+	cur, _, invalidStored, err := s.read(ctx)
+	if err != nil {
+		return Settings{}, Settings{}, SecretsSet{}, err
+	}
+	if invalidStored {
+		return Settings{}, Settings{}, SecretsSet{}, ErrStoredInvalid
+	}
+	cur.CaptchaProvider, cur.CaptchaSiteID = provider, siteID
+	return s.save(ctx, cur, Secrets{CaptchaSecret: secret}, false, dryRun)
+}
+
+func (s *Service) save(ctx context.Context, v Settings, in Secrets, check, dryRun bool) (before, after Settings, changed SecretsSet, err error) {
 	after, err = v.normalize()
 	if err != nil {
 		return Settings{}, Settings{}, SecretsSet{}, err
