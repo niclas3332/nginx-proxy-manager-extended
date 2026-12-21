@@ -1,4 +1,4 @@
-// Fleet data hooks of the list pages: the instance list of the selector, the selection (?instance=) and the merged
+// Fleet data hooks of the list pages: the instance list of the selector, the selection (selection.ts) and the merged
 // lists of every instance (get-fleet-list, get-fleet-live). Without a controller role every hook behaves like the
 // plain local query.
 import {
@@ -11,7 +11,6 @@ import {
   type UseQueryResult,
 } from "@tanstack/react-query";
 import { useCallback, useMemo, useState } from "react";
-import { useSearchParams } from "react-router";
 import { api, unwrap } from "../../api/client";
 import { queryClient } from "../../api/queryClient";
 import { qk } from "../../api/keys";
@@ -19,6 +18,7 @@ import type { components } from "../../api/schema";
 import { useMe } from "../auth/useMe";
 import type { InstanceRef } from "./context";
 import { distinctLabels, instanceHint } from "./fleetGroup";
+import { setSelection, useStoredSelection, type Selection } from "./selection";
 import { loadMoreState, mergeTagged, nextCursors, pageSources, refOf, visibleMerged, type ListInstance, type PageEntry, type Tagged } from "./merge";
 
 export { rowKey, type ListInstance, type Tagged } from "./merge";
@@ -163,36 +163,22 @@ export function useFleetInstances() {
   }, [data, query.status, enabled]);
 }
 
-/** Value of the instance selector: all, local (this instance) or an instance ID. */
-export type Selection = "all" | "local" | (string & {});
+export type { Selection } from "./selection";
 
 /**
- * The selection of the instance selector, kept in the URL (?instance=, never in storage). Absent or unknown = all;
- * without a controller role always all. pending = the instance list is still loading (the list hooks wait instead of
- * fetching this instance first and the merged list right after). set writes the URL with replace.
+ * The selection of the instance selector: the user's choice (selection.ts; ?instance= of the first URL, then only the
+ * selector and the instance tabs change it, never a link). Unknown = all; without a controller role always all.
+ * pending = the instance list is still loading (the list hooks wait instead of fetching this instance first and the
+ * merged list right after). set changes the selection (explicit controls only).
  */
 export function useSelection(): { value: Selection; pending: boolean; set: (v: Selection) => void } {
-  const [params, setParams] = useSearchParams();
+  const raw = useStoredSelection();
   const fleet = useFleetInstances();
-  const raw = params.get("instance") ?? "";
   const pending = fleet.loading;
   let value: Selection = "all";
-  if (pending && raw !== "") value = raw;
+  if (pending && raw !== "all") value = raw;
   else if (fleet.isController && (raw === "local" || fleet.find(raw))) value = raw;
-  const set = useCallback(
-    (v: Selection) =>
-      setParams(
-        (p) => {
-          const n = new URLSearchParams(p);
-          if (v === "all") n.delete("instance");
-          else n.set("instance", v);
-          return n;
-        },
-        { replace: true },
-      ),
-    [setParams],
-  );
-  return { value, pending, set };
+  return { value, pending, set: setSelection };
 }
 
 /** The instance of a selection: local → null, an ID → the ID, all → undefined (no single instance). */

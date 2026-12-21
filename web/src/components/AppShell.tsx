@@ -37,21 +37,17 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import {
-  Link,
-  NavLink,
-  useLocation,
-  useNavigate,
-  useSearchParams,
-} from "react-router";
+import { Link, NavLink, useLocation, useNavigate } from "react-router";
 import { api } from "../api/client";
 import { queryClient } from "../api/queryClient";
 import type { Me } from "../features/auth/useMe";
 import { useCan } from "../features/auth/useMe";
 import { useCrowdSecStates } from "../features/crowdsec/api";
 import { useFleet } from "../features/fleet/api";
-import { pathInstance } from "../features/fleet/instance";
 import { InstanceSelector } from "../features/fleet/InstanceSelector";
+import { useSelection } from "../features/fleet/lists";
+import { withSelectionParam } from "../features/fleet/selection";
+import { SelectionHint, SelectionSync } from "../features/fleet/SelectionHint";
 import { cn } from "../lib/cn";
 import { setTheme, themeOptions, useTheme, type Theme } from "./ThemeToggle";
 import { Button } from "./ui/button";
@@ -203,12 +199,9 @@ function Brand() {
 }
 
 function Nav({ onNavigate }: { onNavigate?: () => void }) {
-  // The selected fleet instance stays selected across pages (on a /i/<id>/… page: that instance).
-  const [params] = useSearchParams();
-  const { pathname } = useLocation();
-  const instance = pathInstance(pathname) ?? params.get("instance");
-  const withInstance = (to: string) =>
-    instance ? `${to}?instance=${encodeURIComponent(instance)}` : to;
+  // The links carry the user's selection; never the instance of the page shown (a /i/<id>/… page).
+  const selection = useSelection().value;
+  const withInstance = (to: string) => withSelectionParam(to, selection);
   // The CrowdSec page shows when CrowdSec is on for the selected instance (All: on at least one).
   const crowdsec = useCrowdSecStates(useCan()("logs:read", "*"));
   const crowdsecOn =
@@ -387,6 +380,7 @@ export function AppShell({ me, children }: { me: Me; children: ReactNode }) {
   }, [pathname]);
   return (
     <div className="min-h-dvh lg:grid lg:grid-cols-[15rem_1fr]">
+      <SelectionSync />
       <a
         href="#main"
         className="sr-only z-50 rounded-md bg-surface px-3 py-2 text-sm focus:not-sr-only focus:fixed focus:top-2 focus:left-2"
@@ -434,6 +428,7 @@ export function AppShell({ me, children }: { me: Me; children: ReactNode }) {
       >
         <div className="mx-auto max-w-6xl">
           <ManagedBanner />
+          <SelectionHint />
           {children}
         </div>
       </main>

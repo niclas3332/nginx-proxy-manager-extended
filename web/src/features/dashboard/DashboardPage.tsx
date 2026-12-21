@@ -38,7 +38,7 @@ import { certificatesQuery, useRenewCertificate } from "../certificates/api";
 import { openErrorIncidentsQuery } from "../errors/api";
 import { formatRate, hostKey, type ErrorIncident } from "../errors/model";
 import { InstanceBanners } from "../fleet/InstanceBanners";
-import { InstanceProvider, instancePath, listPath } from "../fleet/instance";
+import { InstanceProvider, instancePath } from "../fleet/instance";
 import { rowKey, useFleetInstances, useLiveFleet, useMergedList, useSelection, type Tagged } from "../fleet/lists";
 import { sumSeries, sumSummary, sumTop } from "../fleet/merge";
 import { healthProblems, stateLabel, stateTone } from "../fleet/model";
@@ -306,7 +306,6 @@ function Sparkline({ points }: { points: UseQueryResult<Point[]> }) {
 }
 
 function TrafficCard() {
-  const sel = useSelection();
   const summary = useSummary();
   const series = useRequestsOverTime();
   if (analyticsOff(summary.error, summary.instances)) {
@@ -325,7 +324,7 @@ function TrafficCard() {
         description="All hosts, compared with the 24 hours before."
         actions={
           <Button asChild variant="secondary" size="sm">
-            <Link to={listPath(sel.value === "all" ? undefined : sel.value, "/analytics")}>Open analytics</Link>
+            <Link to="/analytics">Open analytics</Link>
           </Button>
         }
       />
@@ -648,20 +647,17 @@ function PinnedSegments() {
 // ---- Hosts and nginx ----
 
 function HostsCard({ canWrite }: { canWrite: boolean }) {
-  const sel = useSelection();
   const { query: hosts, instances } = useMergedList({
     op: "list-hosts",
     local: hostsQuery,
     pick: (b) => (b as { hosts?: Host[] | null }).hosts ?? [],
   });
-  // The list pages keep the instance of the selector.
-  const to = (path: string) => listPath(sel.value === "all" ? undefined : sel.value, path);
   return (
     <Card>
       <CardHeader
         title="Hosts"
         actions={
-          <Link to={to("/hosts")} className="text-[13px] font-medium text-accent hover:underline">
+          <Link to="/hosts" className="text-[13px] font-medium text-accent hover:underline">
             All hosts
           </Link>
         }
@@ -693,7 +689,7 @@ function HostsCard({ canWrite }: { canWrite: boolean }) {
                     const { label, icon: Icon } = kindMeta[k];
                     return (
                       <li key={k}>
-                        <Link to={to(`/hosts?kind=${k}&state=all`)} className="-mx-2 flex items-center gap-2.5 rounded-md px-2 py-1.5 text-sm hover:bg-raised">
+                        <Link to={`/hosts?kind=${k}&state=all`} className="-mx-2 flex items-center gap-2.5 rounded-md px-2 py-1.5 text-sm hover:bg-raised">
                           <Icon className="size-4 text-muted" aria-hidden />
                           <span className="flex-1">{label}</span>
                           <span className="tabular-nums">{n}</span>
@@ -809,7 +805,6 @@ function NginxCard() {
 
 function TopDomainsCard() {
   const top = useTopDomains();
-  const sel = useSelection();
   // With analytics off the traffic card already says so.
   if (problemCode(top.error) === offCode) return null;
   return (
@@ -829,7 +824,7 @@ function TopDomainsCard() {
                 {items.map((i) => (
                   <li key={i.key}>
                     <Link
-                      to={listPath(sel.value === "all" ? undefined : sel.value, `/analytics?domain=${encodeURIComponent(i.key)}`)}
+                      to={`/analytics?domain=${encodeURIComponent(i.key)}`}
                       className="block rounded-md px-2 py-2 hover:bg-raised"
                       title={i.key === "_" ? "Requests for domains that no host answers (nginx default server)" : undefined}
                     >

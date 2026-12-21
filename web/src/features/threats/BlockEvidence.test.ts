@@ -17,8 +17,8 @@ describe("evidence", () => {
     expect(href).toContain("range=custom");
     expect(href).toContain(`from=${at - 600_000}`);
     expect(href).toContain("blocked%3Ais%3Anone");
-    expect(href).toContain("instance=abc");
-    expect(evidenceHref("203.0.113.9", at, undefined)).not.toContain("instance=");
+    expect(href).toContain("on=abc");
+    expect(evidenceHref("203.0.113.9", at, undefined)).not.toContain("on=");
   });
 
   it("puts rule hits first, then the newest", () => {

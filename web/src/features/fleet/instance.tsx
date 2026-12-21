@@ -1,9 +1,9 @@
 // The instance a page or row works on. null = this instance; an ID = another fleet instance, reached through the
 // fleet proxy of this controller. Detail pages of another instance live under /i/<id>/…; list pages read the
-// selector (?instance=).
+// user's selection (selection.ts).
 import type { Client } from "openapi-fetch";
 import { useCallback, type ReactNode } from "react";
-import { Outlet, useParams } from "react-router";
+import { Outlet, useMatches, useParams } from "react-router";
 import { clientFor, instanceBase } from "../../api/client";
 import { qk } from "../../api/keys";
 import { queryClient } from "../../api/queryClient";
@@ -13,6 +13,7 @@ import { Badge } from "../../components/ui/badge";
 import { Skeleton } from "../../components/ui/skeleton";
 import { InstanceContext, useInstance, type InstanceRef } from "./context";
 import { useFleetInstances, useSelection, type SelectorInstance } from "./lists";
+import { withHint } from "./selection";
 import { stateLabel, stateTone } from "./model";
 
 export { selectionRef, useSelection, type Selection } from "./lists";
@@ -63,26 +64,36 @@ function onController(): boolean {
 }
 
 /**
- * Link to a list page of an instance (?instance=<id> before a #hash). undefined = All (the plain path); null = this
- * instance: on a controller ?instance=local, so a row of the controller opens the controller and not All; without a
- * fleet the plain path.
+ * Link to a list page with data of an instance. It never switches the selection: it carries the hint ?on=<id> (before
+ * a #hash), and the page offers "Show <instance>" while the selection does not include it (SelectionHint).
+ * undefined = no instance (the plain path); null = this instance: on a controller ?on=local, without a fleet the plain
+ * path.
  */
 export function listPath(instance: InstanceRef | undefined, path: string): string {
   if (instance === undefined) return path;
   const id = instance ?? (onController() ? "local" : null);
   if (id === null) return path;
-  const [base, hash] = path.split("#");
-  return `${base}${base.includes("?") ? "&" : "?"}instance=${encodeURIComponent(id)}${hash === undefined ? "" : `#${hash}`}`;
+  return withHint(path, id);
+}
+
+/** Route handle of the detail pages (router.tsx detailRoutes): the page shows one object of one instance. */
+export const detailHandle = { detail: true } as const;
+
+/** Whether the current page is a detail page (at the root for this instance, or under /i/<id>/). */
+export function useIsDetailPage(): boolean {
+  return useMatches().some((m) => (m.handle as { detail?: boolean } | undefined)?.detail === true);
 }
 
 /**
- * listPath on the current instance. A page of this instance with All selected (no provider of another instance)
- * links to All, so a generic link keeps the selection.
+ * listPath on the current page: a page of another instance (or inside its provider) hints at that instance; a detail
+ * page of this instance hints at it unless All is selected; a list page of the selection links to the plain path (the
+ * selection stays).
  */
 export function useListPath(): (path: string) => string {
   const instance = useInstance();
   const all = useSelection().value === "all";
-  const target = instance === null && all ? undefined : instance;
+  const detail = useIsDetailPage();
+  const target = instance !== null ? instance : detail && !all ? null : undefined;
   return useCallback((path: string) => listPath(target, path), [target]);
 }
 

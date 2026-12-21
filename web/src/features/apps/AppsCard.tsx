@@ -6,7 +6,7 @@ import { Skeleton } from "../../components/ui/skeleton";
 import { cn } from "../../lib/cn";
 import { formatNumber, formatPercent } from "../../lib/format";
 import { InstanceBanners } from "../fleet/InstanceBanners";
-import { InstanceProvider, listPath, useInstance } from "../fleet/instance";
+import { InstanceProvider, useInstance } from "../fleet/instance";
 import { selectionRef, useFleetInstances, useLiveFleet, useMergedList, useSelection, type Tagged } from "../fleet/lists";
 import { appsQuery, appsSystemLiveKey, useAppsSystem, type App, type AppsSystem } from "./api";
 import { formatBytes } from "./model";
@@ -109,7 +109,6 @@ export function AppsCard() {
 }
 
 function AppsCardBody({ remote, all }: { remote: boolean; all: boolean }) {
-  const sel = useSelection();
   const inst = useInstance();
   const one = useAppsSystem(!all);
   const many = useLiveFleet<AppsSystem>("get-apps-system", {}, pickSystem, { key: appsSystemLiveKey, refetchInterval: 60_000, enabled: all });
@@ -123,7 +122,7 @@ function AppsCardBody({ remote, all }: { remote: boolean; all: boolean }) {
   // Other instances have apps without this instance having them: the card shows when any app exists.
   if (!remote && (!one.data || !enabled)) return null;
   if (remote && !enabled && (apps.data ?? []).length === 0) return null;
-  const to = listPath(sel.value === "all" ? undefined : sel.value, "/apps");
+  const to = "/apps";
   const blocked = on.filter((s) => !s.available);
   const memory: Memory[] = on.filter((s) => s.available).map((s) => ({ key: s._instance ?? "local", name: all ? s._instanceName : undefined, c: s.container }));
   return (

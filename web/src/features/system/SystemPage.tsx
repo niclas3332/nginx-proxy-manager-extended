@@ -1,5 +1,6 @@
-import { Gauge } from "lucide-react";
+import { ArrowLeft, Gauge } from "lucide-react";
 import { useState } from "react";
+import { Link, useSearchParams } from "react-router";
 import { CartesianGrid, Line, LineChart, Tooltip, XAxis, YAxis, type TooltipContentProps } from "recharts";
 import { PageHeader } from "../../components/PageHeader";
 import { QueryState } from "../../components/QueryState";
@@ -14,13 +15,28 @@ import { useSystemHistory, useSystemStatus, type SystemRange, type SystemSample,
 import { FleetSystemTable } from "./FleetSystemTable";
 import { bytesOrDash, formatPct, formatUptime, levelBar, levelOf, levelText, percentOf, ramPercent, formatBytes } from "./format";
 
-/** System page: the whole fleet under "All" on a controller, else one instance (this one, or the one in the path). */
+/**
+ * System page: the whole fleet under "All" on a controller, else one instance (this one, or the one in the path).
+ * Under All, ?view=local shows this controller on its own (its row in the fleet table; the selection stays All).
+ */
 export function SystemPage() {
   const instance = useInstance();
   const fleet = useFleetInstances();
   const sel = useSelection();
+  const [params] = useSearchParams();
   if (instance === null) {
     if (sel.pending) return null;
+    if (fleet.isController && sel.value === "all" && params.get("view") === "local") {
+      return (
+        <>
+          <Link to="/system" className="mb-3 inline-flex items-center gap-1.5 rounded text-sm text-muted hover:text-ink">
+            <ArrowLeft className="size-4" aria-hidden />
+            All instances
+          </Link>
+          <OneInstance />
+        </>
+      );
+    }
     if (fleet.isController && sel.value === "all") {
       return (
         <>

@@ -1,10 +1,10 @@
 import { useId } from "react";
-import { useLocation } from "react-router";
+import { useLocation, useNavigate } from "react-router";
 import { Select, type SelectOption } from "../../components/ui/select";
 import { cn } from "../../lib/cn";
-import { pathInstance } from "./instance";
-import { useFleetInstances, useSelection } from "./lists";
+import { useFleetInstances, useSelection, type Selection } from "./lists";
 import { stateLabel, stateTone, type FleetState } from "./model";
+import { sectionPath, withSelectionParam } from "./selection";
 
 const dotClass = { ok: "bg-ok", danger: "bg-danger", warn: "bg-warn", neutral: "bg-muted" };
 
@@ -19,17 +19,23 @@ export function StateDot({ state }: { state: FleetState }) {
 }
 
 /**
- * The instance selector (All · this instance · other instances) of the sidebar and the mobile header. It writes
- * ?instance= (list pages read it). Shown only on a fleet controller with instances; on a /i/<id>/… detail page it
- * shows that instance and is disabled (the page belongs to it).
+ * The instance selector (All · this instance · other instances) of the sidebar and the mobile header: the user's
+ * selection (selection.ts), which only it and the instance tabs change. Shown only on a fleet controller with
+ * instances. It always shows the selection, also on a /i/<id>/… detail page (the page names its own instance);
+ * choosing there opens the list page of the same section with the new selection.
  */
 export function InstanceSelector({ className }: { className?: string }) {
   const fleet = useFleetInstances();
   const sel = useSelection();
   const { pathname } = useLocation();
+  const navigate = useNavigate();
   const labelId = useId();
   if (!fleet.isController) return null;
-  const onPath = pathInstance(pathname);
+  const choose = (v: Selection) => {
+    sel.set(v);
+    const list = sectionPath(pathname);
+    if (list !== null) navigate(withSelectionParam(list, v));
+  };
   const options: SelectOption[] = [
     { value: "all", label: "All" },
     { value: "local", label: fleet.localName, description: "This instance", icon: <StateDot state="online" /> },
@@ -42,10 +48,9 @@ export function InstanceSelector({ className }: { className?: string }) {
       </span>
       <Select
         aria-labelledby={labelId}
-        value={onPath ?? sel.value}
-        onValueChange={sel.set}
+        value={sel.value}
+        onValueChange={choose}
         options={options}
-        disabled={onPath !== null}
         className="h-8"
       />
     </div>

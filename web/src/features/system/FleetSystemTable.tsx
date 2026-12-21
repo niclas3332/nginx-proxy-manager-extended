@@ -89,7 +89,8 @@ export function FleetSystemTable() {
                 const c = item?.current;
                 const lastSeen = i.ref === null ? null : fleet.find(i.id)?.last_seen_at;
                 const spark = (histByRef.get(i.ref)?.samples ?? []).map((x) => x.cpu_percent);
-                const go = () => navigate(i.ref === null ? "/system?instance=local" : `/i/${encodeURIComponent(i.ref)}/system`);
+                // This controller has no /i/ page: ?view=local shows it on its own; the selection stays.
+                const go = () => navigate(i.ref === null ? "/system?view=local" : `/i/${encodeURIComponent(i.ref)}/system`);
                 return (
                   <TR key={i.id} className="cursor-pointer" onClick={go}>
                     <TD>

@@ -7,6 +7,7 @@ import { RadioCards } from "../../components/ui/radio-cards";
 import { toast } from "../../components/ui/toast";
 import { toProblem } from "../../lib/problem";
 import { useInstance } from "../fleet/instance";
+import { withHint } from "../fleet/selection";
 import { useSetAdminPort, useUpdateWizard, type AdminPortAccess, type Wizard } from "./api";
 import { Note, StepCard } from "./StepCard";
 import { SwitchedNote } from "./StepSwitch";
@@ -26,7 +27,7 @@ export function StepAdminPort({ wizard }: { wizard: Wizard }) {
     },
     onSuccess: () => {
       toast({ title: "Setup finished" });
-      navigate(inst === null ? "/" : `/settings?instance=${encodeURIComponent(inst)}`, { replace: true });
+      navigate(inst === null ? "/" : withHint("/settings", inst), { replace: true });
     },
   });
   const allow = (wizard.admin_allowlist ?? []).join(", ");

@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router";
 import { qk } from "../../api/keys";
 import type { InstanceRef } from "../fleet/context";
-import type { Selection } from "../fleet/lists";
+import { HINT_PARAM, SELECTION_PARAM, type Selection } from "../fleet/selection";
 import { decodeCond, encodeCond, MAX_CONDS, MAX_COND_VALUES, normalizeValue, rawOnlyCond, sameCond, valueError, type Cond, type CondField } from "./conds";
 
 // The analytics page state lives in the URL only (shareable, bookmarkable, back button). Bad or stale values fall
@@ -281,7 +281,8 @@ export function clearFilters(s: AnalyticsState): AnalyticsState {
 }
 
 /**
- * Options of a state change: instance sets the instance selector ("all" removes it; absent keeps it), replace
+ * Options of a state change: instance names the instance the new state belongs to (a saved filter of one instance):
+ * it becomes the hint ?on= (SelectionHint), never the selection ("all" removes the hint; absent keeps it). replace
  * replaces the history entry instead of pushing one.
  */
 export type SetOpts = { instance?: Selection; replace?: boolean };
@@ -301,18 +302,20 @@ export function useAnalyticsState(): [AnalyticsState, ChangeState] {
   const [sp, setSp] = useSearchParams();
   const raw = sp.toString();
   const state = useMemo(() => parseState(new URLSearchParams(raw)), [raw]);
-  // The instance selector (?instance=) is not part of the analytics state and stays in the URL.
-  const instance = new URLSearchParams(raw).get("instance");
+  // The selection (?instance=) and the hint (?on=) are not part of the analytics state and stay in the URL.
+  const instance = new URLSearchParams(raw).get(SELECTION_PARAM);
+  const hint = new URLSearchParams(raw).get(HINT_PARAM);
   const segment = new URLSearchParams(raw).get(SEGMENT_PARAM);
   const search = useCallback(
-    (s: AnalyticsState, inst: string | null) => {
+    (s: AnalyticsState, inst: string | null, on: string | null) => {
       const q = toSearch(s);
-      if (inst) q.set("instance", inst);
+      if (inst) q.set(SELECTION_PARAM, inst);
+      if (on) q.set(HINT_PARAM, on);
       return q;
     },
     [],
   );
-  const current = search(state, instance);
+  const current = search(state, instance, hint);
   if (segment) current.set(SEGMENT_PARAM, segment);
   const canonical = current.toString();
   useEffect(() => {
@@ -320,10 +323,10 @@ export function useAnalyticsState(): [AnalyticsState, ChangeState] {
   }, [canonical, raw, setSp]);
   const set = useCallback(
     (next: AnalyticsState, opts: SetOpts = {}) => {
-      const inst = opts.instance === undefined ? instance : opts.instance === "all" ? null : opts.instance;
-      setSp(search(next, inst), { replace: opts.replace });
+      const on = opts.instance === undefined ? hint : opts.instance === "all" ? null : opts.instance;
+      setSp(search(next, instance, on), { replace: opts.replace });
     },
-    [setSp, search, instance],
+    [setSp, search, instance, hint],
   );
   return [state, set];
 }

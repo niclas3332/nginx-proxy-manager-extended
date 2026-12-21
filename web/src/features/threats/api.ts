@@ -2,6 +2,7 @@ import { qk } from "../../api/keys";
 import { analyticsRetry } from "../../lib/problem";
 import type { InstanceRef } from "../fleet/context";
 import { useLiveFleet, type Selection } from "../fleet/lists";
+import { HINT_PARAM } from "../fleet/selection";
 import { apiParams, filterSelection, toSearch, withCond, withFilter, type AnalyticsParams, type AnalyticsState } from "../analytics/state";
 import type { Cond } from "../analytics/conds";
 import type { ThreatAddress, ThreatProfile, Threats } from "./merge";
@@ -83,14 +84,15 @@ export const RULE_HIT: Cond = { field: "rule", op: "not", values: ["none"] };
 
 /**
  * Link to the analytics request list with the filters of s, the range r and the extra conditions and host filter
- * (scoped host key, see rowHostKey). instance: the instance selector of the list ("all" or absent = every instance).
+ * (scoped host key, see rowHostKey). instance: the instance the link is about, as the hint ?on= ("all" or absent = none;
+ * the selection never changes).
  */
 export function requestsHref(s: AnalyticsState, r: ThreatRange, extra: { conds?: Cond[]; host?: string } = {}, instance?: Selection): string {
   let next: AnalyticsState = { ...s, range: r, from: undefined, to: undefined, compare: false, group: "none", metric: "requests" };
   for (const c of extra.conds ?? []) next = withCond(next, c);
   if (extra.host) next = withFilter(next, "host", extra.host);
   const sp = toSearch(next);
-  if (instance && instance !== "all") sp.set("instance", instance);
+  if (instance && instance !== "all") sp.set(HINT_PARAM, instance);
   const q = sp.toString();
   return `/analytics/requests${q ? `?${q}` : ""}`;
 }

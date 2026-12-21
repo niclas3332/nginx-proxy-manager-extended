@@ -1,7 +1,7 @@
 // "All" tab plus one tab per instance above a list page of a fleet controller (owner UX round 2026-12-21, item 14).
 //
-// The tabs are the instance selector of the sidebar shown on the page: selecting a tab writes ?instance= exactly as
-// the selector does, so both always show the same instance and every link that keeps ?instance= keeps the tab. A
+// The tabs are the instance selector of the sidebar shown on the page: selecting a tab sets the user's selection
+// exactly as the selector does (selection.ts), so both always show the same instance. A
 // page that shows the tabs loads the list of every instance once (useMergedList with selection "all") and filters
 // it here, so every tab carries its count and the switch between tabs needs no request.
 import type { ReactNode } from "react";

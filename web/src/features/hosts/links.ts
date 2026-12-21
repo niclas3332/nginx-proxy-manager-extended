@@ -4,6 +4,7 @@ import { rowHostKey } from "../analytics/api";
 import { encodeCond } from "../analytics/conds";
 import type { InstanceRef } from "../fleet/context";
 import { instancePath } from "../fleet/instance";
+import { HINT_PARAM } from "../fleet/selection";
 import { REFUSED } from "../threats/api";
 
 export type HostLinkKey = "analytics" | "requests" | "refused" | "errors" | "threats" | "uptime" | "certificate";
@@ -15,14 +16,15 @@ export type LinkedHost = { id: string; kind: string; certificate_id?: string };
 
 /**
  * Query of a list page narrowed to a host: ?host=<scoped host key> (this instance: the plain ID; another instance:
- * "<instance>:<id>", the key the analytics, errors and threats pages read), plus ?instance=<id|local> on a fleet
- * controller (controller = whether the page runs on one; a page of this instance without a fleet gets no instance).
+ * "<instance>:<id>", the key the analytics, errors and threats pages read), plus the hint ?on=<id|local> on a fleet
+ * controller (controller = whether the page runs on one; a page of this instance without a fleet gets no hint). The
+ * hint never changes the selection (SelectionHint offers the switch).
  */
 function narrowed(path: string, instance: InstanceRef, hostId: string, controller: boolean, extra?: [string, string]): string {
   const sp = new URLSearchParams();
   sp.set("host", rowHostKey({ host_id: hostId, _instance: instance }));
   if (extra) sp.append(extra[0], extra[1]);
-  if (controller) sp.set("instance", instance ?? "local");
+  if (controller) sp.set(HINT_PARAM, instance ?? "local");
   return `${path}?${sp.toString()}`;
 }
 

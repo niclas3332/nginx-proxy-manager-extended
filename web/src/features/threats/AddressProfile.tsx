@@ -425,7 +425,7 @@ export function AddressProfileSheet({ ip, selection, href, onClose }: { ip: stri
   );
 }
 
-/** Route /threats/address/:ip: the profile as a page (deep link; ?instance= picks the instance). */
+/** Route /threats/address/:ip: the profile as a page (deep link; it asks the instances of the selection). */
 export function AddressProfilePage() {
   const { ip: raw = "" } = useParams();
   const ip = raw.trim();

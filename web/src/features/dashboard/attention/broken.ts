@@ -34,7 +34,8 @@ export function brokenText(b: BrokenEndpoint, now: number = Date.now()): string 
 
 /**
  * The request list of a broken endpoint: its path and domain with a 4xx or 5xx status, in the hour after it started
- * failing, on its instance. controller: a row of this instance selects it (?instance=local) instead of All.
+ * failing, on its instance (the hint ?on=; the selection stays). controller: a row of this instance names it
+ * (?on=local).
  */
 export function brokenRequestsPath(b: BrokenEndpoint & { _instance?: string | null }, controller = false): string {
   const since = Date.parse(b.since);

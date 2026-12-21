@@ -22,7 +22,7 @@ import { countryName } from "../analytics/isoNumeric";
 import { useAnalyticsNow, useAnalyticsState, type AnalyticsState, type SetOpts } from "../analytics/state";
 import { useCan } from "../auth/useMe";
 import { InstanceBanners } from "../fleet/InstanceBanners";
-import { listPath, type InstanceRef } from "../fleet/instance";
+import type { InstanceRef } from "../fleet/instance";
 import { useFleetInstances, useSelection, type Selection } from "../fleet/lists";
 import { analyticsSettingsQuery } from "../hosts/api";
 import { AnalyticsOff } from "../settings/AnalyticsSettingsForm";
@@ -388,15 +388,13 @@ function ThreatsContent() {
     [setState, reset, freshen, state.range],
   );
 
-  // Links keep the page's filters and range; a row of one instance opens the list on that instance.
-  const pageSel: Selection | undefined = fleet.isController ? sel.value : undefined;
+  // Links keep the page's filters and range (the selection stays); a row of one instance names it as the hint ?on=.
   const instSel = (ref: InstanceRef): Selection | undefined => (fleet.isController ? (ref ?? "local") : undefined);
-  const href = (conds: Cond[]) => requestsHref(state, range, { conds }, pageSel);
+  const href = (conds: Cond[]) => requestsHref(state, range, { conds });
   const hrefOne = (c: Cond) => href([c]);
   const hrefIn = (conds: Cond[], ref: InstanceRef) => requestsHref(state, range, { conds }, instSel(ref));
   const hrefHost = (host: string, ref: InstanceRef, conds: Cond[]) => requestsHref(state, range, { conds, host }, instSel(ref));
-  const one = pageSel && pageSel !== "all" ? (pageSel === "local" ? null : pageSel) : undefined;
-  const blockedHref = listPath(one, "/blocked-ips");
+  const blockedHref = "/blocked-ips";
   const all = fleet.isController && sel.value === "all";
   const addresses = useThreatAddresses(state, all);
 
@@ -457,7 +455,7 @@ function ThreatsContent() {
                   <CardHeader title="Block conversion" description="Addresses from detection to a CrowdSec ban" />
                   <CardContent>
                     {data.funnel ? (
-                      <Funnel funnel={data.funnel} sampled={data.funnelSampled} several={data.several} links={{ detected: href([RULE_HIT]), blocked: blockedHref, crowdsec: listPath(one, "/crowdsec") }} />
+                      <Funnel funnel={data.funnel} sampled={data.funnelSampled} several={data.several} links={{ detected: href([RULE_HIT]), blocked: blockedHref, crowdsec: "/crowdsec" }} />
                     ) : (
                       <p className="py-4 text-center text-[13px] text-muted">{rawText}.</p>
                     )}

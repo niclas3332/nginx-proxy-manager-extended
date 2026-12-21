@@ -20,7 +20,7 @@ describe("ipLinks", () => {
     expect(l.profile).toBe("/threats/address/203.0.113.9");
     expect(l.requests).toContain("/analytics/requests?range=7d&filter=");
     expect(l.requests).toContain("203.0.113.9");
-    expect(l.requests).not.toContain("instance=");
+    expect(l.requests).not.toContain("on=");
     expect(l.live.startsWith("/analytics/live?filter=")).toBe(true);
     expect(l.blocked).toBe("/blocked-ips?ip=203.0.113.9&q=203.0.113.9");
     expect(l.crowdsec).toBe("/crowdsec?q=203.0.113.9");
@@ -28,8 +28,8 @@ describe("ipLinks", () => {
 
   it("names the instance of the traffic only when the caller gives it", () => {
     const l = ipLinks("2001:db8::1", { traffic: "abc" }, now);
-    expect(l.requests).toContain("instance=abc");
-    expect(l.live).toContain("instance=abc");
-    expect(l.blocked).not.toContain("instance=");
+    expect(l.requests).toContain("on=abc");
+    expect(l.live).toContain("on=abc");
+    expect(l.blocked).not.toContain("on=");
   });
 });

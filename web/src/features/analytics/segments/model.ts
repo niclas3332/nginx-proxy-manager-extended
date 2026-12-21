@@ -98,10 +98,10 @@ export function segmentToState(
 }
 
 /**
- * The instance selector for a saved filter on a fleet controller: a fleet one runs on every instance, so it keeps the
- * selector (All adds up every instance, one selected instance shows that one; its host filter narrows it on the
- * page); a local one belongs to the instance that stores it ("local" = this controller, else its ID). undefined =
- * leave the selector.
+ * The instance of a saved filter on a fleet controller (the hint ?on= when it is applied; the selection never
+ * changes): a fleet one runs on every instance, so it has none (All adds up every instance, one selected instance
+ * shows that one; its host filter narrows it on the page); a local one belongs to the instance that stores it
+ * ("local" = this controller, else its ID). undefined = no instance.
  */
 export function segmentSelection(seg: Pick<OwnedSegment, "fleet" | "_instance">, isController: boolean): Selection | undefined {
   if (!isController || seg.fleet) return undefined;

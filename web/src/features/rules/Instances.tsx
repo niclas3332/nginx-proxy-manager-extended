@@ -1,5 +1,4 @@
 import { useState, type ReactNode } from "react";
-import { Link } from "react-router";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Card, CardContent, CardHeader } from "../../components/ui/card";
@@ -11,7 +10,8 @@ import { toProblem } from "../../lib/problem";
 import { useCan } from "../auth/useMe";
 import { FleetSettings } from "../fleet/FleetSettings";
 import { InstanceBanners } from "../fleet/InstanceBanners";
-import { listPath, type InstanceRef } from "../fleet/instance";
+import type { InstanceRef } from "../fleet/instance";
+import { SwitchInstanceButton } from "../fleet/SelectionHint";
 import { useFleetInstances, type ListInstance, type Tagged } from "../fleet/lists";
 import { useReadOnlyInstances } from "../fleet/listUtil";
 import { applyRules, rulesKey, setRuleOverridesOn, type RulesView } from "./api";
@@ -108,9 +108,7 @@ export function RulesInstances({ views, instances, pending, children }: { views:
                     <TD className="text-right whitespace-nowrap">
                       <span className="inline-flex items-center gap-2">
                         {canWrite && off.length > 0 && v.source === "fleet" && <ClearOverrides v={v} disabled={ro} />}
-                        <Link to={listPath(v._instance, "/rules")} className="text-[13px] font-medium text-accent hover:underline">
-                          Open its rules
-                        </Link>
+                        <SwitchInstanceButton instance={v._instance} />
                       </span>
                     </TD>
                   </TR>

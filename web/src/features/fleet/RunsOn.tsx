@@ -5,7 +5,7 @@ import { FormField } from "../../components/FormField";
 import { Button } from "../../components/ui/button";
 import { Dialog, DialogContent, DialogTrigger } from "../../components/ui/dialog";
 import { Select } from "../../components/ui/select";
-import { instancePath, useInstance, type InstanceRef } from "./instance";
+import { instancePath, useInstance, useIsDetailPage, type InstanceRef } from "./instance";
 import { selectionRef, useFleetInstances, useSelection } from "./lists";
 
 /** The instances a new object can be created on: this one and every online instance with a compatible version. */
@@ -18,13 +18,14 @@ export function useRunsOnTargets(): { ref: InstanceRef; name: string }[] {
 }
 
 /**
- * The instance a create dialog starts on: the instance of the surrounding provider, else the selected instance,
- * else (All) this instance.
+ * The instance a create dialog starts on: the instance of the surrounding provider or of the detail page (a detail
+ * page of this instance: this one), else the selected instance, else (All) this instance.
  */
 export function useDefaultRunsOn(): InstanceRef {
   const inst = useInstance();
   const sel = useSelection();
-  if (inst !== null) return inst;
+  const detail = useIsDetailPage();
+  if (inst !== null || detail) return inst;
   return selectionRef(sel.value) ?? null;
 }
 
@@ -37,10 +38,11 @@ export function NewOnInstanceButton({ to, label, icon = <Plus aria-hidden /> }: 
   const fleet = useFleetInstances();
   const sel = useSelection();
   const inst = useInstance();
+  const detail = useIsDetailPage();
   const targets = useRunsOnTargets();
   const navigate = useNavigate();
   const [open, setOpen] = useState(false);
-  const ref = inst !== null ? inst : fleet.isController ? selectionRef(sel.value) : null;
+  const ref = inst !== null || detail ? inst : fleet.isController ? selectionRef(sel.value) : null;
   if (ref !== undefined) {
     return (
       <Button asChild>

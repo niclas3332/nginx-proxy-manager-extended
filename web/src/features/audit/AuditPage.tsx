@@ -85,18 +85,18 @@ function CommitInput({ value, onCommit, ...props }: { value: string; onCommit: (
   );
 }
 
-function useFilters(): [AuditFilters, (patch: Partial<AuditFilters>, instance?: string) => void] {
+function useFilters(): [AuditFilters, (patch: Partial<AuditFilters>) => void] {
   const [params, setParams] = useSearchParams();
   const f: AuditFilters = {
     action: params.get("action") ?? "",
     targetKind: params.get("target_kind") ?? "",
     targetID: params.get("target_id") ?? "",
   };
-  const set = (patch: Partial<AuditFilters>, onInstance?: string) => {
+  const set = (patch: Partial<AuditFilters>) => {
     const n = { ...f, ...patch };
-    // The instance selector stays.
+    // The selection (?instance=) stays.
     const next = new URLSearchParams();
-    const instance = onInstance ?? params.get("instance");
+    const instance = params.get("instance");
     if (instance) next.set("instance", instance);
     if (n.action) next.set("action", n.action);
     if (n.targetKind) next.set("target_kind", n.targetKind);
@@ -151,8 +151,8 @@ export function AuditPage() {
   };
   const showObject = (e: Tagged<AuditEntry>) => {
     setOtherPicked(false);
-    // Object IDs belong to one instance, so the list follows the entry's instance.
-    setFilters({ action: "", targetKind: e.target_kind, targetID: e.target_id }, fleet.isController ? (e._instance ?? "local") : undefined);
+    // The entry is in the current selection, so its object's entries are too; the selection stays (the user's).
+    setFilters({ action: "", targetKind: e.target_kind, targetID: e.target_id });
   };
 
   return (

@@ -6,7 +6,7 @@ import { NotFoundPage, RouteError } from "./components/RouteError";
 import { AppLoading, RequireAuth } from "./features/auth/guards";
 import { LoginPage } from "./features/auth/LoginPage";
 import { SetupPage } from "./features/auth/SetupPage";
-import { InstanceScope } from "./features/fleet/instance";
+import { detailHandle, InstanceScope } from "./features/fleet/instance";
 
 /**
  * Lazy route for a feature page: each page is its own chunk, loaded on first visit.
@@ -43,9 +43,10 @@ function withErrors(routes: RouteObject[]): RouteObject[] {
 /**
  * Detail pages of one object. They exist at the root (this instance) and under i/:instance (another fleet instance,
  * through the proxy; InstanceScope gives them the instance). List pages and their tabs (apps/runtimes,
- * apps/protections) read the selector (?instance=) instead.
+ * apps/protections) read the user's selection instead. Each carries detailHandle (useIsDetailPage), except system:
+ * /system at the root shows the selection (the whole fleet under All).
  */
-const detailRoutes: RouteObject[] = [
+const detailRoutes: RouteObject[] = ([
   { path: "hosts/new", lazy: page(() => import("./features/hosts/HostEditPage"), (m) => m.HostEditPage) },
   { path: "hosts/:id", lazy: page(() => import("./features/hosts/HostEditPage"), (m) => m.HostEditPage) },
   { path: "access-lists/new", lazy: page(() => import("./features/access-lists/AccessListEditPage"), (m) => m.AccessListEditPage) },
@@ -69,7 +70,7 @@ const detailRoutes: RouteObject[] = [
   { path: "system", lazy: page(() => import("./features/system/SystemPage"), (m) => m.SystemPage) },
   { path: "uptime/monitors/:id/edit", lazy: page(() => import("./features/uptime/MonitorEditPage"), (m) => m.MonitorEditPage) },
   { path: "wizard", lazy: page(() => import("./features/wizard/WizardPage"), (m) => m.WizardPage) },
-];
+] as RouteObject[]).map((r) => (r.path === "system" ? r : { ...r, handle: detailHandle }));
 
 export const router = createBrowserRouter(
   withErrors([

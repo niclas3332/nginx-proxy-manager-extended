@@ -50,14 +50,14 @@ function Count({ label, n, tone, to }: { label: string; n: number; tone: string;
   );
 }
 
-function Overview({ o, withInstance, showInstance }: { o: Merged; withInstance: (path: string) => string; showInstance: boolean }) {
+function Overview({ o, showInstance }: { o: Merged; showInstance: boolean }) {
   const down = o.down_monitors;
   return (
     <div className="space-y-4">
       <div className="grid grid-cols-3 gap-3">
-        <Count label="Up" n={o.up} tone="text-ok" to={withInstance("/uptime")} />
-        <Count label="Down" n={o.down} tone="text-danger" to={withInstance("/uptime?state=down")} />
-        <Count label="Paused" n={o.paused} tone="text-ink" to={withInstance("/uptime?state=paused")} />
+        <Count label="Up" n={o.up} tone="text-ok" to="/uptime" />
+        <Count label="Down" n={o.down} tone="text-danger" to="/uptime?state=down" />
+        <Count label="Paused" n={o.paused} tone="text-ink" to="/uptime?state=paused" />
       </div>
       {(o.pending > 0 || o.unknown > 0) && (
         <p className="text-[13px] text-muted">
@@ -90,7 +90,7 @@ function Overview({ o, withInstance, showInstance }: { o: Merged; withInstance: 
             ))}
           </ul>
           {down.length > shownDown && (
-            <Link to={withInstance("/uptime?state=down")} className="mt-1 inline-block text-[13px] text-accent hover:underline">
+            <Link to="/uptime?state=down" className="mt-1 inline-block text-[13px] text-accent hover:underline">
               {down.length - shownDown} more down
             </Link>
           )}
@@ -105,7 +105,7 @@ function Overview({ o, withInstance, showInstance }: { o: Merged; withInstance: 
         {o.open_incidents === 0 ? (
           "No open incidents."
         ) : (
-          <Link to={withInstance("/uptime/incidents?open=1")} className="text-accent hover:underline">
+          <Link to="/uptime/incidents?open=1" className="text-accent hover:underline">
             {o.open_incidents === 1 ? "1 open incident" : `${formatNumber(o.open_incidents)} open incidents`}
           </Link>
         )}
@@ -120,15 +120,12 @@ export function UptimeCard() {
   const selection = useSelection();
   const live = useLiveFleet<UptimeOverview>("get-uptime-overview", {}, pickOverview, { key: qk.uptimeOverview, refetchInterval: 30_000 });
   const merged = useMemo(() => (live.query.data ? mergeOverviews(live.query.data) : undefined), [live.query.data]);
-  // Links keep the selected instance.
-  const withInstance = (path: string) =>
-    selection.value === "all" ? path : `${path}${path.includes("?") ? "&" : "?"}instance=${encodeURIComponent(selection.value)}`;
   return (
     <Card>
       <CardHeader
         title="Uptime"
         actions={
-          <Link to={withInstance("/uptime")} className="text-[13px] font-medium text-accent hover:underline">
+          <Link to="/uptime" className="text-[13px] font-medium text-accent hover:underline">
             All monitors
           </Link>
         }
@@ -147,7 +144,7 @@ export function UptimeCard() {
             />
           }
         >
-          {(o) => <Overview o={o} withInstance={withInstance} showInstance={selection.value === "all" && live.instances !== null} />}
+          {(o) => <Overview o={o} showInstance={selection.value === "all" && live.instances !== null} />}
         </QueryState>
       </CardContent>
     </Card>

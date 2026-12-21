@@ -15,6 +15,7 @@ import { problemCode } from "../../lib/problem";
 import { ikey, instancePath, useInstance } from "../fleet/instance";
 import { Link } from "react-router";
 import { useFleetInstances, useLiveFleet, useSelection } from "../fleet/lists";
+import { SwitchInstanceButton } from "../fleet/SelectionHint";
 
 export type NginxStatus = components["schemas"]["NginxStatusBody"];
 
@@ -139,7 +140,7 @@ function missingText(error: string | undefined): string {
   return error ? `Unknown (${error})` : "Unknown";
 }
 
-/** The nginx state of every instance (get-fleet-live nginx-status), one row each; the name opens the instance's Settings. */
+/** The nginx state of every instance (get-fleet-live nginx-status), one row each; "Switch" selects the instance (its Settings). */
 function FleetNginxTable() {
   const { query, instances } = useLiveFleet<NginxStatus>("nginx-status", {}, pickStatus, { key: qk.nginxStatus, refetchInterval: 30_000 });
   return (
@@ -164,9 +165,10 @@ function FleetNginxTable() {
                   return (
                     <TR key={i.id}>
                       <TD>
-                        <Link to={i.ref === null ? "/settings?instance=local" : `/settings?instance=${encodeURIComponent(i.ref)}`} className="font-medium hover:underline">
-                          {i.name}
-                        </Link>
+                        <span className="flex flex-wrap items-baseline gap-x-2">
+                          <span className="font-medium">{i.name}</span>
+                          <SwitchInstanceButton instance={i.ref} label="Switch" className="text-xs text-accent hover:underline" />
+                        </span>
                       </TD>
                       <TD>
                         {s ? (

@@ -21,7 +21,7 @@ import { toProblem } from "../../lib/problem";
 import { StaleNote, useStaleGuard } from "../../lib/useStaleGuard";
 import { useCan } from "../auth/useMe";
 import { DEFAULT_STATE } from "../analytics/state";
-import { InstanceProvider, listPath, useInstance } from "../fleet/instance";
+import { InstanceProvider, useInstance } from "../fleet/instance";
 import { selectionRef, useFleetInstances, useMergedList, useSelection, type Tagged } from "../fleet/lists";
 import { hostsQuery, type Host } from "../hosts/api";
 import { requestsHref } from "../threats/api";
@@ -505,16 +505,13 @@ function RulesForm({ saved, view, counts, limits, honeypots, showInstance, inFle
 
 /** "N hits · M blocks in the last 24 h" of a rule: the hits open the requests of the rule, the blocks Blocked IPs. */
 function RuleCounter({ id, hits, blocks, since }: { id: RuleId; hits: number; blocks: number; since: string }) {
-  const fleet = useFleetInstances();
-  const sel = useSelection();
-  const target = fleet.isController ? sel.value : undefined;
+  // The links keep the selection (no instance in them).
   const p = countParts(hits, blocks, since);
   const cond = ruleHitCond(id);
-  const one = target === undefined || target === "all" ? undefined : selectionRef(target);
   return (
     <>
       {cond && hits > 0 ? (
-        <Link className="text-accent hover:underline" to={requestsHref({ ...DEFAULT_STATE, traffic: "all" }, "24h", { conds: [cond] }, target)} title="Show the requests of this rule">
+        <Link className="text-accent hover:underline" to={requestsHref({ ...DEFAULT_STATE, traffic: "all" }, "24h", { conds: [cond] })} title="Show the requests of this rule">
           {p.hits}
         </Link>
       ) : (
@@ -522,7 +519,7 @@ function RuleCounter({ id, hits, blocks, since }: { id: RuleId; hits: number; bl
       )}
       {" · "}
       {blocks > 0 ? (
-        <Link className="text-accent hover:underline" to={listPath(one, "/blocked-ips")} title="Show the blocks on Blocked IPs">
+        <Link className="text-accent hover:underline" to="/blocked-ips" title="Show the blocks on Blocked IPs">
           {p.blocks}
         </Link>
       ) : (

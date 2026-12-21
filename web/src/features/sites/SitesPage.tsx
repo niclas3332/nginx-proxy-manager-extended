@@ -17,7 +17,7 @@ import { formatBytes, formatDateTime, formatRelative } from "../../lib/format";
 import { toProblem } from "../../lib/problem";
 import { useCan } from "../auth/useMe";
 import { InstanceBanners } from "../fleet/InstanceBanners";
-import { InstanceProvider, instancePath, useInstance } from "../fleet/instance";
+import { InstanceProvider, instancePath, useInstance, type InstanceRef } from "../fleet/instance";
 import { instanceFilterOf, instanceGroupOf } from "../fleet/FleetGrouping";
 import { rowKey, selectionRef, useFleetInstances, useLiveFleet, useMergedList, useSelection, type ListInstance, type Tagged } from "../fleet/lists";
 import { saveSitesSettings, sitesQuery, useSitesSettings, type Site, type SitesSettings } from "./api";
@@ -58,32 +58,58 @@ function Domains({ domains }: { domains: string[] }) {
   );
 }
 
-/** Storage of all site versions and the quota (sites_quota_mb, 0 = no limit); settings:write may change the quota. */
-function SitesStorage() {
-  const can = useCan();
-  const inst = useInstance();
-  const settings = useSitesSettings(can("sites:read", "site"));
-  const [editing, setEditing] = useState(false);
-  const [value, setValue] = useState("");
+/** The quota form of one instance (inst; null = this one), starting at the quota in MiB current. */
+function QuotaForm({ inst, current, onDone }: { inst: InstanceRef; current: number; onDone: () => void }) {
+  const [value, setValue] = useState(String(current));
   const [problem, setProblem] = useState<Problem | null>(null);
   const [saving, setSaving] = useState(false);
-  const data = settings.data;
-  if (!data) return null;
-  const quota = data.sites_quota_mb * 1024 * 1024;
-  const percent = quota > 0 ? Math.min(100, Math.round((data.used_bytes / quota) * 100)) : 0;
   const save = async () => {
     setSaving(true);
     setProblem(null);
     try {
       await saveSitesSettings(Number(value) || 0, inst);
       toast({ title: "Sites quota saved" });
-      setEditing(false);
+      onDone();
     } catch (e) {
       setProblem(toProblem(e));
     } finally {
       setSaving(false);
     }
   };
+  return (
+    <form
+      className="mt-3 flex flex-wrap items-end gap-2"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void save();
+      }}
+    >
+      <label className="grid gap-1 text-[13px]">
+        Quota in MiB (0 = no limit)
+        <Input type="number" min={0} className="w-40" value={value} onChange={(e) => setValue(e.target.value)} />
+      </label>
+      <Button type="submit" size="sm" disabled={saving}>
+        Save
+      </Button>
+      <Button type="button" variant="ghost" size="sm" onClick={onDone}>
+        Cancel
+      </Button>
+      <p className="w-full text-xs text-muted">A deploy that would make all site versions larger than the quota is refused. A lower quota deletes nothing.</p>
+      <ProblemAlert problem={problem} className="w-full" />
+    </form>
+  );
+}
+
+/** Storage of all site versions and the quota (sites_quota_mb, 0 = no limit); settings:write may change the quota. */
+function SitesStorage() {
+  const can = useCan();
+  const inst = useInstance();
+  const settings = useSitesSettings(can("sites:read", "site"));
+  const [editing, setEditing] = useState(false);
+  const data = settings.data;
+  if (!data) return null;
+  const quota = data.sites_quota_mb * 1024 * 1024;
+  const percent = quota > 0 ? Math.min(100, Math.round((data.used_bytes / quota) * 100)) : 0;
   return (
     <div className="mb-4 rounded-lg border border-line bg-surface px-4 py-3">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
@@ -104,11 +130,7 @@ function SitesStorage() {
             variant="ghost"
             size="sm"
             className="ml-auto"
-            onClick={() => {
-              setValue(String(data.sites_quota_mb));
-              setProblem(null);
-              setEditing(true);
-            }}
+            onClick={() => setEditing(true)}
           >
             Change quota
           </Button>
@@ -119,45 +141,25 @@ function SitesStorage() {
           <div className={percent >= 90 ? "h-full bg-danger" : "h-full bg-accent"} style={{ width: `${percent}%` }} />
         </div>
       )}
-      {editing && (
-        <form
-          className="mt-3 flex flex-wrap items-end gap-2"
-          onSubmit={(e) => {
-            e.preventDefault();
-            void save();
-          }}
-        >
-          <label className="grid gap-1 text-[13px]">
-            Quota in MiB (0 = no limit)
-            <Input type="number" min={0} className="w-40" value={value} onChange={(e) => setValue(e.target.value)} />
-          </label>
-          <Button type="submit" size="sm" disabled={saving}>
-            Save
-          </Button>
-          <Button type="button" variant="ghost" size="sm" onClick={() => setEditing(false)}>
-            Cancel
-          </Button>
-          <p className="w-full text-xs text-muted">A deploy that would make all site versions larger than the quota is refused. A lower quota deletes nothing.</p>
-          <ProblemAlert problem={problem} className="w-full" />
-        </form>
-      )}
+      {editing && <QuotaForm inst={inst} current={data.sites_quota_mb} onDone={() => setEditing(false)} />}
     </div>
   );
 }
 
-/** One line per instance: the storage of its site versions against its quota. */
-type StorageLine = { key: string; name: string; used: number; quotaMB: number | null; change: string | null };
+/** One line per instance: the storage of its site versions against its quota; editable = its quota can be changed here. */
+type StorageLine = { key: string; ref: InstanceRef; name: string; used: number; quotaMB: number | null; editable: boolean };
 
 /**
  * Storage under All on a controller: one line per instance with its sites. used = the instance's own count from
  * get-sites-settings (the number the quota check uses); without that answer (offline, no right) the sum of the cached
- * storage_bytes of its sites, without a quota. "Change" opens the instance, where the quota can be changed.
+ * storage_bytes of its sites, without a quota. "Change" edits the quota of that instance in place (the selection stays).
  */
 function AllSitesStorage({ sites, sitesInstances }: { sites: Tagged<Site>[] | undefined; sitesInstances: ListInstance[] | null }) {
   const can = useCan();
   const allowed = can("sites:read", "site", "*");
   const live = useLiveFleet<SitesSettings>("get-sites-settings", {}, pickSettings, { key: sitesSettingsLiveKey, refetchInterval: 30_000, enabled: allowed });
   const settings = live.query.data;
+  const [editing, setEditing] = useState<string | null>(null);
   const lines = useMemo(() => {
     const byInstance = new Map((settings ?? []).map((x) => [x._instance ?? "local", x]));
     const sums = new Map<string, number>();
@@ -170,10 +172,11 @@ function AllSitesStorage({ sites, sitesInstances }: { sites: Tagged<Site>[] | un
       const readOnly = i.state === "offline" || i.state === "version_mismatch";
       out.push({
         key: i.id,
+        ref: i.ref,
         name: i.name,
         used: st ? st.used_bytes : (sum ?? 0),
         quotaMB: st ? st.sites_quota_mb : null,
-        change: st && !readOnly ? `/sites?instance=${encodeURIComponent(i.id)}` : null,
+        editable: st !== undefined && !readOnly,
       });
     }
     return out;
@@ -201,11 +204,9 @@ function AllSitesStorage({ sites, sitesInstances }: { sites: Tagged<Site>[] | un
                       ? `${formatBytes(l.used)}, quota unknown`
                       : `${formatBytes(l.used)}, no quota`}
                 </span>
-                {canChange && l.change && (
-                  <Button asChild variant="ghost" size="sm" className="ml-auto">
-                    <Link to={l.change} aria-label={`Change the quota of ${l.name}`}>
-                      Change
-                    </Link>
+                {canChange && l.editable && editing !== l.key && (
+                  <Button variant="ghost" size="sm" className="ml-auto" onClick={() => setEditing(l.key)} aria-label={`Change the quota of ${l.name}`}>
+                    Change
                   </Button>
                 )}
               </div>
@@ -213,6 +214,16 @@ function AllSitesStorage({ sites, sitesInstances }: { sites: Tagged<Site>[] | un
                 <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-line" role="presentation">
                   <div className={percent >= 90 ? "h-full bg-danger" : "h-full bg-accent"} style={{ width: `${percent}%` }} />
                 </div>
+              )}
+              {editing === l.key && (
+                <QuotaForm
+                  inst={l.ref}
+                  current={l.quotaMB ?? 0}
+                  onDone={() => {
+                    setEditing(null);
+                    void live.query.refetch();
+                  }}
+                />
               )}
             </li>
           );

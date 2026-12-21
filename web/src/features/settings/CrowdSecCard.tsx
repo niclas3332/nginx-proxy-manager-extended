@@ -1,6 +1,5 @@
 import { TriangleAlert } from "lucide-react";
 import { useEffect, useId, useState } from "react";
-import { Link } from "react-router";
 import { qk } from "../../api/keys";
 import { Controller, useForm, useWatch, type UseFormReturn } from "react-hook-form";
 import type { Problem } from "../../api/client";
@@ -23,6 +22,7 @@ import { useCan } from "../auth/useMe";
 import { FleetSettings, useFleetAll, type ApplySpec, type SettingField } from "../fleet/FleetSettings";
 import { InstanceProvider, useInstance } from "../fleet/instance";
 import { useLiveFleet } from "../fleet/lists";
+import { SwitchInstanceButton } from "../fleet/SelectionHint";
 import { listText, onOff } from "../fleet/settingsOverview";
 import { Table, TBody, TD, TH, THead, TR } from "../../components/ui/table";
 import { insecureTransport, saveCrowdSecSettings, skipText, useCrowdSecSettings, useCrowdSecStatus, useSyncCrowdSec, type CrowdSecSettings, type CrowdSecStatus } from "./crowdsec";
@@ -233,7 +233,7 @@ function SyncButton() {
 
 /**
  * The CrowdSec state of every instance (get-fleet-live get-crowdsec-status), one row each with its own Sync now and
- * decisions; the name opens the settings of that instance.
+ * decisions; "Switch" selects that instance (its settings).
  */
 function FleetCrowdSecStatus() {
   const can = useCan();
@@ -265,9 +265,10 @@ function FleetCrowdSecStatus() {
                   return (
                     <TR key={i.id}>
                       <TD>
-                        <Link to={i.ref === null ? "/settings?instance=local#crowdsec" : `/settings?instance=${encodeURIComponent(i.ref)}#crowdsec`} className="font-medium hover:underline">
-                          {i.name}
-                        </Link>
+                        <span className="flex flex-wrap items-baseline gap-x-2">
+                          <span className="font-medium">{i.name}</span>
+                          <SwitchInstanceButton instance={i.ref} label="Switch" className="text-xs text-accent hover:underline" />
+                        </span>
                       </TD>
                       <TD>
                         {st ? (

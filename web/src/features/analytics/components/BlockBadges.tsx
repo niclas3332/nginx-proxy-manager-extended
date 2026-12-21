@@ -11,7 +11,7 @@ import { formatDateTime } from "../../../lib/format";
 import { toProblem } from "../../../lib/problem";
 import { useCan } from "../../auth/useMe";
 import { InstanceProvider, listPath, useInstance, type InstanceRef } from "../../fleet/instance";
-import { useFleetInstances, useSelection } from "../../fleet/lists";
+import { useFleetInstances } from "../../fleet/lists";
 import { AllowAddressDialog } from "../../scanner/AllowDialog";
 import { useUnblockIP } from "../../scanner/api";
 import { BlockDialog } from "../../scanner/BlockDialog";
@@ -75,13 +75,12 @@ export function AddressBadge({ ip, info, link = true }: { ip: string; info?: IPB
 
 /**
  * "Blocked UA" with the matching entry of the blocked user-agent list; link to Rules → Blocked user agents of the
- * row's instance (instance; undefined = the page's selection).
+ * row's instance as the hint ?on= (instance; undefined = no instance, the selection stays).
  */
 export function UABadge({ match, link = true, instance }: { match?: UAMatch; link?: boolean; instance?: InstanceRef }) {
   const fleet = useFleetInstances();
-  const sel = useSelection();
   if (!match) return null;
-  const on = instance === undefined ? (sel.value === "all" ? undefined : sel.value) : (instance ?? (fleet.isController ? "local" : null));
+  const on = instance === undefined ? undefined : (instance ?? (fleet.isController ? "local" : null));
   const tip = `Matches the blocked user agent “${match.pattern}”${match.builtin ? " (built in)" : ""}${match.ban ? "; bans the address at once" : ""}.`;
   const badge = (
     <Badge tone="danger" className="px-1.5 font-sans">

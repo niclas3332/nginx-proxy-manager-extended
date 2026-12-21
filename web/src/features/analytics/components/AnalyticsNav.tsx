@@ -6,6 +6,7 @@ import { Tooltip } from "../../../components/ui/tooltip";
 import { cn } from "../../../lib/cn";
 import { formatNumber } from "../../../lib/format";
 import { useFleetInstances } from "../../fleet/lists";
+import { HINT_PARAM, SELECTION_PARAM } from "../../fleet/selection";
 import { CSV_MAX_ROWS, requestsCsvUrl, useExportInstance, useRawDays, useRetentionLeftOut } from "../api";
 import { DAY_MS, resolveRange, toSearch, type AnalyticsState, type Bots } from "../state";
 
@@ -20,11 +21,13 @@ const views = [
  * <AnalyticsViews state={s} />
  */
 export function AnalyticsViews({ state }: { state: AnalyticsState }) {
-  // The instance selector stays when the user moves between the views.
+  // The selection (?instance=) and a hint (?on=) stay when the user moves between the views.
   const [sp] = useSearchParams();
   const q = toSearch(state);
-  const instance = sp.get("instance");
-  if (instance) q.set("instance", instance);
+  for (const k of [SELECTION_PARAM, HINT_PARAM]) {
+    const v = sp.get(k);
+    if (v) q.set(k, v);
+  }
   const search = q.toString();
   return (
     <nav aria-label="Analytics views" className="inline-flex rounded-lg border border-line bg-surface p-0.5">

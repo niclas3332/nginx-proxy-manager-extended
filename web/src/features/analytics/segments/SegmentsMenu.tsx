@@ -358,7 +358,7 @@ function ManageDialog({
 
 /**
  * "Saved" next to the filter builder: apply a saved filter (filters, own traffic, range; on a fleet controller a local
- * one switches to the instance that stores it, a fleet one keeps the selector), save the current filters, and manage
+ * one names the instance that stores it as the hint ?on=, never switching the selection; a fleet one has no hint), save the current filters, and manage
  * them. Under All it lists the saved filters of every instance. It also opens ?segment=<id> (links from the dashboard
  * and from alert notifications) and removes the parameter.
  */

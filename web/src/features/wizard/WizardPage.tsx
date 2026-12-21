@@ -10,6 +10,7 @@ import { toProblem } from "../../lib/problem";
 import { setMeWizard, useMe } from "../auth/useMe";
 import { useInstance } from "../fleet/instance";
 import { useFleetInstances } from "../fleet/lists";
+import { withHint } from "../fleet/selection";
 import { useUpdateWizard, useWizard, type Wizard } from "./api";
 import { StepAdminHost } from "./StepAdminHost";
 import { StepAdminPort } from "./StepAdminPort";
@@ -53,8 +54,11 @@ function StepList({ step }: { step: WizardStep }) {
   );
 }
 
-/** Where the wizard of instance goes when it ends: the dashboard here, the Settings page of another instance. */
-const endPath = (inst: string | null) => (inst === null ? "/" : `/settings?instance=${encodeURIComponent(inst)}`);
+/**
+ * Where the wizard of instance goes when it ends: the dashboard here, the Settings page with the hint of another
+ * instance (the selection stays the user's).
+ */
+const endPath = (inst: string | null) => (inst === null ? "/" : withHint("/settings", inst));
 
 function SkipWizard() {
   const navigate = useNavigate();

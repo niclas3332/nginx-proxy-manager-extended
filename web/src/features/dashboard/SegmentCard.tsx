@@ -15,6 +15,7 @@ import { useFleetInstances, useSelection } from "../fleet/lists";
 import { useSegmentSplit, type FleetSegment, type Split } from "../analytics/segments/api";
 import { alertText, segmentRangeNames, segmentSelection, type SegmentRange } from "../analytics/segments/model";
 import { MINUTE_MS, SEGMENT_PARAM } from "../analytics/state";
+import { withHint } from "../fleet/selection";
 
 const compact = new Intl.NumberFormat("en-GB", { notation: "compact", maximumFractionDigits: 1 });
 const pointFmt = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
@@ -140,9 +141,8 @@ export function SegmentCard({ segment }: { segment: FleetSegment }) {
   const fleet = useFleetInstances();
   const sel = useSelection();
   const split = useSegmentSplit(segment, now);
-  // The request list applies the saved filter on the instance it shows here (the selector stays in the link).
-  const on = segmentSelection(segment, fleet.isController) ?? sel.value;
-  const to = `/analytics/requests?${on === "all" ? "" : `instance=${encodeURIComponent(on)}&`}${SEGMENT_PARAM}=${encodeURIComponent(segment.id)}`;
+  // The request list applies the saved filter; a filter of one instance names it as the hint (the selection stays).
+  const to = withHint(`/analytics/requests?${SEGMENT_PARAM}=${encodeURIComponent(segment.id)}`, segmentSelection(segment, fleet.isController));
   const named = fleet.isController && sel.value === "all" && !segment.fleet;
   const d = split.data;
   return (
