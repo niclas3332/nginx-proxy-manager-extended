@@ -1,5 +1,7 @@
 import { TriangleAlert } from "lucide-react";
 import { useEffect, useId, useState } from "react";
+import { Link } from "react-router";
+import { qk } from "../../api/keys";
 import { Controller, useForm, useWatch, type UseFormReturn } from "react-hook-form";
 import type { Problem } from "../../api/client";
 import { FormField } from "../../components/FormField";
@@ -14,11 +16,13 @@ import { Select } from "../../components/ui/select";
 import { Skeleton } from "../../components/ui/skeleton";
 import { Switch } from "../../components/ui/switch";
 import { toast } from "../../components/ui/toast";
-import { formatDateTime } from "../../lib/format";
+import { formatDateTime, formatRelative } from "../../lib/format";
 import { fieldErrors, toProblem } from "../../lib/problem";
 import { StaleNote, useStaleGuard } from "../../lib/useStaleGuard";
 import { useCan } from "../auth/useMe";
-import { useInstance } from "../fleet/instance";
+import { InstanceProvider, useInstance } from "../fleet/instance";
+import { useFleetInstances, useLiveFleet, useSelection } from "../fleet/lists";
+import { Table, TBody, TD, TH, THead, TR } from "../../components/ui/table";
 import { insecureTransport, saveCrowdSecSettings, skipText, useCrowdSecSettings, useCrowdSecStatus, useSyncCrowdSec, type CrowdSecSettings, type CrowdSecStatus } from "./crowdsec";
 import { CrowdSecDecisionsDialog } from "./CrowdSecDecisionsDialog";
 
@@ -200,6 +204,107 @@ function SwitchRow({ id, label, help, children }: { id: string; label: string; h
   );
 }
 
+const pickStatus = (b: unknown) => [b as CrowdSecStatus];
+
+/** Sync now of one instance (inside its InstanceProvider). */
+function SyncButton() {
+  const sync = useSyncCrowdSec();
+  return (
+    <Button
+      variant="secondary"
+      size="sm"
+      pending={sync.isPending}
+      onClick={() =>
+        sync.mutate(undefined, {
+          onSuccess: () => toast({ title: "Sync started" }),
+          onError: (e) => {
+            const p = toProblem(e);
+            toast({ tone: "danger", title: p.detail ?? "The sync could not start", description: p.hint });
+          },
+        })
+      }
+    >
+      Sync now
+    </Button>
+  );
+}
+
+/**
+ * The CrowdSec state of every instance (get-fleet-live get-crowdsec-status), one row each with its own Sync now and
+ * decisions; the name opens the settings of that instance.
+ */
+function FleetCrowdSecStatus() {
+  const can = useCan();
+  const { query, instances } = useLiveFleet<CrowdSecStatus>("get-crowdsec-status", {}, pickStatus, { key: qk.crowdsecStatus, refetchInterval: 30_000 });
+  return (
+    <QueryState query={query} loading={<Skeleton className="h-24" />} isEmpty={() => false}>
+      {(items) => {
+        const byId = new Map(items.map((x) => [x._instance ?? "local", x]));
+        return (
+          <div className="space-y-2">
+            <p className="text-sm font-medium">Every instance</p>
+            <Table>
+              <THead>
+                <tr>
+                  <TH>Instance</TH>
+                  <TH>State</TH>
+                  <TH className="hidden sm:table-cell">Blocked</TH>
+                  <TH className="hidden md:table-cell">Last success</TH>
+                  <TH>
+                    <span className="sr-only">Actions</span>
+                  </TH>
+                </tr>
+              </THead>
+              <TBody>
+                {(instances ?? []).map((i) => {
+                  const st = byId.get(i.id);
+                  const on = st !== undefined && st.state !== "off";
+                  const writable = i.ref === null || i.state === "online";
+                  return (
+                    <TR key={i.id}>
+                      <TD>
+                        <Link to={i.ref === null ? "/settings?instance=local#crowdsec" : `/settings?instance=${encodeURIComponent(i.ref)}#crowdsec`} className="font-medium hover:underline">
+                          {i.name}
+                        </Link>
+                      </TD>
+                      <TD>
+                        {st ? (
+                          <span className="block">
+                            <Badge tone={st.state === "ok" ? "ok" : st.state === "failing" ? "danger" : "neutral"} dot>
+                              {st.state}
+                            </Badge>
+                            {st.last_error && <span className="mt-0.5 block max-w-64 truncate text-xs text-danger" title={st.last_error}>{st.last_error}</span>}
+                          </span>
+                        ) : (
+                          <span className="text-[13px] text-muted">{i.error === "instance_offline" ? "Instance offline" : i.error ? `Unknown (${i.error})` : "Unknown"}</span>
+                        )}
+                      </TD>
+                      <TD className="hidden text-[13px] tabular-nums sm:table-cell">
+                        {on ? `${st.addresses.toLocaleString()} addresses${st.ranges > 0 ? `, ${st.ranges.toLocaleString()} ranges` : ""}` : "–"}
+                      </TD>
+                      <TD className="hidden text-[13px] md:table-cell">{on && st.last_success_at ? formatRelative(st.last_success_at) : "–"}</TD>
+                      <TD className="text-right">
+                        {on && writable && (
+                          <InstanceProvider value={i.ref}>
+                            <span className="inline-flex flex-wrap justify-end gap-1.5">
+                              {can("scanner:write", "*") && <SyncButton />}
+                              <CrowdSecDecisionsDialog />
+                            </span>
+                          </InstanceProvider>
+                        )}
+                      </TD>
+                    </TR>
+                  );
+                })}
+              </TBody>
+            </Table>
+          </div>
+        );
+      }}
+    </QueryState>
+  );
+}
+
 function CrowdSecForm({ saved, readOnly }: { saved: CrowdSecSettings; readOnly: boolean }) {
   const id = useId();
   const can = useCan();
@@ -212,7 +317,11 @@ function CrowdSecForm({ saved, readOnly }: { saved: CrowdSecSettings; readOnly: 
   const errors = form.formState.errors;
   const enabled = useWatch({ control: form.control, name: "enabled" });
   const provider = useWatch({ control: form.control, name: "captcha_provider" });
-  const status = useCrowdSecStatus(saved.enabled);
+  const fleet = useFleetInstances();
+  const sel = useSelection();
+  // All on a controller: the state of every instance; the form below stays this instance's.
+  const all = inst === null && fleet.isController && sel.value === "all";
+  const status = useCrowdSecStatus(saved.enabled && !all);
   const sync = useSyncCrowdSec();
   const lapiUrl = useWatch({ control: form.control, name: "lapi_url" });
   const warn = insecureTransport(lapiUrl);
@@ -250,8 +359,10 @@ function CrowdSecForm({ saved, readOnly }: { saved: CrowdSecSettings; readOnly: 
   });
   return (
     <div className="space-y-5">
-      {saved.enabled && <QueryState query={status} loading={<Skeleton className="h-10" />}>{(s) => <StatusLine s={s} />}</QueryState>}
-      {saved.enabled && (
+      {all && <FleetCrowdSecStatus />}
+      {all && <p className="text-[13px] text-muted">The settings below are those of {fleet.localName}.</p>}
+      {saved.enabled && !all && <QueryState query={status} loading={<Skeleton className="h-10" />}>{(s) => <StatusLine s={s} />}</QueryState>}
+      {saved.enabled && !all && (
         <div className="flex flex-wrap gap-2">
           {can("scanner:write", "*") && (
             <Button

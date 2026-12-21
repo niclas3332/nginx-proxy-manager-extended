@@ -2,20 +2,23 @@ import { useQuery } from "@tanstack/react-query";
 import { ExternalLink } from "lucide-react";
 import type { ReactNode } from "react";
 import { useNavigate } from "react-router";
-import { api, unwrap } from "../../api/client";
+import { clientFor, unwrap } from "../../api/client";
 import { qk } from "../../api/keys";
 import { PageHeader } from "../../components/PageHeader";
 import { ProblemAlert } from "../../components/ProblemAlert";
 import { QueryState } from "../../components/QueryState";
+import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Card, CardContent, CardHeader } from "../../components/ui/card";
 import { Skeleton } from "../../components/ui/skeleton";
+import { Table, TBody, TD, TH, THead, TR } from "../../components/ui/table";
 import { formatDateTime } from "../../lib/format";
 import { toProblem } from "../../lib/problem";
 import { AppsSettingsCard } from "../apps/AppsSettingsCard";
 import { BuildsSettingsCard } from "../builds/BuildsSettingsCard";
 import { useCan, useMe } from "../auth/useMe";
-import { InstanceProvider } from "../fleet/instance";
+import { ikey, InstanceProvider, type InstanceRef } from "../fleet/instance";
+import { stateLabel, stateTone } from "../fleet/model";
 import { selectionRef, useFleetInstances, useSelection } from "../fleet/lists";
 import { RemoteOnly } from "../fleet/RunsOn";
 import { ErrorSettingsCard } from "../errors/ErrorSettingsCard";
@@ -64,25 +67,75 @@ function UpdateLine() {
   );
 }
 
-function About() {
+/** The npme version of every instance (All on a controller): this one from get-version, the others from the fleet. */
+function FleetVersions({ local }: { local: string }) {
+  const fleet = useFleetInstances();
+  return (
+    <Table>
+      <THead>
+        <tr>
+          <TH>Instance</TH>
+          <TH>Version</TH>
+          <TH>State</TH>
+        </tr>
+      </THead>
+      <TBody>
+        <TR>
+          <TD className="font-medium">{fleet.localName}</TD>
+          <TD className="font-mono text-[13px]">{local}</TD>
+          <TD>
+            <Badge tone="ok" dot>
+              This instance
+            </Badge>
+          </TD>
+        </TR>
+        {fleet.instances.map((i) => (
+          <TR key={i.id}>
+            <TD className="font-medium">{i.name}</TD>
+            <TD className="font-mono text-[13px]">
+              {i.version || "–"}
+              {!i.compatible && i.version && (
+                <Badge tone="warn" className="ml-1.5">
+                  Other version
+                </Badge>
+              )}
+            </TD>
+            <TD>
+              <Badge tone={stateTone(i.state)} dot>
+                {stateLabel(i.state)}
+              </Badge>
+            </TD>
+          </TR>
+        ))}
+      </TBody>
+    </Table>
+  );
+}
+
+/** Version and links. instance: the instance whose version is shown (null = this one); all: every instance's version. */
+function About({ instance, all }: { instance: InstanceRef; all: boolean }) {
   const version = useQuery({
-    queryKey: qk.version,
-    queryFn: async () => unwrap(await api.GET("/api/v1/system/version")),
-    staleTime: Infinity,
+    queryKey: ikey(instance, qk.version),
+    queryFn: async () => unwrap(await clientFor(instance).GET("/api/v1/system/version")),
+    staleTime: instance === null ? Infinity : 60_000,
   });
   return (
     <Card>
       <CardHeader title="About" />
       <CardContent className="space-y-4">
         <QueryState query={version} loading={<Skeleton className="h-5 w-56" />}>
-          {(v) => (
-            <dl className="grid grid-cols-[6rem_1fr] gap-y-1.5 text-sm">
-              <dt className="text-muted">Version</dt>
-              <dd className="font-mono text-[13px]">{v.version}</dd>
-              <dt className="text-muted">Commit</dt>
-              <dd className="font-mono text-[13px] break-all">{v.commit}</dd>
-            </dl>
-          )}
+          {(v) =>
+            all ? (
+              <FleetVersions local={v.version} />
+            ) : (
+              <dl className="grid grid-cols-[6rem_1fr] gap-y-1.5 text-sm">
+                <dt className="text-muted">Version</dt>
+                <dd className="font-mono text-[13px]">{v.version}</dd>
+                <dt className="text-muted">Commit</dt>
+                <dd className="font-mono text-[13px] break-all">{v.commit}</dd>
+              </dl>
+            )
+          }
         </QueryState>
         <UpdateLine />
         <ul className="space-y-3 text-sm">
@@ -183,11 +236,12 @@ function SettingsContent() {
     <>
       <PageHeader
         title="Settings"
-        description="Analytics privacy and retention, notification, uptime, domain expiry, error reporting, scanner blocker, apps and security scanning settings, the admin port, the state of nginx, the setup wizard, the version of this npme and the update status."
+        description="Analytics privacy and retention, notification, uptime, domain expiry, error reporting, scanner blocker, apps and security scanning settings, the admin port, single sign-on, MCP clients, CrowdSec, the state of nginx, the setup wizard, the npme version and the update status."
       />
       {fleet.isController && sel.value === "all" && (
         <p role="status" className="mb-4 rounded-lg border border-line bg-raised px-3.5 py-2.5 text-[13px]">
-          These are the settings of {fleet.localName}. Pick another instance in the selector to see and change its settings.
+          The forms below are the settings of {fleet.localName}. The domain list, CrowdSec, nginx and the versions show every instance. Pick another
+          instance in the selector to see and change its settings.
         </p>
       )}
       {inst && (
@@ -198,24 +252,15 @@ function SettingsContent() {
       )}
       <div className="space-y-6">
         <InstanceProvider value={ref}>
-          <FeatureCards afterAnalytics={ref === null ? can("settings:write") && <AdminPortCard /> : <RemoteOnly instance={ref} page="The admin port" />} />
-        </InstanceProvider>
-        {ref === null ? (
-          <>
-            <OidcCard />
-            <OAuthCard />
-          </>
-        ) : (
-          <>
-            <RemoteOnly instance={ref} page="Single sign-on (OIDC)" />
-            <RemoteOnly instance={ref} page="OAuth for MCP" />
-          </>
-        )}
-        <InstanceProvider value={ref}>
+          <FeatureCards afterAnalytics={can("settings:write") && <AdminPortCard />} />
+          <OidcCard />
+          <OAuthCard />
           <ServerCards />
         </InstanceProvider>
         {ref === null && session && can("settings:write") && <SetupWizardCard />}
-        {ref === null && <About />}
+        {/* The wizard needs a login session on the instance itself (its operations refuse the fleet). */}
+        {ref !== null && <RemoteOnly instance={ref} page="The setup wizard" />}
+        <About instance={ref} all={fleet.isController && sel.value === "all"} />
       </div>
     </>
   );

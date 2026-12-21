@@ -29,6 +29,7 @@ import {
   type OAuthClient,
   type OAuthSettings,
 } from "../oauth/api";
+import { useInstance } from "../fleet/instance";
 
 type Values = { enabled: boolean; dynamic_registration: boolean; client_metadata_documents: boolean; mcp_cors_origins: string[] };
 type SwitchName = Exclude<keyof Values, "mcp_cors_origins">;
@@ -236,6 +237,7 @@ function Clients() {
 }
 
 function OAuthForm({ saved, readOnly }: { saved: OAuthSettings; readOnly: boolean }) {
+  const inst = useInstance();
   const form = useForm<Values>({ defaultValues: toValues(saved) });
   const [problem, setProblem] = useState<Problem | null>(null);
   const [pending, setPending] = useState(false);
@@ -244,7 +246,7 @@ function OAuthForm({ saved, readOnly }: { saved: OAuthSettings; readOnly: boolea
     setProblem(null);
     setPending(true);
     try {
-      const res = await saveOAuthSettings(v);
+      const res = await saveOAuthSettings(v, inst);
       form.reset(toValues(res));
       toast({ title: "MCP client settings saved" });
     } catch (e) {

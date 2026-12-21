@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { FileCode2 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { clientFor, unwrap } from "../../api/client";
 import { qk } from "../../api/keys";
 import { CodeBlock } from "../../components/CodeBlock";
@@ -10,7 +10,8 @@ import { Button } from "../../components/ui/button";
 import { Card, CardContent, CardHeader } from "../../components/ui/card";
 import { Select } from "../../components/ui/select";
 import { cn } from "../../lib/cn";
-import { ikey, useInstance } from "../fleet/instance";
+import { ikey, InstanceProvider, useInstance, type InstanceRef } from "../fleet/instance";
+import { useFleetInstances, useSelection } from "../fleet/lists";
 import { useHosts } from "../hosts/api";
 import { isNginxNotManaged, NginxNotManaged, nginxRetry } from "./NginxStatusCard";
 
@@ -81,9 +82,34 @@ function ConfigFiles({ generation, files }: { generation: string; files: Record<
 
 /**
  * The config files nginx runs right now, loaded only when the user asks for them. Callers render it only for users
- * with hosts:snippets: the files contain the raw snippets of all hosts.
+ * with hosts:snippets: the files contain the raw snippets of all hosts. Under All on a controller it asks which
+ * instance's files to show (this instance first).
  */
 export function NginxConfigViewer() {
+  const inst = useInstance();
+  const fleet = useFleetInstances();
+  const sel = useSelection();
+  const [picked, setPicked] = useState<InstanceRef>(null);
+  const all = inst === null && fleet.isController && sel.value === "all";
+  if (!all) return <ViewerCard />;
+  // Offline instances cannot answer; another version can still be read.
+  const options = [
+    { value: "local", label: fleet.localName, description: "This instance" },
+    ...fleet.instances.filter((i) => i.state === "online" || i.state === "version_mismatch").map((i) => ({ value: i.id, label: i.name })),
+  ];
+  const picker = (
+    <FormField label="Instance" className="sm:max-w-64">
+      <Select value={picked ?? "local"} onValueChange={(v) => setPicked(v === "local" ? null : v)} options={options} />
+    </FormField>
+  );
+  return (
+    <InstanceProvider value={picked}>
+      <ViewerCard picker={picker} />
+    </InstanceProvider>
+  );
+}
+
+function ViewerCard({ picker }: { picker?: ReactNode }) {
   const [open, setOpen] = useState(false);
   const inst = useInstance();
   const config = useQuery({
@@ -110,13 +136,15 @@ export function NginxConfigViewer() {
           )
         }
       />
-      {open && (
-        <CardContent>
-          {isNginxNotManaged(config.error) ? (
-            <NginxNotManaged />
-          ) : (
-            <QueryState query={config}>{(c) => <ConfigFiles generation={c.generation} files={c.files ?? {}} />}</QueryState>
-          )}
+      {(open || picker) && (
+        <CardContent className="space-y-4">
+          {picker}
+          {open &&
+            (isNginxNotManaged(config.error) ? (
+              <NginxNotManaged />
+            ) : (
+              <QueryState query={config}>{(c) => <ConfigFiles generation={c.generation} files={c.files ?? {}} />}</QueryState>
+            ))}
         </CardContent>
       )}
     </Card>

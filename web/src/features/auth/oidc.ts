@@ -1,8 +1,9 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { api, unwrap } from "../../api/client";
+import { api, clientFor, unwrap } from "../../api/client";
 import { qk } from "../../api/keys";
 import { queryClient } from "../../api/queryClient";
 import type { components } from "../../api/schema";
+import { ikey, invalidateFor, useInstance, type InstanceRef } from "../fleet/instance";
 
 export type OidcLoginInfo = components["schemas"]["OidcLoginInfoOutputBody"];
 export type OidcLink = components["schemas"]["OidcLinkBody"];
@@ -65,20 +66,25 @@ export function useDeleteOidcLink() {
   });
 }
 
+/** OIDC settings of the current instance (InstanceProvider; this instance without one). */
 export function useOidcSettings(enabled = true) {
+  const inst = useInstance();
   return useQuery({
-    queryKey: qk.oidcSettings,
+    queryKey: ikey(inst, qk.oidcSettings),
     enabled,
-    queryFn: async (): Promise<OidcSettings> => unwrap(await api.GET("/api/v1/settings/oidc")),
+    queryFn: async (): Promise<OidcSettings> => unwrap(await clientFor(inst).GET("/api/v1/settings/oidc")),
   });
 }
 
-export async function saveOidcSettings(body: OidcSettingsInput) {
+/** Saves the OIDC settings of an instance (null = this one); the login info and links are this instance's only. */
+export async function saveOidcSettings(body: OidcSettingsInput, instance: InstanceRef = null) {
   try {
-    return unwrap(await api.PUT("/api/v1/settings/oidc", { body }));
+    return unwrap(await clientFor(instance).PUT("/api/v1/settings/oidc", { body }));
   } finally {
-    await queryClient.invalidateQueries({ queryKey: qk.oidcSettings });
-    await queryClient.invalidateQueries({ queryKey: qk.oidcLoginInfo });
-    await queryClient.invalidateQueries({ queryKey: qk.oidcLinks });
+    await invalidateFor(instance, qk.oidcSettings);
+    if (instance === null) {
+      await queryClient.invalidateQueries({ queryKey: qk.oidcLoginInfo });
+      await queryClient.invalidateQueries({ queryKey: qk.oidcLinks });
+    }
   }
 }

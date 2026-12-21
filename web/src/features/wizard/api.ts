@@ -1,9 +1,10 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { api, unwrap } from "../../api/client";
+import { api, clientFor, unwrap } from "../../api/client";
 import { qk } from "../../api/keys";
 import { queryClient } from "../../api/queryClient";
 import type { components } from "../../api/schema";
 import { setMeWizard } from "../auth/useMe";
+import { ikey, useInstance } from "../fleet/instance";
 
 export type Wizard = components["schemas"]["WizardBody"];
 export type WizardStatus = Wizard["status"];
@@ -54,12 +55,13 @@ export function useHttpsCheck() {
   });
 }
 
-/** Who may use the admin port (8081). Needs settings:write. */
+/** Who may use the admin port (8081) of the current instance (InstanceProvider; this one without). Needs settings:write. */
 export function useAdminPort(enabled = true) {
+  const inst = useInstance();
   return useQuery({
-    queryKey: qk.adminPort,
+    queryKey: ikey(inst, qk.adminPort),
     enabled,
-    queryFn: async () => unwrap(await api.GET("/api/v1/settings/admin-port")),
+    queryFn: async () => unwrap(await clientFor(inst).GET("/api/v1/settings/admin-port")),
   });
 }
 

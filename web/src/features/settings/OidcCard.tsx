@@ -16,6 +16,7 @@ import { fieldErrors, toProblem } from "../../lib/problem";
 import { StaleNote, useStaleGuard } from "../../lib/useStaleGuard";
 import { saveOidcSettings, useOidcSettings, type OidcSettings } from "../auth/oidc";
 import { useCan } from "../auth/useMe";
+import { useInstance } from "../fleet/instance";
 
 type Values = {
   enabled: boolean;
@@ -47,6 +48,7 @@ const toValues = (s: OidcSettings): Values => ({
 
 function OidcForm({ saved, readOnly }: { saved: OidcSettings; readOnly: boolean }) {
   const id = useId();
+  const inst = useInstance();
   const form = useForm<Values>({ defaultValues: toValues(saved) });
   const [problem, setProblem] = useState<Problem | null>(null);
   const [pending, setPending] = useState(false);
@@ -68,7 +70,7 @@ function OidcForm({ saved, readOnly }: { saved: OidcSettings; readOnly: boolean 
         oidc_only: v.oidc_only,
         required_groups: groupList(v.required_groups),
         groups_claim: v.groups_claim.trim(),
-      });
+      }, inst);
       // Drop the secret from the form state right after the request.
       form.reset(toValues(res));
       toast({
@@ -176,7 +178,7 @@ function OidcForm({ saved, readOnly }: { saved: OidcSettings; readOnly: boolean 
             </label>
             <p className="mt-0.5 text-[13px] text-muted">
               Turns sign-in with password and passkey off: the login page shows only the {saved.display_name || "Single sign-on"} button. Needs an identity
-              linked on the Account page. API tokens keep working. If the provider is down, run <code className="font-mono">npme reset-admin</code> on the
+              linked on the Account page{inst !== null && " of this instance's own UI (the link is a sign-in at the provider through its admin domain)"}. API tokens keep working. If the provider is down, run <code className="font-mono">npme reset-admin</code> on the
               server: it turns this off.
             </p>
           </div>

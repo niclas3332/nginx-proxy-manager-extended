@@ -6,10 +6,19 @@ import { Button } from "../../components/ui/button";
 import { Card, CardContent, CardHeader } from "../../components/ui/card";
 import { Skeleton } from "../../components/ui/skeleton";
 import { toProblem } from "../../lib/problem";
+import { useInstance } from "../fleet/instance";
+import { useFleetInstances } from "../fleet/lists";
 import { useAdminPort, useSetAdminPort } from "../wizard/api";
 
-/** Who may use the admin port 8081: the local network (NPME_ADMIN_ALLOW) or only this machine. */
+/**
+ * Who may use the admin port 8081: the local network (NPME_ADMIN_ALLOW) or only this machine. On another instance
+ * (InstanceProvider) the state is read through the fleet; a change needs a login on that instance (the API takes it
+ * only from a session, and limiting the port needs a request through its admin domain).
+ */
 export function AdminPortCard() {
+  const inst = useInstance();
+  const fleet = useFleetInstances();
+  const remote = inst === null ? undefined : fleet.find(inst);
   const port = useAdminPort();
   const set = useSetAdminPort();
   const loopback = port.data?.access === "loopback";
@@ -51,7 +60,18 @@ export function AdminPortCard() {
                 If the admin domain stops working, <span className="font-mono text-[12px]">{"docker exec <container> npme reset-admin --admin-port-only"}</span>{" "}
                 (container: npme with Compose, nginx-proxy-manager-extended on Unraid) opens port 8081 for the local network again.
               </p>
-              {p.access === "loopback" ? (
+              {inst !== null ? (
+                <p className="text-[13px] text-muted">
+                  Changing it needs a login on {remote?.name ?? "that instance"} itself: npme takes this change only from a session, and limiting the port
+                  needs a request through its admin domain.{" "}
+                  {remote?.ui_url && (
+                    <a href={remote.ui_url} target="_blank" rel="noreferrer noopener" className="font-medium underline underline-offset-2">
+                      Open {remote.name}
+                      <span className="sr-only"> (opens in a new tab)</span>
+                    </a>
+                  )}
+                </p>
+              ) : p.access === "loopback" ? (
                 <>
                   <ProblemAlert problem={problem} />
                   <Button variant="secondary" pending={set.isPending} onClick={() => set.mutate("network")}>

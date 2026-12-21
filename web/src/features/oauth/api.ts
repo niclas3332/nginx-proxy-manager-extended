@@ -1,8 +1,8 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { api, unwrap } from "../../api/client";
+import { api, clientFor, unwrap } from "../../api/client";
 import { qk } from "../../api/keys";
-import { queryClient } from "../../api/queryClient";
 import type { components } from "../../api/schema";
+import { ikey, invalidateFor, useInstance, type InstanceRef } from "../fleet/instance";
 
 export type OAuthRequest = components["schemas"]["OauthRequestOutputBody"];
 export type OAuthClient = components["schemas"]["OauthClientItem"];
@@ -36,44 +36,50 @@ export function useDecideOAuthRequest(id: string) {
   });
 }
 
+/** OAuth settings of the current instance (InstanceProvider; this instance without one). */
 export function useOAuthSettings(enabled = true) {
+  const inst = useInstance();
   return useQuery({
-    queryKey: qk.oauthSettings,
+    queryKey: ikey(inst, qk.oauthSettings),
     enabled,
-    queryFn: async (): Promise<OAuthSettings> => unwrap(await api.GET("/api/v1/settings/oauth")),
+    queryFn: async (): Promise<OAuthSettings> => unwrap(await clientFor(inst).GET("/api/v1/settings/oauth")),
   });
 }
 
-export async function saveOAuthSettings(body: OAuthSettingsInput) {
+export async function saveOAuthSettings(body: OAuthSettingsInput, instance: InstanceRef = null) {
   try {
-    return unwrap(await api.PUT("/api/v1/settings/oauth", { body }));
+    return unwrap(await clientFor(instance).PUT("/api/v1/settings/oauth", { body }));
   } finally {
-    await queryClient.invalidateQueries({ queryKey: qk.oauthSettings });
+    await invalidateFor(instance, qk.oauthSettings);
   }
 }
 
+/** OAuth clients of the current instance. */
 export function useOAuthClients(enabled = true) {
+  const inst = useInstance();
   return useQuery({
-    queryKey: qk.oauthClients,
+    queryKey: ikey(inst, qk.oauthClients),
     enabled,
-    queryFn: async (): Promise<OAuthClient[]> => unwrap(await api.GET("/api/v1/oauth/clients")).clients ?? [],
+    queryFn: async (): Promise<OAuthClient[]> => unwrap(await clientFor(inst).GET("/api/v1/oauth/clients")).clients ?? [],
   });
 }
 
 /** Creates a confidential client; the answer holds the client secret, which is shown once and never cached. */
 export function useCreateOAuthClient() {
+  const inst = useInstance();
   return useMutation({
-    mutationFn: async (body: OAuthClientInput) => unwrap(await api.POST("/api/v1/oauth/clients", { body })),
-    onSettled: () => queryClient.invalidateQueries({ queryKey: qk.oauthClients }),
+    mutationFn: async (body: OAuthClientInput) => unwrap(await clientFor(inst).POST("/api/v1/oauth/clients", { body })),
+    onSettled: () => invalidateFor(inst, qk.oauthClients),
   });
 }
 
 export function useDeleteOAuthClient() {
+  const inst = useInstance();
   return useMutation({
-    mutationFn: async (id: string) => unwrap(await api.DELETE("/api/v1/oauth/clients/{id}", { params: { path: { id } } })),
+    mutationFn: async (id: string) => unwrap(await clientFor(inst).DELETE("/api/v1/oauth/clients/{id}", { params: { path: { id } } })),
     onSettled: async () => {
-      await queryClient.invalidateQueries({ queryKey: qk.oauthClients });
-      await queryClient.invalidateQueries({ queryKey: qk.tokens });
+      await invalidateFor(inst, qk.oauthClients);
+      await invalidateFor(inst, qk.tokens);
     },
   });
 }
