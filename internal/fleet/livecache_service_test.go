@@ -2,8 +2,12 @@ package fleet_test
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -38,6 +42,15 @@ func TestLiveBudgetAndOfflineCache(t *testing.T) {
 	h := newForwardHarness(t, ctx, "1.2.0", "1.2.3", fast)
 	slow := &slowAPI{delay: 3 * time.Second}
 	slowID := addMember(t, ctx, h, "1.2.1", slow)
+	// both connections are up and reported their health (a reconnect during the slow call would end it and ask again)
+	waitFor(t, ctx, "instances ready", func() bool {
+		for _, id := range []string{h.id, slowID} {
+			if st, _, connected, ok := h.ctrl.Lookup(id); !ok || !connected || st.Health == nil {
+				return false
+			}
+		}
+		return true
+	})
 	op, _ := fleet.LiveOpByID("get-uptime-overview")
 	caller := fleet.Caller{Actor: "alice", Scopes: []authz.Scope{authz.ScopeUptimeRead}}
 
@@ -80,4 +93,81 @@ func TestLiveBudgetAndOfflineCache(t *testing.T) {
 		string(got[0].Body) != `{"ok":true}` || got[0].AsOf.IsZero() {
 		t.Fatalf("offline %+v", got)
 	}
+}
+
+// TestLiveLocalBudget: the controller's own entry goes through the live cache and the budget like an instance. A slow
+// local call never holds up a fast instance: the instance answers within the budget, the local entry is pending and
+// its call goes on after the request ended; after a local write the old local answer comes back stale.
+func TestLiveLocalBudget(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+	defer cancel()
+	h := newForwardHarness(t, ctx, "1.2.0", "1.2.3", &stubAPI{})
+	op, _ := fleet.LiveOpByID("get-analytics-summary")
+	caller := fleet.Caller{Actor: "alice", Scopes: []authz.Scope{authz.ScopeAnalyticsRead}}
+	p := authz.Principal{Kind: authz.PrincipalSession, UserID: "u1",
+		Grants: []authz.Grant{{Scope: authz.ScopeAnalyticsRead, Kind: authz.KindAll, ID: "*"}}}
+	rights := fleet.LocalRights(p, "https://npme.example")
+	var calls atomic.Int32
+	slowLocal := func(fctx context.Context) (json.RawMessage, string) {
+		n := calls.Add(1)
+		select {
+		case <-time.After(3 * time.Second):
+		case <-fctx.Done():
+			return nil, "canceled"
+		}
+		return json.RawMessage(fmt.Sprintf(`{"local":%d}`, n)), ""
+	}
+
+	// one request as the get-fleet-live handler makes it: the local entry and the instances in parallel
+	reqCtx, endReq := context.WithCancel(ctx)
+	start := time.Now()
+	var local fleet.LiveEntry
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		local = h.svc.LiveLocal(reqCtx, op, "/api/v1/analytics/summary?range=24h", nil, rights, slowLocal)
+	}()
+	remote := h.svc.Live(reqCtx, op, "all", op.Path, url.Values{"range": {"24h"}}, nil, caller)
+	wg.Wait()
+	endReq() // the request is over; the local call must go on
+	if el := time.Since(start); el > fleet.DefaultLiveBudget+time.Second {
+		t.Fatalf("live request took %v", el)
+	}
+	if len(remote) != 1 || remote[0].State != fleet.ListOnline || string(remote[0].Body) != `{"ok":true}` || remote[0].Stale {
+		t.Fatalf("remote %+v", remote)
+	}
+	if local.ID != fleet.LocalLiveID || local.State != fleet.ListPending || local.Body != nil || local.Error != "" {
+		t.Fatalf("local %+v", local)
+	}
+	// the local call fills the cache in the background: the next request gets it at once, without a second call
+	waitFor(t, ctx, "local answer cached", func() bool {
+		e := h.svc.LiveLocal(ctx, op, "/api/v1/analytics/summary?range=24h", nil, rights, slowLocal)
+		return string(e.Body) == `{"local":1}` && !e.Stale && e.State == fleet.ListOnline
+	})
+	if n := calls.Load(); n != 1 {
+		t.Fatalf("local called %d times", n)
+	}
+	// another principal (a token limited to one host) never gets this answer
+	limited := authz.Principal{Kind: authz.PrincipalToken, UserID: "u1", TokenID: "t1",
+		Grants: []authz.Grant{{Scope: authz.ScopeAnalyticsRead, Kind: authz.KindHost, ID: "h1"}}}
+	if fleet.LocalRights(limited, "https://npme.example") == rights {
+		t.Fatal("a resource-limited token shares the session's fingerprint")
+	}
+
+	// a write on this instance ends the fresh time: the old answer comes back stale while the new call runs
+	writes := h.svc.LocalWrites(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusCreated) }))
+	writes.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/api/v1/hosts", nil))
+	start = time.Now()
+	e := h.svc.LiveLocal(ctx, op, "/api/v1/analytics/summary?range=24h", nil, rights, slowLocal)
+	if el := time.Since(start); el > fleet.DefaultLiveBudget+time.Second {
+		t.Fatalf("stale local took %v", el)
+	}
+	if string(e.Body) != `{"local":1}` || !e.Stale || e.AsOf.IsZero() || e.State != fleet.ListOnline {
+		t.Fatalf("after a write %+v", e)
+	}
+	waitFor(t, ctx, "new local answer", func() bool {
+		e := h.svc.LiveLocal(ctx, op, "/api/v1/analytics/summary?range=24h", nil, rights, slowLocal)
+		return string(e.Body) == `{"local":2}` && !e.Stale
+	})
 }

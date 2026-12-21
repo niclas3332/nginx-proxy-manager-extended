@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -17,6 +18,8 @@ const DefaultNoticeDebounce = time.Second
 type Notices struct {
 	debounce time.Duration
 	c        chan struct{}
+	// fired runs at every signal (the controller's own live answers become old); nil = nothing.
+	fired atomic.Pointer[func()]
 
 	mu      sync.Mutex
 	pending map[string]struct{}
@@ -46,10 +49,20 @@ func (n *Notices) Mark(ops ...string) {
 	}
 }
 
+// onFire sets the function that runs at every signal, outside every lock. A nil Notices ignores it.
+func (n *Notices) onFire(f func()) {
+	if n != nil {
+		n.fired.Store(&f)
+	}
+}
+
 func (n *Notices) fire() {
 	n.mu.Lock()
 	n.timer = nil
 	n.mu.Unlock()
+	if f := n.fired.Load(); f != nil {
+		(*f)()
+	}
 	select {
 	case n.c <- struct{}{}:
 	default:

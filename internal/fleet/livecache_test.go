@@ -88,8 +88,14 @@ func TestLiveCacheBudget(t *testing.T) {
 	var wg sync.WaitGroup
 	var fast, slow liveResult
 	wg.Add(2)
-	go func() { defer wg.Done(); fast = lc.get(context.Background(), deadline, testReq("fast", authz.ScopeAnalyticsRead), rights) }()
-	go func() { defer wg.Done(); slow = lc.get(context.Background(), deadline, testReq("slow", authz.ScopeAnalyticsRead), rights) }()
+	go func() {
+		defer wg.Done()
+		fast = lc.get(context.Background(), deadline, testReq("fast", authz.ScopeAnalyticsRead), rights)
+	}()
+	go func() {
+		defer wg.Done()
+		slow = lc.get(context.Background(), deadline, testReq("slow", authz.ScopeAnalyticsRead), rights)
+	}()
 	wg.Wait()
 	if el := time.Since(start); el > time.Second {
 		t.Fatalf("the slow instance held the answer for %v", el)

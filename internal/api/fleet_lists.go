@@ -310,7 +310,8 @@ func registerFleetLists(h huma.API, d Deps, root *rootHandler) {
 			"(per instance, operation, query and the caller's rights): a fresh answer (15 s, slow-changing operations up to 10 min) is served without asking the instance, " +
 			"else the call waits at most 1.5 s: an instance that has not answered by then gets its last answer with stale true and as_of, or state pending " +
 			"without one (its fetch goes on, 5 s per instance, analytics 15 s; ask again in about 2 s). An offline instance gets its last answer with stale true. " +
-			"Writes through the controller and change notices of the instance end the fresh time early. Every query parameter " +
+			"Writes through the controller and change notices of the instance end the fresh time early. On a controller the local entry goes through the same cache " +
+			"and budget (keyed by the caller's whole principal; writes and changes on the controller end its fresh time). Every query parameter " +
 			"except instance, cursors and dimension (and ip for get-threat-address, its {ip} path parameter) is passed to the operation. Remote instances run it with the caller's scopes on all resources. " +
 			"An instance of another npme version is not asked when the query has filter conditions (filter) or a traffic class (traffic): its entry has error instance_outdated.",
 	}, OpMeta{}, func(ctx context.Context, in *fleetLiveInput) (*fleetEntriesOutput, error) {
@@ -378,12 +379,11 @@ func registerFleetLists(h huma.API, d Deps, root *rootHandler) {
 			if len(q) > 0 {
 				target += "?" + q.Encode()
 			}
-			local = &fleetEntryBody{ID: localInstance, Name: localName(ctx, d), State: fleet.ListOnline}
+			local = &fleetEntryBody{}
 			wg.Add(1)
 			go func() { // in parallel with the instances: the answer waits for the slowest, never for the sum
 				defer wg.Done()
-				body, code := localCall(ctx, root, in.r, p, target)
-				local.Body, local.Error = fleetJSON(body), code
+				*local = localLive(ctx, d, root, in.r, p, op, target, nil, remote)
 			}()
 		}
 		var entries []fleet.LiveEntry
@@ -442,12 +442,11 @@ func registerFleetLists(h huma.API, d Deps, root *rootHandler) {
 		var local *fleetEntryBody
 		var wg sync.WaitGroup
 		if sel == "all" || sel == localInstance {
-			local = &fleetEntryBody{ID: localInstance, Name: localName(ctx, d), State: fleet.ListOnline}
+			local = &fleetEntryBody{}
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				b, code := localCallBody(ctx, root, in.r, p, op.Path, body)
-				local.Body, local.Error = fleetJSON(b), code
+				*local = localLive(ctx, d, root, in.r, p, op, op.Path, body, remote)
 			}()
 		}
 		var entries []fleet.LiveEntry
@@ -463,6 +462,41 @@ func registerFleetLists(h huma.API, d Deps, root *rootHandler) {
 		}
 		return out, nil
 	})
+}
+
+// localLive is this instance's entry of a live operation (body nil = GET). On a controller whose caller sees the
+// instances (remote) it goes through the live cache like an instance (fleet.Service.LiveLocal: fresh answer, else at
+// most the live budget, then stale or pending while the call goes on), keyed by the caller's whole principal and the
+// request facts that change the answer, so a slow local query never holds up the other instances' entries. Else
+// it runs now.
+func localLive(ctx context.Context, d Deps, root *rootHandler, outer *http.Request, p authz.Principal, op fleet.LiveOp,
+	target string, body []byte, remote bool) fleetEntryBody {
+	name := localName(ctx, d)
+	if !remote {
+		b, code := localCallBody(ctx, root, outer, p, target, body)
+		return fleetEntryBody{ID: localInstance, Name: name, State: fleet.ListOnline, Error: code, Body: fleetJSON(b)}
+	}
+	// the call may outlive the request (it fills the cache): it keeps only what it needs of the request
+	base := BaseURL(ctx)
+	rp, admin := adminRequestFrom(ctx)
+	call := &http.Request{Header: http.Header{}}
+	if outer != nil {
+		call.RemoteAddr = outer.RemoteAddr
+		if ua := outer.Header.Get("User-Agent"); ua != "" {
+			call.Header.Set("User-Agent", ua)
+		}
+	}
+	rights := fleet.LocalRights(p, base, rp.ID, rp.Origin)
+	e := d.Fleet.LiveLocal(ctx, op, target, body, rights, func(fctx context.Context) (json.RawMessage, string) {
+		fctx = WithBaseURL(fctx, base)
+		if admin {
+			fctx = WithAdminRequest(fctx, rp.ID, rp.Origin)
+		}
+		return localCallBody(fctx, root, call, p, target, body)
+	})
+	b := liveEntryBody(e)
+	b.ID, b.Name = localInstance, name
+	return b
 }
 
 // liveEntryBody is the answer entry of a live entry of an instance.

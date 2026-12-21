@@ -1005,6 +1005,8 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	apiHandler = notices.Middleware(apiHandler)
 	// a successful write of status pages or uptime monitors starts a status feed run in 2 s (controller only)
 	apiHandler = fleet.StatusWrites(apiHandler, fleetSvc.StatusChanged)
+	// a successful write on this instance ends the controller's own fresh live answers (fleet live cache)
+	apiHandler = fleetSvc.LocalWrites(apiHandler)
 	// requests of the fleet controller reach the REST API with the admin socket's body limit
 	fleetSvc.SetAPI(bodyLimit(apiHandler))
 	tools, err := mcpserver.BuildCatalog(humaAPI)

@@ -61,6 +61,9 @@ type liveReq struct {
 	target string // "http://fleet" + path + "?" + encoded query (sorted keys)
 	body   []byte // nil = GET
 	caller Caller
+	// fetch, when set, answers the request in place of liveCacheOptions.fetch (the controller's own entry: an
+	// in-process call of its REST API).
+	fetch func(ctx context.Context) (json.RawMessage, string)
 }
 
 // liveResult is what a lookup gives one entry of the answer.
@@ -93,12 +96,12 @@ type liveEntry struct {
 
 // liveFlight is the running fetch of one key. Its result fields are written before done is closed.
 type liveFlight struct {
-	done  chan struct{}
-	gen   uint64 // the instance generation it started in
-	seq   uint64 // start order of the fetches
-	body  json.RawMessage
-	err   string
-	at    time.Time
+	done chan struct{}
+	gen  uint64 // the instance generation it started in
+	seq  uint64 // start order of the fetches
+	body json.RawMessage
+	err  string
+	at   time.Time
 }
 
 type liveInst struct {
@@ -163,6 +166,22 @@ func rightsFingerprint(scopes []authz.Scope, preset string) string {
 	s = slices.Compact(s)
 	sum := sha256.Sum256([]byte(strings.Join(s, ",") + "|" + preset))
 	return hex.EncodeToString(sum[:16])
+}
+
+// LocalRights is the rights fingerprint of the controller's own live answers: the caller's whole principal (kind,
+// user, token, root token and every grant with its resource, because the local call runs with resource grants too)
+// and extra, the request facts that change the answer (base URL, admin origin). Two callers share the controller's
+// cached answers only with the same fingerprint.
+func LocalRights(p authz.Principal, extra ...string) string {
+	g := make([]string, 0, len(p.Grants))
+	for _, gr := range p.Grants {
+		g = append(g, string(gr.Scope)+"\x1f"+string(gr.Kind)+"\x1f"+gr.ID)
+	}
+	slices.Sort(g)
+	g = slices.Compact(g)
+	parts := append([]string{string(p.Kind), p.UserID, p.TokenID, p.RootTokenID, strings.Join(g, "\x1e")}, extra...)
+	sum := sha256.Sum256([]byte(strings.Join(parts, "\x1d")))
+	return "local:" + hex.EncodeToString(sum[:16])
 }
 
 // liveKey is the cache key of r for the rights fingerprint.
@@ -260,7 +279,7 @@ func (lc *liveCache) get(ctx context.Context, deadline time.Time, r liveReq, rig
 	lc.mu.Lock()
 	if lc.closed {
 		lc.mu.Unlock()
-		body, code := lc.o.fetch(ctx, r)
+		body, code := lc.doFetch(ctx, r)
 		return liveResult{body: body, err: code, asOf: now, result: CacheMiss}
 	}
 	e := lc.entryLocked(key, r)
@@ -348,12 +367,20 @@ func (lc *liveCache) flightLocked(e *liveEntry, sem chan struct{}) *liveFlight {
 		if sem != nil {
 			defer func() { <-sem }()
 		}
-		body, code := lc.o.fetch(in.ctx, r)
+		body, code := lc.doFetch(in.ctx, r)
 		f.body, f.err, f.at = body, code, lc.o.now()
 		lc.finish(key, in, f)
 		close(f.done)
 	}()
 	return f
+}
+
+// doFetch runs r: its own fetch (the controller's entry) or the instance fetch.
+func (lc *liveCache) doFetch(ctx context.Context, r liveReq) (json.RawMessage, string) {
+	if r.fetch != nil {
+		return r.fetch(ctx)
+	}
+	return lc.o.fetch(ctx, r)
 }
 
 // finish stores the result of f in its entry unless the entry has newer data, the entry is gone or the instance was

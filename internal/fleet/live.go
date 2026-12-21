@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -182,10 +183,7 @@ func (s *Service) live(ctx context.Context, op LiveOp, sel string, path string, 
 		}
 		out = append(out, LiveEntry{ID: st.ID, Name: st.Name})
 	}
-	var deadline time.Time
-	if noBudget, _ := ctx.Value(noBudgetKey{}).(bool); !noBudget {
-		deadline = time.Now().Add(s.o.LiveBudget)
-	}
+	deadline := s.liveDeadline(ctx)
 	var wg sync.WaitGroup
 	for i := range out {
 		e := &out[i]
@@ -237,6 +235,82 @@ func (s *Service) live(ctx context.Context, op LiveOp, sel string, path string, 
 	}
 	wg.Wait()
 	return out
+}
+
+// liveDeadline is the end of the live budget of a call with ctx; zero with WithoutLiveBudget.
+func (s *Service) liveDeadline(ctx context.Context) time.Time {
+	if noBudget, _ := ctx.Value(noBudgetKey{}).(bool); noBudget {
+		return time.Time{}
+	}
+	return time.Now().Add(s.o.LiveBudget)
+}
+
+// LocalLiveID is the instance key of the controller's own answers in the live cache (instance IDs are UUIDs).
+const LocalLiveID = "local"
+
+// LiveLocal answers the controller's own entry of a live operation through the live cache, like an instance: a
+// fresh answer at once, else fetch runs (one per key at a time, at most op.Timeout, on a context of the cache, never
+// of the request) and the call waits at most the live budget (WithoutLiveBudget: until it ends); after that the
+// entry gets the last answer (Stale) or state pending and the fetch goes on and fills the cache. target is the
+// request path with its encoded query, body the JSON body of a POST operation (nil = GET), rights the caller's
+// fingerprint (LocalRights). fetch must not use the request's context. Without the live cache (no controller side)
+// fetch runs at once with ctx. The entry has ID LocalLiveID and no name.
+func (s *Service) LiveLocal(ctx context.Context, op LiveOp, target string, body []byte, rights string,
+	fetch func(ctx context.Context) (json.RawMessage, string)) LiveEntry {
+	e := LiveEntry{ID: LocalLiveID, State: ListOnline}
+	if s == nil || s.lc == nil {
+		e.Body, e.Error = fetch(ctx)
+		return e
+	}
+	run := func(ctx context.Context) (json.RawMessage, string) {
+		ctx, cancel := context.WithTimeout(ctx, op.Timeout)
+		defer cancel()
+		return fetch(ctx)
+	}
+	req := liveReq{inst: LocalLiveID, op: op, target: target, body: body, fetch: run}
+	res := s.lc.get(ctx, s.liveDeadline(ctx), req, rights)
+	e.Body, e.Error, e.Stale, e.AsOf = res.body, res.err, res.stale, res.asOf
+	if res.pending {
+		e.State = ListPending
+	}
+	return e
+}
+
+// LocalWrites marks the controller's own live answers old after a successful write through the REST API (not dry
+// runs, not the read operations with a body and not the fleet live calls), so the next live call runs them again.
+func (s *Service) LocalWrites(next http.Handler) http.Handler {
+	if s == nil || s.lc == nil {
+		return next
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet, http.MethodHead, http.MethodOptions:
+			next.ServeHTTP(w, r)
+			return
+		}
+		if dry, _ := strconv.ParseBool(r.URL.Query().Get("dry_run")); dry || liveReadPath(r.URL.Path) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		sw := &statusWriter{ResponseWriter: w}
+		next.ServeHTTP(sw, r)
+		if sw.status >= 200 && sw.status < 300 {
+			s.lc.invalidate(LocalLiveID)
+		}
+	})
+}
+
+// liveReadPath reports whether a POST on path only reads: the fleet live calls and the live operations with a body.
+func liveReadPath(path string) bool {
+	if strings.HasPrefix(path, "/api/v1/fleet/live/") {
+		return true
+	}
+	for _, op := range LivePostOps {
+		if op.Path == path {
+			return true
+		}
+	}
+	return false
 }
 
 // presetOf is the rights preset the instance gives this controller (from its health report; "" when unknown).

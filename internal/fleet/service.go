@@ -132,16 +132,25 @@ func NewService(o ServiceOptions) *Service {
 				return s.liveOne(ctx, r.op.Timeout, r.inst, r.target, r.body, r.caller)
 			},
 			connected: func(id string) bool {
+				if id == LocalLiveID {
+					return true
+				}
 				_, _, connected, ok := c.Lookup(id)
 				return ok && connected
 			},
 			known: func(id string) bool {
+				if id == LocalLiveID {
+					return true
+				}
 				_, _, _, ok := c.Lookup(id)
 				return ok
 			},
 			now: o.Now, maxBytes: o.LiveCacheBytes, metrics: o.CacheMetrics, log: o.Log,
 		})
 		c.live.Store(s.lc)
+		// a change on the controller itself (the lists its services mark) ends its own fresh live answers, like a
+		// changed notice of an instance
+		o.Notices.onFire(func() { s.lc.invalidate(LocalLiveID) })
 	}
 	return s
 }
