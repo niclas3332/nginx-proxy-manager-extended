@@ -1,4 +1,5 @@
 import { Badge } from "../../components/ui/badge";
+import { scenarioLabel } from "../rules/model";
 import { Table, TBody, TD, TH, THead, TR } from "../../components/ui/table";
 import { formatDateTime, formatRelative } from "../../lib/format";
 import { countryName } from "../analytics/isoNumeric";
@@ -85,7 +86,7 @@ export function DecisionsTable({
               </TD>
               <TD className="hidden max-w-56 text-[13px] lg:table-cell">
                 <span className="block truncate" title={r.scenario}>
-                  {r.scenario}
+                  {scenarioLabel(r.scenario)}
                 </span>
               </TD>
               <TD className="hidden text-[13px] sm:table-cell">

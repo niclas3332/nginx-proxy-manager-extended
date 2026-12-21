@@ -41,6 +41,7 @@ var LiveOps = []LiveOp{
 	{"list-uptime-incidents", "/api/v1/uptime/incidents", liveTimeout},
 	{"get-uptime-overview", "/api/v1/uptime/overview", liveTimeout},
 	{"get-scanner-status", "/api/v1/scanner/status", liveTimeout},
+	{"get-scanner-rules", "/api/v1/scanner/rules", liveTimeout},
 	{"list-scanner-blocks", "/api/v1/scanner/blocks", liveTimeout},
 	{"check-ip-block", "/api/v1/scanner/check", liveTimeout},
 	{"list-crowdsec-decisions", "/api/v1/crowdsec/decisions", liveTimeout},

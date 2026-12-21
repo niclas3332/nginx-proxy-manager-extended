@@ -33,6 +33,7 @@ import {
 import {
   formFieldErrors,
   hasField,
+  hasLimits,
   hasSnippetSection,
   newCertBody,
   sourceOf,
@@ -45,6 +46,8 @@ import {
 import { AccessSection } from "./sections/AccessSection";
 import { AppSection } from "./sections/AppSection";
 import { GeneralSection } from "./sections/GeneralSection";
+import { HoneypotFields } from "./sections/HoneypotFields";
+import { LimitsSection } from "./sections/LimitsSection";
 import { LocationsSection } from "./sections/LocationsSection";
 import { NetworkSection } from "./sections/NetworkSection";
 import { PrivacySection } from "./sections/PrivacySection";
@@ -356,6 +359,8 @@ export function HostForm({
 
   const k = kind;
   const http = k !== "stream";
+  // A honeypot has no access list, network, profiles, privacy or snippet (the API refuses them).
+  const trap = k === "honeypot";
 
   return (
     <form
@@ -405,6 +410,7 @@ export function HostForm({
           <LocationsSection form={form} canSnippets={canSnippets} />
         )}
         {k === "redirect" && <RedirectSection form={form} />}
+        {trap && <HoneypotFields form={form} certificates={certs.data ?? []} />}
         {k === "stream" && <StreamSection form={form} />}
         {k === "site" && (
           <SiteSection
@@ -427,14 +433,15 @@ export function HostForm({
             certsError={certs.isError}
           />
         )}
-        {http && (
+        {http && !trap && (
           <AccessSection form={form} accessLists={accessLists.data ?? []} />
         )}
-        <NetworkSection form={form} networks={networks.data ?? []} />
+        {!trap && <NetworkSection form={form} networks={networks.data ?? []} />}
+        {hasLimits(k) && <LimitsSection form={form} kind={k} />}
         {k === "proxy" && (
           <ProfilesSection form={form} profiles={profiles.data ?? []} />
         )}
-        {http && k !== "admin" && (
+        {http && k !== "admin" && !trap && (
           <PrivacySection form={form} globalLevel={analytics.data?.privacy} />
         )}
         {canSnippets && hasSnippetSection(k) && <SnippetSection form={form} />}

@@ -1,6 +1,7 @@
 import {
   Ban,
   Boxes,
+  Bug,
   Cable,
   CornerUpRight,
   FileCodeCorner,
@@ -62,5 +63,11 @@ export const kindMeta: Record<
     icon: Gauge,
     description:
       "Shows a public status page of your uptime monitors under your own domain.",
+  },
+  honeypot: {
+    label: "Honeypot",
+    icon: Bug,
+    description:
+      "A trap domain you never link anywhere: any request to it bans the address at once on all instances.",
   },
 };

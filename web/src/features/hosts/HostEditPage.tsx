@@ -184,6 +184,7 @@ const newTitle: Record<Kind, string> = {
   app: "New app host",
   admin: "New admin host",
   status: "New status page host",
+  honeypot: "New honeypot host",
 };
 
 /**

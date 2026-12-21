@@ -12,14 +12,22 @@ import { useFleetShare } from "../fleet/api";
 import { useInstance, type InstanceRef } from "../fleet/instance";
 import { useFleetInstances, useSelection } from "../fleet/lists";
 import { RunsOnField, useDefaultRunsOn } from "../fleet/RunsOn";
+import { isHostnameEntry } from "../rules/model";
 import { useAddAllowEntry, type AllowAdded } from "./api";
 
-/** Toast of an allow-list add: the CrowdSec result, or its error as a warning. */
+/** Toast of an allow-list add: the resolved addresses of a host name, the CrowdSec result, or its error as a warning. */
 function allowedToast(r: AllowAdded) {
   const base = r.added ? "Allowed" : "Already allowed";
-  if (r.crowdsec?.error) toast({ title: base, description: `${r.entry.cidr}. ${r.crowdsec.error}`, tone: "warn" });
-  else if (r.crowdsec) toast({ title: `${base}. CrowdSec blocks removed: ${r.crowdsec.deleted}.`, description: r.entry.cidr });
-  else toast({ title: base, description: r.entry.cidr });
+  const name = r.entry.hostname || r.entry.cidr;
+  if (r.entry.hostname) {
+    const addrs = r.resolved ?? [];
+    const what = addrs.length > 0 ? `${name} resolves to ${addrs.join(", ")}.` : `${name} did not resolve yet; npme tries again every 5 minutes.`;
+    toast({ title: base, description: what, tone: addrs.length > 0 ? undefined : "warn" });
+    return;
+  }
+  if (r.crowdsec?.error) toast({ title: base, description: `${name}. ${r.crowdsec.error}`, tone: "warn" });
+  else if (r.crowdsec) toast({ title: `${base}. CrowdSec blocks removed: ${r.crowdsec.deleted}.`, description: name });
+  else toast({ title: base, description: name });
 }
 
 /** The instances the fleet allow list reaches besides this controller (get-fleet-share allow_list); null = not loaded. */
@@ -67,7 +75,7 @@ function AllowForm({ cidr, create, onDone }: { cidr: string; create: boolean; on
         setEmpty(v === "");
         if (v === "") return;
         add.mutate(
-          { cidr: v, fleet: where === "fleet", instance: target },
+          { target: isHostnameEntry(v) ? { hostname: v } : { cidr: v }, fleet: where === "fleet", instance: target },
           {
             onSuccess: (r) => {
               allowedToast(r);
@@ -79,12 +87,12 @@ function AllowForm({ cidr, create, onDone }: { cidr: string; create: boolean; on
     >
       {create && (
         <FormField
-          label="Address or range"
+          label="Address, range or host name"
           required
-          error={empty ? "Enter an IP address or range." : errors.cidr}
-          help="One IPv4 or IPv6 address, or a range in CIDR notation without host bits (for example 198.51.100.0/24)."
+          error={empty ? "Enter an IP address, a range or a host name." : (errors.cidr ?? errors.hostname)}
+          help="One IPv4 or IPv6 address, a range in CIDR notation without host bits (for example 198.51.100.0/24), or a host name such as a dynamic-DNS name: npme resolves it every 5 minutes and never blocks its addresses."
         >
-          <Input autoFocus mono maxLength={64} placeholder="198.51.100.7" value={value} onChange={(e) => setValue(e.target.value)} />
+          <Input autoFocus mono maxLength={253} placeholder="198.51.100.7 or home.example.org" value={value} onChange={(e) => setValue(e.target.value)} />
         </FormField>
       )}
       {canFleet && (
@@ -106,7 +114,7 @@ function AllowForm({ cidr, create, onDone }: { cidr: string; create: boolean; on
         </FormField>
       )}
       {create && where === "one" && <RunsOnField value={target} onChange={setTarget} />}
-      <ProblemAlert problem={problem} fields={create ? ["cidr"] : []} />
+      <ProblemAlert problem={problem} fields={create ? ["cidr", "hostname"] : []} />
       <DialogFooter>
         <DialogClose asChild>
           <Button variant="secondary">Cancel</Button>
@@ -120,7 +128,7 @@ function AllowForm({ cidr, create, onDone }: { cidr: string; create: boolean; on
 }
 
 const description =
-  "npme never blocks an address on the allow list: the scanner blocker releases its blocks at once (a range within about 10 seconds), and while CrowdSec is on npme removes the CrowdSec decisions of exactly this address or range.";
+  "npme never blocks or limits an address on the allow list: the scanner blocker releases its blocks at once (a range within about 10 seconds), and while CrowdSec is on npme removes the CrowdSec decisions of exactly this address or range.";
 
 /** Adds an address or range to an allow list (Allow list tab "Add"); create mode, see AllowForm. */
 export function AllowDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (o: boolean) => void }) {

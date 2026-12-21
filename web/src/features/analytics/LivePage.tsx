@@ -1,15 +1,17 @@
 import { BarChart3, Pause, Play, Radio, RotateCw, TriangleAlert } from "lucide-react";
-import { useId, useState } from "react";
+import { useId, useMemo, useState } from "react";
 import { EmptyState } from "../../components/EmptyState";
 import { PageHeader } from "../../components/PageHeader";
 import { ProblemAlert } from "../../components/ProblemAlert";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
+import { Table, TBody, TD, TH, THead, TR } from "../../components/ui/table";
 import { cn } from "../../lib/cn";
 import { formatNumber } from "../../lib/format";
 import { useCan } from "../auth/useMe";
 import { useRunsOnTargets } from "../fleet/RunsOn";
 import { selectionRef, useFleetInstances, useSelection, type Selection } from "../fleet/lists";
+import { limitBadge } from "../rules/model";
 import { refusedHelp, refusedLabel } from "../threats/labels";
 import { liveParams, type FleetRequest } from "./api";
 import { useBlockState, type BlockIndex } from "./blockState";
@@ -95,7 +97,7 @@ function LiveRow({ r, onOpen, showInstance, blocks }: { r: FleetRequest; onOpen:
           <span className="block truncate">
             {r.blocked && (
               <span className="mr-1.5 rounded-full bg-danger-soft px-1.5 py-px font-sans text-[11px] font-medium text-danger" title={refusedHelp[r.blocked]}>
-                Refused: {refusedLabel(r.blocked)}
+                {limitBadge(r.blocked) ?? `Refused: ${refusedLabel(r.blocked)}`}
               </span>
             )}
             {r.path}
@@ -149,6 +151,50 @@ function TrafficSegments({ state, onChange }: { state: AnalyticsState; onChange:
       </div>
       {state.traffic === "" && <span className="text-xs text-muted">As set in Settings → Analytics (own traffic hidden unless you changed it)</span>}
     </div>
+  );
+}
+
+/** "Limited in this stream": per domain the rows a request rate (429) or a connection limit (503) refused. */
+function LimitedTable({ rows, showInstance }: { rows: FleetRequest[]; showInstance: boolean }) {
+  const list = useMemo(() => {
+    const m = new Map<string, { domain: string; instance: string; rate: number; conn: number }>();
+    for (const r of rows) {
+      if (r.blocked !== "rate" && r.blocked !== "conn") continue;
+      const k = `${r._instance ?? "local"}|${r.domain}`;
+      const e = m.get(k) ?? { domain: r.domain === "_" ? domainLabel("_") : r.domain, instance: r._instanceName ?? "", rate: 0, conn: 0 };
+      if (r.blocked === "rate") e.rate++;
+      else e.conn++;
+      m.set(k, e);
+    }
+    return [...m.entries()].sort((a, b) => b[1].rate + b[1].conn - (a[1].rate + a[1].conn));
+  }, [rows]);
+  if (list.length === 0) return null;
+  return (
+    <section aria-labelledby="limited-title" className="space-y-2">
+      <h2 id="limited-title" className="text-[15px] font-semibold">
+        Limited in this stream
+      </h2>
+      <Table>
+        <THead>
+          <tr>
+            <TH>Domain</TH>
+            {showInstance && <TH>Instance</TH>}
+            <TH className="text-right">Rate limited (429)</TH>
+            <TH className="text-right">Upstream full (503)</TH>
+          </tr>
+        </THead>
+        <TBody>
+          {list.map(([k, e]) => (
+            <TR key={k}>
+              <TD className="max-w-64 truncate font-mono text-[13px]">{e.domain}</TD>
+              {showInstance && <TD className="max-w-32 truncate text-[13px]">{e.instance}</TD>}
+              <TD className="text-right text-[13px] tabular-nums">{formatNumber(e.rate)}</TD>
+              <TD className="text-right text-[13px] tabular-nums">{formatNumber(e.conn)}</TD>
+            </TR>
+          ))}
+        </TBody>
+      </Table>
+    </section>
   );
 }
 
@@ -278,6 +324,7 @@ function LiveView({
           </ul>
         )}
       </div>
+      <LimitedTable rows={live.rows} showInstance={showInstance} />
       <RequestDetail request={open?.r ?? null} now={open?.at ?? 0} onClose={() => setOpen(null)} blocks={blocks} />
     </div>
   );

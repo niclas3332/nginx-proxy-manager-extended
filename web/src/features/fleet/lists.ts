@@ -58,6 +58,7 @@ const livePaths = {
   "list-uptime-incidents": "/api/v1/uptime/incidents",
   "get-uptime-overview": "/api/v1/uptime/overview",
   "get-scanner-status": "/api/v1/scanner/status",
+  "get-scanner-rules": "/api/v1/scanner/rules",
   "list-scanner-blocks": "/api/v1/scanner/blocks",
   "check-ip-block": "/api/v1/scanner/check",
   "list-crowdsec-decisions": "/api/v1/crowdsec/decisions",

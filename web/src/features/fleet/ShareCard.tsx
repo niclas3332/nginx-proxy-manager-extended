@@ -117,7 +117,7 @@ const statusLabel: Record<NonNullable<FleetShare["status"]>[number]["status"], {
 
 const sameSet = (a: string[], b: string[]) => a.length === b.length && a.every((x) => b.includes(x));
 
-function ShareForm({ share }: { share: FleetShare }) {
+function ShareForm({ share, title }: { share: FleetShare; title?: string }) {
   const update = useUpdateFleetShare(share.kind, share.id);
   const saved = { mode: share.mode, instances: share.instances ?? [] };
   const [draft, setDraft] = useState<{ mode: ShareMode; instances: string[] } | null>(null);
@@ -145,7 +145,7 @@ function ShareForm({ share }: { share: FleetShare }) {
   return (
     <Card>
       <CardHeader
-        title="Share with instances"
+        title={title ?? "Share with instances"}
         description={`Instances get a read-only copy of this ${label}. They cannot change or delete it; you change it here and the copy follows at the next sync.`}
       />
       <CardContent className="space-y-4">
@@ -232,15 +232,15 @@ function ShareForm({ share }: { share: FleetShare }) {
 }
 
 /**
- * "Share with instances" of a local controller object. Shows nothing unless this is a controller with at least one
+ * "Share with instances" (or title) of a local controller object. Shows nothing unless this is a controller with at least one
  * instance, the object is local (not under /i/:instance) and the caller has settings:write plus the kind's write
  * scope on all resources; then it also makes no request.
  */
-export function ShareCard({ kind, id }: { kind: ShareKind; id: string }) {
+export function ShareCard({ kind, id, title }: { kind: ShareKind; id: string; title?: string }) {
   const allowed = useShareAllowed(kind);
   const share = useFleetShare(kind, id, allowed);
   if (!allowed) return null;
   if (share.isError) return <ProblemAlert problem={toProblem(share.error)} />;
   if (!share.data) return null;
-  return <ShareForm key={share.data.id} share={share.data} />;
+  return <ShareForm key={share.data.id} share={share.data} title={title} />;
 }

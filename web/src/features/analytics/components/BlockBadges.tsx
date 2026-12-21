@@ -18,13 +18,14 @@ import { BlockDialog } from "../../scanner/BlockDialog";
 import { blockReasonLabel, refusedHelp, refusedLabel, sourceNames } from "../../threats/labels";
 import { invalidateBlockState, type BlockSource, type IPBlock, type UAMatch } from "../blockState";
 import { validAddress } from "../conds";
+import { limitBadge } from "../../rules/model";
 
 /** "Refused: <reason>" of a request a blocking check refused (row field blocked); nothing for an empty value. */
 export function RefusedBadge({ blocked }: { blocked: string }) {
   if (!blocked) return null;
   return (
     <Badge tone="danger" className="px-1.5" title={refusedHelp[blocked] ?? `Refused by ${refusedLabel(blocked)}`}>
-      Refused: {refusedLabel(blocked)}
+      {limitBadge(blocked) ?? `Refused: ${refusedLabel(blocked)}`}
     </Badge>
   );
 }
@@ -130,7 +131,7 @@ function Menu({ ip, info }: { ip: string; info?: IPBlock }) {
         description="The scanner blocker releases this address from its next request on, and its scanner score starts from zero. A range block that covers it is released as a whole. With the CrowdSec machine login, npme also removes the CrowdSec decisions of exactly this address."
         confirmLabel="Unblock"
         onConfirm={async () => {
-          for (const s of active) await unblock.mutateAsync(String(s.id));
+          for (const s of active) await unblock.mutateAsync({ id: String(s.id), fleet: s.kind === "fleet" });
           toast({ title: "Address unblocked", description: ip });
           await invalidateBlockState(qc);
         }}

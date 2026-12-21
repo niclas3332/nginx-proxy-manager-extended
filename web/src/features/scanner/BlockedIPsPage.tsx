@@ -43,6 +43,10 @@ import { AllowListTab } from "./AllowListTab";
 import { BlockDialog } from "./BlockDialog";
 import { CrowdSecTab } from "./CrowdSecTab";
 import { IPCheck } from "./IPCheck";
+import { useFleetRules, useScannerRules, type RulesView } from "../rules/api";
+import { HoneypotList } from "../rules/HoneypotCard";
+import { reasonLabel } from "../rules/model";
+import { ShareCard } from "../fleet/ShareCard";
 
 type State = "active" | "released";
 type Tab = State | "crowdsec" | "allow";
@@ -156,7 +160,29 @@ function Ends({ b, state }: { b: ScannerBlock; state: State }) {
       </span>
     );
   }
-  return b.expires_at ? <span title={formatDateTime(b.expires_at)}>{formatRelative(b.expires_at)}</span> : <span className="text-muted">until unblocked</span>;
+  if (b.expires_at) return <span title={formatDateTime(b.expires_at)}>{formatRelative(b.expires_at)}</span>;
+  // A honeypot host that bans forever: its blocks have no end.
+  if (/^(fleet:)?honeypot:/.test(b.reason)) return <span title="Until unblocked by hand">Permanent</span>;
+  return <span className="text-muted">until unblocked</span>;
+}
+
+/** The honeypot hosts with their hits (Rules → Honeypot hosts has the switch); nothing while there is none. */
+function Honeypots({ all }: { all: boolean }) {
+  const inst = useInstance();
+  const fleet = useFleetInstances();
+  const one = useScannerRules(!all);
+  const many = useFleetRules(all);
+  const views: Tagged<RulesView>[] = all ? (many.query.data ?? []) : one.data ? [{ ...one.data, _instance: inst, _instanceName: fleet.nameOf(inst) }] : [];
+  if (!views.some((v) => (v.honeypots ?? []).length > 0)) return null;
+  return (
+    <section aria-labelledby="honeypots-title" className="space-y-2">
+      <h2 id="honeypots-title" className="text-[15px] font-semibold">
+        Honeypots
+      </h2>
+      <p className="text-[13px] text-muted">Any request to a honeypot domain bans the address at once on all instances. Its blocks show the reason Honeypot below.</p>
+      <HoneypotList views={views} showInstance={all} />
+    </section>
+  );
 }
 
 /**
@@ -176,30 +202,42 @@ function CrowdSecNote({ addresses, parts }: { addresses: number; parts?: { name:
 /** Whether CrowdSec is on per instance ("local" or the instance ID); instances without an answer are not listed. */
 type CrowdSecOn = Map<string, boolean>;
 
-/** crowdsec null = not known (rows of several instances): the text names the case. */
+/**
+ * crowdsec null = not known (rows of several instances): the text names the case. A fleet block row is ended on the
+ * fleet controller (by its ID, on every instance); a managed instance cannot release it.
+ */
 function UnblockButton({ b, crowdsec }: { b: ScannerBlock; crowdsec: boolean | null }) {
   const unblock = useUnblockIP();
+  // The fleet controller ends a fleet block by its ID (also a row of another instance); a managed instance cannot.
+  const controller = useFleetInstances().query.data?.role === "controller";
+  if (b.fleet && !controller) {
+    return (
+      <Button variant="secondary" size="sm" disabled title="Managed by the fleet controller: end it there.">
+        Managed by the fleet controller
+      </Button>
+    );
+  }
   return (
     <ConfirmDialog
       trigger={
-        <Button variant="secondary" size="sm" aria-label={`Unblock ${b.ip}`}>
-          {b.fleet ? "Unblock (all instances)" : "Unblock"}
+        <Button variant="secondary" size="sm" aria-label={b.fleet ? `Unblock ${b.ip} on all instances` : `Unblock ${b.ip}`}>
+          {b.fleet ? "Unblock on all instances" : "Unblock"}
         </Button>
       }
-      title={`Unblock ${b.ip}?`}
+      title={b.fleet ? `Unblock ${b.ip} on all instances?` : `Unblock ${b.ip}?`}
       description={
         b.fleet
-          ? "This is a fleet block: unblocking ends it here at once and on every instance at the next sync."
+          ? "This is a fleet block. This controller ends it now and every instance releases it at its next sync."
           : crowdsec !== false
           ? "The scanner blocker releases this address from its next request on, and its scanner score starts from zero. With the CrowdSec machine login, npme also removes the CrowdSec decisions of exactly this address; other CrowdSec bans stay, check the CrowdSec tab."
           : "nginx answers this address again from its next request on, and its scanner score starts from zero."
       }
-      confirmLabel="Unblock"
+      confirmLabel={b.fleet ? "Unblock on all instances" : "Unblock"}
       onConfirm={() =>
-        unblock.mutateAsync(b.id).then((r) => {
+        unblock.mutateAsync({ id: b.id, fleet: b.fleet }).then((r) => {
           if (r.crowdsec?.error) toast({ title: "Address unblocked", description: `${b.ip}. ${r.crowdsec.error}`, tone: "warn" });
           else if (r.crowdsec) toast({ title: `Unblocked. CrowdSec blocks removed: ${r.crowdsec.deleted}.`, description: b.ip });
-          else toast({ title: "Address unblocked", description: b.ip });
+          else toast({ title: b.fleet ? "Fleet block ended" : "Address unblocked", description: b.ip });
         })
       }
       pending={unblock.isPending}
@@ -213,15 +251,30 @@ type BlockRow = ScannerBlock & { _instance: InstanceRef; _instanceName?: string 
 /** Unblock and Allow of one row: rights and the request follow the row's instance (InstanceProvider of the row). */
 function BlockActions({ b, crowdsec, readOnly }: { b: BlockRow; crowdsec: boolean | null; readOnly: boolean }) {
   const can = useCan();
-  const inst = useInstance();
-  const fleet = useFleetInstances();
-  if (readOnly) return null;
-  // a fleet block ends only on the fleet controller itself: other instances answer 409 fleet_managed
-  const canEnd = !b.fleet || (inst === null && fleet.query.data?.role === "controller");
+  // A fleet block is ended on this controller, so an offline instance does not stop it.
+  if (readOnly && !b.fleet) return null;
   return (
     <span className="inline-flex gap-2">
-      {can("scanner:write", "*") && canEnd && <UnblockButton b={b} crowdsec={crowdsec} />}
-      {can("settings:write", "*") && <AllowButton cidr={b.ip} />}
+      {can("scanner:write", "*") && <UnblockButton b={b} crowdsec={crowdsec} />}
+      {can("settings:write", "*") && !readOnly && <AllowButton cidr={b.ip} />}
+    </span>
+  );
+}
+
+/** The reason badges of a block: "Fleet" for a fleet copy, then the reason ("Manual", "Rule: Host sweep", …). */
+function ReasonBadges({ b }: { b: ScannerBlock }) {
+  const inner = b.fleet ? b.reason.replace(/^fleet:/, "") : b.reason;
+  const label = b.fleet && !inner.startsWith("honeypot:") ? reasonLabel(inner === "manual" ? "manual" : `rule:${inner}`) : reasonLabel(inner);
+  return (
+    <span className="mt-1 flex flex-wrap gap-1">
+      {b.fleet && (
+        <Badge tone="accent" title="A fleet block: it applies on every instance of the fleet and ends on the fleet controller.">
+          Fleet
+        </Badge>
+      )}
+      <Badge tone={blockOrigin(b).auto ? "warn" : "neutral"} title={b.reason}>
+        {label}
+      </Badge>
     </span>
   );
 }
@@ -274,9 +327,7 @@ function BlocksTable({
               <span className="block truncate font-mono text-[13px]" title={b.ip}>
                 {b.ip}
               </span>
-              <Badge tone={blockOrigin(b).auto ? "warn" : "neutral"} className="mt-1">
-                {blockOrigin(b).label}
-              </Badge>
+              <ReasonBadges b={b} />
             </TD>
             {showInstance && (
               <TD className="max-w-32">
@@ -325,7 +376,7 @@ const noBlocks = (state: State) =>
     <EmptyState
       icon={<ShieldCheck />}
       title="No blocked addresses"
-      description="An address is blocked when it asks for well-known weak paths like /.env or /wp-login.php often enough, or when you block it by hand."
+      description="An address is blocked when the blocking rules count enough hits (see Rules), or when you block it by hand."
     />
   ) : (
     <EmptyState icon={<ShieldBan />} title="No released blocks" description="Unblocked and expired blocks are kept here for 90 days." />
@@ -719,7 +770,7 @@ function BlockedIPs({ all }: { all: boolean }) {
   const header = (
     <PageHeader
       title="Blocked IPs"
-      description="Addresses that probe for weak spots like /.env or /wp-login.php are blocked on all hosts except the admin host. nginx closes their connections without an answer."
+      description="Addresses the blocking rules catch (see Rules) or that you block by hand are blocked on all hosts except the admin host. nginx closes their connections without an answer."
       actions={
         allowed &&
         canWrite && (
@@ -757,6 +808,7 @@ function BlockedIPs({ all }: { all: boolean }) {
         {!all && crowdsecOn && <CrowdSecNote addresses={crowdsec.data?.addresses ?? 0} />}
         {all && cs.on.length > 0 && <CrowdSecNote addresses={cs.addresses} parts={cs.on.map((x) => ({ name: x._instanceName, addresses: x.addresses }))} />}
         <IPCheck all={all} />
+        <Honeypots all={all} />
         <section aria-label="Blocks">
           <div className="mb-4 flex items-center gap-2">
             <Tabs value={tab} onValueChange={(v) => setSp((p) => { const n = new URLSearchParams(p); if (v === "active") n.delete("state"); else n.set("state", v); return n; }, { replace: true })}>
@@ -788,7 +840,12 @@ function BlockedIPs({ all }: { all: boolean }) {
           ) : tab === "allow" ? (
             <AllowListTab />
           ) : all && tab === "active" ? (
-            <AllInstancesBlocks canWrite={canWrite} hostNames={hostNames} crowdsec={cs.byInstance} />
+            <>
+              <AllInstancesBlocks canWrite={canWrite} hostNames={hostNames} crowdsec={cs.byInstance} />
+              <div className="mt-6">
+                <ShareCard kind="fleet_blocks" id="fleet_blocks" title="Share the fleet blocks" />
+              </div>
+            </>
           ) : all ? (
             <AllInstancesHistory hostNames={hostNames} />
           ) : (

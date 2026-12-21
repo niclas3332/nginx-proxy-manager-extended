@@ -11,6 +11,7 @@ export const kinds = [
   "app",
   "admin",
   "status",
+  "honeypot",
 ] as const;
 export type Kind = (typeof kinds)[number];
 
@@ -64,6 +65,8 @@ export type HostFormValues = {
     previews: boolean;
   };
   app: { app_id: string; websockets: boolean; previews: boolean };
+  /** Kind honeypot: what it answers and how long a hit bans the address. */
+  honeypot: { response: HoneypotResponse; ban: HoneypotBan };
   /** POST /api/deploy of this host accepts deploys (kinds proxy, site, app and dead; needs a certificate). */
   deploy_endpoint: boolean;
   snippet: string;
@@ -98,7 +101,40 @@ export type HostFormValues = {
   security_headers: SecurityHeaders;
   /** Every request is checked by the CrowdSec AppSec component first (proxy, site and app hosts). */
   crowdsec_appsec: boolean;
+  /** DoS limits (proxy, site and app hosts; upstream only proxy and app). Numbers are input text. */
+  limits: {
+    rate: LimitValues & { burst: string };
+    upstream_concurrency: LimitValues;
+    conn_per_address: LimitValues;
+  };
 };
+
+export type HoneypotResponse = "close" | "not_found" | "it_works";
+export type HoneypotBan = "scanner" | "forever";
+
+export type LimitMode = "inherit" | "off" | "own";
+export type LimitValues = { mode: LimitMode; value: string };
+
+/** Kinds with DoS limits. */
+export function hasLimits(kind: Kind): boolean {
+  return kind === "proxy" || kind === "site" || kind === "app";
+}
+
+/** Kinds with the upstream concurrency limit (a site has no upstream). */
+export function hasUpstreamLimit(kind: Kind): boolean {
+  return kind === "proxy" || kind === "app";
+}
+
+type HostLimit = { mode?: LimitMode; value?: number; burst?: number } | undefined;
+
+const limitForm = (l: HostLimit): LimitValues => ({ mode: l?.mode ?? "inherit", value: l?.mode === "own" && l.value ? String(l.value) : "" });
+
+/** One limit for the API: inherit is left out (omitted means inherit). */
+function limitBody(l: LimitValues, burst?: string): { mode: LimitMode; value?: number; burst?: number } | undefined {
+  if (l.mode === "inherit") return undefined;
+  if (l.mode === "off") return { mode: "off" };
+  return { mode: "own", value: Number(l.value.trim()) || 0, ...(burst !== undefined ? { burst: Number(burst.trim()) || 0 } : {}) };
+}
 
 export type SecurityHeaders = "none" | "basic" | "strict";
 
@@ -196,6 +232,7 @@ export function toForm(
       websockets: ap?.websockets ?? true,
       previews: ap?.previews ?? (!h && k === "app" && previews),
     },
+    honeypot: { response: h?.honeypot?.response ?? "close", ban: h?.honeypot?.ban ?? "scanner" },
     deploy_endpoint: h?.deploy_endpoint ?? false,
     snippet: h?.snippet ?? "",
     access_list_id: h?.access_list_id ?? "",
@@ -223,6 +260,11 @@ export function toForm(
     privacy: h?.privacy ?? "",
     security_headers: h?.security_headers ?? "none",
     crowdsec_appsec: h?.crowdsec_appsec ?? false,
+    limits: {
+      rate: { ...limitForm(h?.limits?.rate), burst: h?.limits?.rate?.mode === "own" ? String(h.limits.rate.burst ?? 0) : "" },
+      upstream_concurrency: limitForm(h?.limits?.upstream_concurrency),
+      conn_per_address: limitForm(h?.limits?.conn_per_address),
+    },
   };
 }
 
@@ -233,30 +275,32 @@ export function toForm(
 export function toBody(v: HostFormValues, canSnippets = true): HostInput {
   const snippet = (s: string) => (canSnippets ? s : "");
   const stream = v.kind === "stream";
-  const custom = v.network.mode === "custom";
+  // A honeypot has no snippet, access list, own network or force-HTTPS/HSTS (the API refuses them) and always full privacy.
+  const honeypot = v.kind === "honeypot";
+  const custom = !honeypot && v.network.mode === "custom";
   const previewHost =
     (v.kind === "site" && v.site.previews) ||
     (v.kind === "app" && v.app.previews);
   const body: HostInput = {
     name: v.name.trim(),
     kind: v.kind,
-    snippet: snippet(v.snippet),
+    snippet: honeypot ? "" : snippet(v.snippet),
     network: {
       // A new preview host sends an empty mode (the server stores local, Ruling T11-1).
-      mode: previewHost && v.network.mode === "local" ? "" : v.network.mode,
+      mode: honeypot ? "everyone" : previewHost && v.network.mode === "local" ? "" : v.network.mode,
       ...(custom && {
         network_ids: v.network.network_ids,
         cidrs: v.network.cidrs,
       }),
       deny: v.network.deny,
     },
-    privacy: stream ? "" : v.privacy,
+    privacy: stream ? "" : honeypot ? "full" : v.privacy,
   };
   if (!stream) {
     body.domains = v.domains;
-    body.access_list_id = v.access_list_id;
+    body.access_list_id = honeypot ? "" : v.access_list_id;
     body.certificate_id = v.certificate_id;
-    body.tls = { ...v.tls };
+    body.tls = honeypot ? { ...v.tls, force_https: false, hsts: false, hsts_subdomains: false } : { ...v.tls };
   }
   // Omitted means none.
   if (hasSecurityHeaders(v.kind) && v.security_headers !== "none")
@@ -265,6 +309,13 @@ export function toBody(v: HostFormValues, canSnippets = true): HostInput {
   if (hasSecurityHeaders(v.kind) && v.crowdsec_appsec) body.crowdsec_appsec = true;
   if (hasDeployEndpoint(v.kind))
     body.deploy_endpoint = previewHost ? false : v.deploy_endpoint;
+  if (hasLimits(v.kind)) {
+    const rate = limitBody(v.limits.rate, v.limits.rate.burst);
+    const upstream = hasUpstreamLimit(v.kind) ? limitBody(v.limits.upstream_concurrency) : undefined;
+    const conn = limitBody(v.limits.conn_per_address);
+    if (rate || upstream || conn)
+      body.limits = { ...(rate && { rate }), ...(upstream && { upstream_concurrency: upstream }), ...(conn && { conn_per_address: conn }) };
+  }
   if (v.profiles === "none") body.proxy_profile_ids = [];
   else if (v.profiles === "pick") body.proxy_profile_ids = v.proxy_profile_ids;
 
@@ -299,6 +350,8 @@ export function toBody(v: HostFormValues, canSnippets = true): HostInput {
     body.site = { ...v.site, previews: v.site.previews || undefined };
   } else if (v.kind === "app") {
     body.app = { ...v.app, previews: v.app.previews || undefined };
+  } else if (honeypot) {
+    body.honeypot = { ...v.honeypot };
   } else if (stream) {
     const s = v.stream;
     body.stream = {
@@ -411,6 +464,8 @@ export function targetOf(
       return "this admin UI";
     case "status":
       return "this status page";
+    case "honeypot":
+      return "a trap: any request bans the address";
   }
 }
 
@@ -463,6 +518,9 @@ export function hasField(
   canSnippets: boolean,
 ): boolean {
   const stream = kind === "stream";
+  // A honeypot form shows name, domains, certificate, HTTP/2 and its own two fields only.
+  if (kind === "honeypot")
+    return /^honeypot\.(response|ban)$/.test(name) || ["name", "domains", "certificate_id", "tls.http2", "new_cert.challenge", "new_cert.dns_credential_id"].includes(name);
   if ((kind === "site" || kind === "app") && name === `${kind}.previews`)
     return true;
   if (
@@ -484,6 +542,8 @@ export function hasField(
   if (name === "privacy") return kind !== "admin";
   if (name === "deploy_endpoint") return hasDeployEndpoint(kind);
   if (name === "security_headers" || name === "crowdsec_appsec") return hasSecurityHeaders(kind);
+  if (/^limits\.(rate|conn_per_address)\.(value|burst|mode)$/.test(name)) return hasLimits(kind);
+  if (/^limits\.upstream_concurrency\.(value|mode)$/.test(name)) return hasUpstreamLimit(kind);
   if (name.startsWith("tls.")) return kind !== "admin";
   if (name === "new_cert.challenge" || name === "new_cert.dns_credential_id") return kind !== "admin";
   if (kind === "site") return name === "site.site_id";

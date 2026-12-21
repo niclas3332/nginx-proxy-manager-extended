@@ -1,4 +1,5 @@
 import { ShieldCheck } from "lucide-react";
+import { scenarioLabel } from "../rules/model";
 import { useMemo, useState, type ReactNode } from "react";
 import { Link } from "react-router";
 import { EmptyState } from "../../components/EmptyState";
@@ -263,7 +264,7 @@ function CrowdSecContent() {
   }));
   const scenarioItems = (merged?.scenarios ?? []).map((s) => ({
     value: s.scenario,
-    label: s.scenario,
+    label: scenarioLabel(s.scenario),
   }));
   const mapItems: TopItem[] = (merged?.countries ?? []).map((c) => ({
     key: c.country,
@@ -342,6 +343,7 @@ function CrowdSecContent() {
               />
               <CardContent className="space-y-3">
                 <WorldMap
+                  unit={{ one: "ban", many: "bans" }}
                   items={mapItems}
                   state={{
                     ...DEFAULT_STATE,
@@ -370,7 +372,7 @@ function CrowdSecContent() {
                 title="Top scenarios"
                 rows={merged.scenarios.map((s) => ({
                   key: s.scenario,
-                  label: s.scenario,
+                  label: scenarioLabel(s.scenario),
                   count: s.count,
                 }))}
               />

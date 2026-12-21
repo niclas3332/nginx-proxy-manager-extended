@@ -59,7 +59,19 @@ type Hover = { name: string; requests: number; x: number; y: number };
  * World map of the requests per country (Equal Earth projection). Hover or focus shows the numbers; a click on a
  * country with requests filters by it (again: removes the filter).
  */
-export function WorldMap({ items, state, onChange }: { items: TopItem[]; state: AnalyticsState; onChange: (next: AnalyticsState) => void }) {
+export function WorldMap({
+  items,
+  state,
+  onChange,
+  unit = { one: "request", many: "requests" },
+}: {
+  items: TopItem[];
+  state: AnalyticsState;
+  onChange: (next: AnalyticsState) => void;
+  /** What the numbers count (tooltip, labels, legend); default requests. */
+  unit?: { one: string; many: string };
+}) {
+  const word = (n: number) => (n === 1 ? unit.one : unit.many);
   const shapes = useQuery({ queryKey: qk.worldAtlas, queryFn: loadShapes, staleTime: Infinity, gcTime: Infinity });
   const box = useRef<HTMLDivElement>(null);
   const [hover, setHover] = useState<Hover | null>(null);
@@ -91,7 +103,7 @@ export function WorldMap({ items, state, onChange }: { items: TopItem[]; state: 
   return (
     <div>
       <div ref={box} className="relative">
-        <svg viewBox={`0 0 ${width} ${height}`} className="block h-auto w-full" role="group" aria-label="Requests per country on a world map">
+        <svg viewBox={`0 0 ${width} ${height}`} className="block h-auto w-full" role="group" aria-label={`${unit.many[0].toUpperCase()}${unit.many.slice(1)} per country on a world map`}>
           {countries.map((c, idx) => {
             const n = c.code ? (counts.get(c.code) ?? 0) : 0;
             const active = !!c.code && isValue(state, "country") === c.code;
@@ -107,7 +119,7 @@ export function WorldMap({ items, state, onChange }: { items: TopItem[]; state: 
                 tabIndex={clickable ? 0 : undefined}
                 role={clickable ? "button" : undefined}
                 aria-pressed={clickable ? active : undefined}
-                aria-label={clickable ? `${countryName(c.code!)}: ${formatNumber(n)} requests` : undefined}
+                aria-label={clickable ? `${countryName(c.code!)}: ${formatNumber(n)} ${word(n)}` : undefined}
                 onPointerMove={(e) => onPointer(c, e)}
                 onPointerLeave={() => setHover(null)}
                 onFocus={() => onFocus(c)}
@@ -123,7 +135,9 @@ export function WorldMap({ items, state, onChange }: { items: TopItem[]; state: 
             className="pointer-events-none absolute z-10 -translate-x-1/2 -translate-y-full rounded-md border border-line bg-surface px-2.5 py-1.5 text-xs whitespace-nowrap shadow-md"
             style={{ left: hover.x, top: hover.y - 10 }}
           >
-            <p className="font-medium tabular-nums">{formatNumber(hover.requests)} requests</p>
+            <p className="font-medium tabular-nums">
+              {formatNumber(hover.requests)} {word(hover.requests)}
+            </p>
             <p className="text-muted">{hover.name}</p>
           </div>
         )}
@@ -138,7 +152,7 @@ export function WorldMap({ items, state, onChange }: { items: TopItem[]; state: 
           {steps.map((_, i) => (
             <span key={i} className="h-2.5 w-4 first:rounded-l-sm last:rounded-r-sm" style={{ background: stepFill(i) }} />
           ))}
-          {formatNumber(max)} requests
+          {formatNumber(max)} {word(max)}
         </span>
       </div>
     </div>

@@ -88,12 +88,17 @@ export function useBlockIP() {
   });
 }
 
-/** Releases an active block on the current instance (also its CrowdSec decisions, so the CrowdSec lists refetch too). */
+/**
+ * Releases an active block on the current instance (also its CrowdSec decisions, so the CrowdSec lists refetch too).
+ * fleet: the row is a fleet block; it is ended on this controller by its ID, on every instance.
+ */
 export function useUnblockIP() {
   const inst = useInstance();
   return useMutation({
-    mutationFn: async (id: string) => unwrap(await clientFor(inst).DELETE("/api/v1/scanner/blocks/{id}", { params: { path: { id } } })),
-    onSettled: () => Promise.all([invalidateScanner(inst), invalidateFor(inst, ["crowdsec"])]),
+    mutationFn: async ({ id, fleet }: { id: string; fleet?: boolean }) =>
+      unwrap(await clientFor(fleet ? null : inst).DELETE("/api/v1/scanner/blocks/{id}", { params: { path: { id } } })),
+    onSettled: (_d, _e, v) =>
+      Promise.all([invalidateScanner(inst), invalidateFor(inst, ["crowdsec"]), v.fleet && inst !== null ? invalidateScanner(null) : undefined]),
   });
 }
 
@@ -126,7 +131,7 @@ export async function saveScannerSettings(body: ScannerSettingsInput, instance: 
   try {
     unwrap(await clientFor(instance).PUT("/api/v1/settings/scanner", { body }));
   } finally {
-    await Promise.all([invalidateFor(instance, qk.scannerSettings), invalidateFor(instance, qk.scannerStatus)]);
+    await Promise.all([invalidateFor(instance, qk.scannerSettings), invalidateFor(instance, qk.scanner)]);
   }
 }
 
@@ -149,14 +154,17 @@ export const allowListKey = [...qk.scanner, "allow-list"] as const;
 const invalidateAllow = (inst: InstanceRef) =>
   Promise.all([invalidateScanner(inst), invalidateFor(inst, qk.scannerSettings), invalidateFor(inst, ["crowdsec"])]);
 
+/** One allow-list entry: an address or CIDR, or a host name whose addresses are never blocked. */
+export type AllowTarget = { cidr: string } | { hostname: string };
+
 /**
- * Adds an address or range to an allow list: fleet true = the fleet allow list of this controller (always this
- * instance), else the local list of instance.
+ * Adds an address, range or host name to an allow list: fleet true = the fleet allow list of this controller (always
+ * this instance), else the local list of instance.
  */
 export function useAddAllowEntry() {
   return useMutation({
-    mutationFn: async ({ cidr, fleet, instance }: { cidr: string; fleet: boolean; instance: InstanceRef }) =>
-      unwrap(await clientFor(fleet ? null : instance).POST("/api/v1/scanner/allow-list", { body: fleet ? { cidr, fleet } : { cidr } })),
+    mutationFn: async ({ target, fleet, instance }: { target: AllowTarget; fleet: boolean; instance: InstanceRef }) =>
+      unwrap(await clientFor(fleet ? null : instance).POST("/api/v1/scanner/allow-list", { body: fleet ? { ...target, fleet } : target })),
     onSettled: (_d, _e, v) => invalidateAllow(v.fleet ? null : v.instance),
   });
 }
@@ -165,8 +173,8 @@ export function useAddAllowEntry() {
 export function useRemoveAllowEntry() {
   const inst = useInstance();
   return useMutation({
-    mutationFn: async ({ cidr, fleet }: { cidr: string; fleet: boolean }) =>
-      unwrap(await clientFor(inst).DELETE("/api/v1/scanner/allow-list", { params: { query: fleet ? { cidr, fleet } : { cidr } } })),
+    mutationFn: async ({ target, fleet }: { target: AllowTarget; fleet: boolean }) =>
+      unwrap(await clientFor(inst).DELETE("/api/v1/scanner/allow-list", { params: { query: fleet ? { ...target, fleet } : target } })),
     onSettled: () => invalidateAllow(inst),
   });
 }

@@ -1,6 +1,7 @@
 import { ArrowDown, ArrowUp, MoreHorizontal, Pencil, Plus, RefreshCw, Trash2, Waypoints } from "lucide-react";
 import { useState } from "react";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
+import { CopyButton } from "../../components/CopyButton";
 import { EmptyState } from "../../components/EmptyState";
 import { FormField } from "../../components/FormField";
 import { ProblemAlert } from "../../components/ProblemAlert";
@@ -30,8 +31,10 @@ import {
   type Fleet,
   type FleetInstance,
 } from "./api";
+import { useFleetInstances, type SelectorInstance } from "./lists";
 import { diskUnknown, healthProblems, stateLabel, stateTone } from "./model";
 import { SettingsCard } from "./SettingsCard";
+import { ShareCard } from "./ShareCard";
 
 function StateCell({ i }: { i: FleetInstance }) {
   return (
@@ -177,7 +180,64 @@ function SharedObjectsCard({ instances }: { instances: FleetInstance[] }) {
   );
 }
 
+/** One address with a copy button. */
+function Addr({ value, title }: { value: string; title?: string }) {
+  return (
+    <span className="inline-flex items-center gap-0.5">
+      <span className="font-mono text-xs" title={title}>
+        {value}
+      </span>
+      <CopyButton value={value} label={`Copy ${value}`} className="size-6 [&_svg]:size-3.5" />
+    </span>
+  );
+}
+
+/** The addresses of an instance: the peer address the controller saw and the addresses of its URL host. */
+function InstanceAddrs({ addrs }: { addrs: SelectorInstance["addresses"] | undefined }) {
+  if (!addrs) return null;
+  const url = (addrs.url ?? []).filter((a) => a !== addrs.peer);
+  if (!addrs.peer && url.length === 0) return null;
+  return (
+    <div className="mt-1 space-y-0.5 text-xs text-muted">
+      {addrs.peer && (
+        <div className="flex flex-wrap items-center gap-x-1">
+          <Addr value={addrs.peer} title="The address the controller's last connection reached" />
+          <span>seen by the controller</span>
+        </div>
+      )}
+      {url.length > 0 && (
+        <div className="flex flex-wrap items-center gap-x-2">
+          <span>URL:</span>
+          {url.map((a) => (
+            <Addr key={a} value={a} />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** "Controller address as seen by the instances": every address the instances report, with how many see it. */
+function ControllerAddrs({ addrs }: { addrs: { addr: string; instances: number }[] }) {
+  if (addrs.length === 0) return null;
+  return (
+    <div className="space-y-1 rounded-lg border border-line bg-raised/40 px-3.5 py-2.5 text-[13px]">
+      {addrs.map((a) => (
+        <div key={a.addr} className="flex flex-wrap items-center gap-x-1.5">
+          <span className="text-muted">Controller address as seen by the instances:</span>
+          <Addr value={a.addr} />
+          <span className="text-muted">
+            ({a.instances} {a.instances === 1 ? "instance" : "instances"})
+          </span>
+        </div>
+      ))}
+      <p className="text-xs text-muted">Every instance never blocks the controller address it sees, nor the addresses of the other instances.</p>
+    </div>
+  );
+}
+
 export function ControllerView({ fleet }: { fleet: Fleet }) {
+  const selector = useFleetInstances();
   const instances = [...(fleet.controller?.instances ?? [])].sort((a, b) => a.priority - b.priority || a.name.localeCompare(b.name));
   const update = useUpdateInstance();
   const reconnect = useReconnectInstance();
@@ -223,7 +283,10 @@ export function ControllerView({ fleet }: { fleet: Fleet }) {
         />
       ) : (
         <>
-          <div className="flex justify-end">{addButton}</div>
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <ControllerAddrs addrs={fleet.controller?.controller_addresses ?? []} />
+            <div className="ml-auto">{addButton}</div>
+          </div>
           <Table>
             <THead>
               <tr>
@@ -241,9 +304,10 @@ export function ControllerView({ fleet }: { fleet: Fleet }) {
             <TBody>
               {instances.map((i, index) => (
                 <TR key={i.id}>
-                  <TD className="max-w-48">
+                  <TD className="max-w-72">
                     <span className="block truncate font-medium">{i.name}</span>
                     <span className="block text-xs text-muted">Priority {i.priority}</span>
+                    <InstanceAddrs addrs={selector.find(i.id)?.addresses} />
                     {(i.skipped?.length ?? 0) > 0 && (
                       <span className="block text-xs text-warn">
                         {i.skipped?.length} shared item{i.skipped?.length === 1 ? "" : "s"} not taken
@@ -304,6 +368,8 @@ export function ControllerView({ fleet }: { fleet: Fleet }) {
           </Table>
           <SkippedCard instances={instances} />
           <SharedObjectsCard instances={instances} />
+          <ShareCard kind="rules" id="rules" title="Blocking rules" />
+          <ShareCard kind="fleet_blocks" id="fleet_blocks" title="Fleet blocks" />
         </>
       )}
 

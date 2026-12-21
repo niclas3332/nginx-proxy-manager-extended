@@ -4,6 +4,7 @@ import { FormField } from "../../components/FormField";
 import { ProblemAlert } from "../../components/ProblemAlert";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
+import { CopyButton } from "../../components/CopyButton";
 import { Card, CardContent, CardHeader } from "../../components/ui/card";
 import { Select } from "../../components/ui/select";
 import { toast } from "../../components/ui/toast";
@@ -75,6 +76,18 @@ export function ManagedView({ fleet }: { fleet: Fleet }) {
             </Row>
             <Row label="Paired since">{formatDateTime(m.since)}</Row>
             <Row label="Last contact">{m.last_seen ? formatRelative(m.last_seen) : "–"}</Row>
+            <Row label="Controller address">
+              {m.controller_addr ? (
+                <span className="inline-flex items-center gap-1">
+                  <span className="font-mono text-[13px]" title="The address the controller connected from, as this instance saw it. It is never blocked here.">
+                    {m.controller_addr}
+                  </span>
+                  <CopyButton value={m.controller_addr} label="Copy the address" className="size-7" />
+                </span>
+              ) : (
+                "unknown"
+              )}
+            </Row>
           </dl>
           {m.controller_offline && <p className="text-sm text-warn">The controller is offline.</p>}
           {!m.controller_offline && m.only_self_cut && (

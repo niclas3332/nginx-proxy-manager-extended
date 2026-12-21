@@ -238,6 +238,7 @@ export function TLSSection({
   const can = useCan();
   const kind = form.watch("kind");
   const admin = kind === "admin";
+  const honeypot = kind === "honeypot";
   const certId = form.watch("certificate_id");
   const ordering = form.watch("new_cert.on");
   const hsts = form.watch("tls.hsts");
@@ -271,7 +272,9 @@ export function TLSSection({
       description={
         admin
           ? "The admin UI is only served over HTTPS (with HTTP/2 and HSTS). Until the certificate is issued, the address answers 503."
-          : "With a certificate, visitors can use https://. The host stays HTTP-only until the certificate has been issued."
+          : honeypot
+            ? "Use a certificate for this name only: issuing it puts the name into public Certificate Transparency logs, which scanners read. A wildcard certificate does not."
+            : "With a certificate, visitors can use https://. The host stays HTTP-only until the certificate has been issued."
       }
     >
       <Controller
@@ -359,7 +362,17 @@ export function TLSSection({
           </span>
         </p>
       )}
-      {!admin && (
+      {honeypot && (
+        <div className="border-t border-line pt-4">
+          <SwitchField
+            form={form}
+            name="tls.http2"
+            label="HTTP/2"
+            help="Leave on unless a client has problems. A honeypot never redirects to HTTPS and sends no HSTS."
+          />
+        </div>
+      )}
+      {!admin && !honeypot && (
         <div className="space-y-4 border-t border-line pt-4">
           <SwitchField
             form={form}

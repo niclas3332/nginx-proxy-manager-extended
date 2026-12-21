@@ -16,6 +16,7 @@ import {
   FileCode,
   KeyRound,
   LayoutDashboard,
+  ListChecks,
   LogOut,
   Menu,
   Network,
@@ -93,13 +94,20 @@ const nav: { group: string; items: NavItem[] }[] = [
         label: "Proxy profiles",
         icon: SlidersHorizontal,
       },
-      { to: "/blocked-ips", label: "Blocked IPs", icon: ShieldBan },
+    ],
+  },
+  {
+    group: "Security",
+    items: [
       {
         to: "/crowdsec",
         label: "CrowdSec",
         icon: ShieldHalf,
         needs: "crowdsec",
       },
+      { to: "/rules", label: "Rules", icon: ListChecks },
+      { to: "/blocked-ips", label: "Blocked IPs", icon: ShieldBan },
+      { to: "/security", label: "Security", icon: ShieldAlert },
     ],
   },
   {
@@ -108,7 +116,6 @@ const nav: { group: string; items: NavItem[] }[] = [
       { to: "/sites", label: "Sites", icon: FolderUp },
       { to: "/apps", label: "Apps", icon: Boxes },
       { to: "/builds", label: "Builds", icon: Hammer },
-      { to: "/security", label: "Security", icon: ShieldAlert },
     ],
   },
   {
