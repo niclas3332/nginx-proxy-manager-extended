@@ -167,6 +167,7 @@ Only in the image `:fleet-test` (branch `fleet-test`); see [Fleet](README.md#fle
 ### Fixed
 
 - Creating or renaming a DNS credential or certificate to a name that is already taken answers 409 `name_taken` instead of 500.
+
 ## [1.2.0] - 2026-12-19
 
 ### Analytics
