@@ -896,7 +896,10 @@ func (m *Member) keepAllow(ctx context.Context) (map[string]any, error) {
 // the controller's own list (SetOwn, OnAutoAddrs), the list in the allow-list copy (SetShared, the Allow hook), on
 // a managed instance the controller address it saw at the last connect (kv fleet.controller_addr; Refresh after the
 // socket stored a new one) and the addresses of the other instances as this instance sees them on their fleet peer
-// connections (SetPeers, MemberOptions.OnPeerAddrs). The controller address and the peer addresses apply whatever the
+// connections (SetPeers, MemberOptions.OnPeerAddrs); on the controller also its own public address as its instances see
+// it (SetSelf, ControllerOptions.OnSelfAddr: at least two and more than half of the reports, public only), so the
+// owner's requests from the controller's network are own traffic and never blocked on the controller too. The
+// controller address, the self address and the peer addresses apply whatever the
 // controller's rights and share choices are: they are addresses of the fleet's own instances that this instance saw
 // itself on a connection authenticated by the instance's fleet key, not shared entries (Ruling R2).
 type AutoSet struct {
@@ -905,6 +908,7 @@ type AutoSet struct {
 
 	mu                 sync.Mutex
 	own, shared, peers []string
+	self               string
 }
 
 // NewAutoSet returns an AutoSet; Init reads the start state.
@@ -953,12 +957,20 @@ func (a *AutoSet) SetPeers(addrs []string) {
 	a.Refresh()
 }
 
+// SetSelf sets the controller's own public address as its instances see it ("" = none).
+func (a *AutoSet) SetSelf(addr string) {
+	a.mu.Lock()
+	a.self = addr
+	a.mu.Unlock()
+	a.Refresh()
+}
+
 // Refresh applies the union again with the stored controller address (gone after the fleet reset).
 func (a *AutoSet) Refresh() {
 	addr := ControllerAddr(context.Background(), a.repo)
 	a.mu.Lock()
 	defer a.mu.Unlock() // apply in order
 	if a.apply != nil {
-		a.apply(UnionAddrs(a.own, a.shared, a.peers, []string{addr}))
+		a.apply(UnionAddrs(a.own, a.shared, a.peers, []string{addr, a.self}))
 	}
 }

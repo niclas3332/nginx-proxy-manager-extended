@@ -128,24 +128,10 @@ func hostDNSAddress(ctx context.Context, d Deps) string {
 	return ""
 }
 
-// majorityAddr returns the address that at least two instances report and more than half of the reports name, when
-// it is public; else "" (a single report never decides).
+// majorityAddr is fleet.MajorityAddr: the address at least two instances and more than half of the reports name,
+// when it is public; else "".
 func majorityAddr(reports []fleet.ControllerAddress) string {
-	total, best := 0, fleet.ControllerAddress{}
-	for _, r := range reports {
-		total += r.Instances
-		if r.Instances > best.Instances {
-			best = r
-		}
-	}
-	if best.Instances < 2 || best.Instances*2 <= total {
-		return ""
-	}
-	a, err := netip.ParseAddr(best.Addr)
-	if err != nil || !dnscheck.Public(a) {
-		return ""
-	}
-	return a.WithZone("").Unmap().String()
+	return fleet.MajorityAddr(reports)
 }
 
 func boolInt(b bool) int {

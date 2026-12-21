@@ -71,7 +71,8 @@ func newFleet(ctx context.Context, d fleetDeps) *fleet.Service {
 	}
 
 	// The automatic fleet addresses (never banned): the controller's own list of its instances' addresses, the list in
-	// the allow-list copy and, on a managed instance, the controller address it saw at the last connect.
+	// the allow-list copy, on a managed instance the controller address it saw at the last connect and, on the controller,
+	// its own public address as the instances see it.
 	auto := fleet.NewAutoSet(repo, d.scanner.SetFleetAuto)
 	auto.Init(ctx)
 	var ctrl *fleet.Controller // set below, before the controller runs (only it calls Do)
@@ -100,6 +101,8 @@ func newFleet(ctx context.Context, d fleetDeps) *fleet.Service {
 		Repo: repo, Identity: d.identity, Events: d.notify, Audit: d.audit, Now: d.now, Log: d.log,
 		Version: version.Version, Name: name, OfflineDelay: delay, Cache: cache, Probes: probeSink,
 		StatusEntries: entries, StatusUptime: statusUptime, HostWatch: d.hostwatch, OnAutoAddrs: auto.SetOwn,
+		// the controller's own public address as its instances see it (majority) is never blocked and own traffic here too
+		OnSelfAddr: auto.SetSelf,
 		// the union host sweep: the instances' reports and the controller's own go into its scanner
 		Sweep: d.scanner, SweepSelf: d.scanner,
 		Shares: fleet.NewShareSource(fleet.ShareSourceOptions{

@@ -31,6 +31,7 @@ import (
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/audit"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/dnscheck"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/events"
 	fleetstore "github.com/niclas3332/nginx-proxy-manager-extended/internal/fleet/store"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/fleet/transport"
@@ -124,6 +125,10 @@ type ControllerOptions struct {
 	// OnAutoAddrs gets the automatic fleet addresses after every change (nil after the fleet reset); the server sets
 	// scanner.SetFleetAuto. nil = none.
 	OnAutoAddrs func(addrs []string)
+	// OnSelfAddr gets this controller's own public address as its instances see it (MajorityAddr of
+	// ControllerAddresses; "" when they do not agree and after the fleet reset) whenever it changes; the server sets
+	// AutoSet.SetSelf, so the address is never blocked and counts as own traffic here, like on every instance. nil = none.
+	OnSelfAddr func(addr string)
 	// Sweep counts the host sweep reports of the instances together (the scanner's union tracker); SweepSelf gives
 	// this controller's own reports, fed in every SweepEvery (default 5 s) while the role is controller. nil = the
 	// host_sweep notices are dropped (and no own reports are fed).
@@ -182,8 +187,10 @@ type Controller struct {
 
 	// autoMu serializes refreshAuto; autoList is the automatic address list handed out last (guarded by autoMu).
 	// savedAddrs are the instances' addresses of kv fleet.auto_addrs read at Run (guarded by mu).
+	// selfAddr is the address handed to OnSelfAddr last (guarded by autoMu).
 	autoMu     sync.Mutex
 	autoList   []string
+	selfAddr   string
 	savedAddrs map[string]PublicAddrs
 
 	blocks atomic.Pointer[blockSink] // the handler of blocks notices (fleet blocks, set by NewService)
@@ -770,6 +777,7 @@ func (c *Controller) applyHealth(w *worker, h Health) {
 	w.problems = next
 	id, name := w.inst.ID, w.inst.Name
 	c.mu.Unlock()
+	c.refreshSelf()
 	if lc := c.live.Load(); presetChanged && lc != nil {
 		lc.forget(id) // answers made with the old rights are never served again
 	}
@@ -1265,6 +1273,7 @@ func (c *Controller) Remove(ctx context.Context, actor authz.Principal, id strin
 	}
 	c.audit(ctx, actor, "fleet.instance_removed", id, map[string]any{"name": inst.Name, "left": left})
 	c.refreshAuto()
+	c.refreshSelf()
 	c.pushPeersAll()
 	return nil
 }
@@ -1513,6 +1522,7 @@ func sameAutoDoc(a, b autoDoc) bool {
 func (c *Controller) autoReset() {
 	c.autoMu.Lock()
 	c.autoList = nil
+	c.selfAddr = ""
 	c.autoMu.Unlock()
 	c.mu.Lock()
 	c.savedAddrs = nil
@@ -1520,6 +1530,26 @@ func (c *Controller) autoReset() {
 	if c.o.OnAutoAddrs != nil {
 		c.o.OnAutoAddrs(nil)
 	}
+	if c.o.OnSelfAddr != nil {
+		c.o.OnSelfAddr("")
+	}
+}
+
+// refreshSelf hands this controller's public address as its instances see it (MajorityAddr of ControllerAddresses)
+// to OnSelfAddr when it changed. Called after a health report and after an instance was removed; never under c.mu
+// (lock order autoMu → mu, like refreshAuto; OnSelfAddr runs under autoMu, so the changes arrive in order).
+func (c *Controller) refreshSelf() {
+	if c.o.OnSelfAddr == nil {
+		return
+	}
+	c.autoMu.Lock()
+	defer c.autoMu.Unlock()
+	addr := MajorityAddr(c.ControllerAddresses())
+	if addr == c.selfAddr {
+		return
+	}
+	c.selfAddr = addr
+	c.o.OnSelfAddr(addr)
 }
 
 // ControllerAddress is one address the instances report for this controller, with how many instances report it.
@@ -1548,4 +1578,25 @@ func (c *Controller) ControllerAddresses() []ControllerAddress {
 		return out[i].Addr < out[j].Addr
 	})
 	return out
+}
+
+// MajorityAddr returns the address that at least two instances report and more than half of the reports name, when
+// it is public; else "" (a single report never decides). It is the controller's own public address: the DNS records
+// of the controller's hosts point to it and it is one of the controller's automatic fleet addresses (OnSelfAddr).
+func MajorityAddr(reports []ControllerAddress) string {
+	total, best := 0, ControllerAddress{}
+	for _, r := range reports {
+		total += r.Instances
+		if r.Instances > best.Instances {
+			best = r
+		}
+	}
+	if best.Instances < 2 || best.Instances*2 <= total {
+		return ""
+	}
+	a, err := netip.ParseAddr(best.Addr)
+	if err != nil || !dnscheck.Public(a) {
+		return ""
+	}
+	return a.WithZone("").Unmap().String()
 }
