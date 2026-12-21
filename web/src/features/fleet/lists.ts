@@ -102,6 +102,7 @@ const livePaths = {
   "get-scanner-settings": "/api/v1/settings/scanner",
   "get-block-responses": "/api/v1/settings/responses",
   "get-security-settings": "/api/v1/settings/security",
+  "get-lan-address-settings": "/api/v1/settings/lan-addresses",
   "list-oauth-clients": "/api/v1/oauth/clients",
   "list-dns-zones": "/api/v1/dns/zones",
   "list-dns-records": "/api/v1/dns/records",

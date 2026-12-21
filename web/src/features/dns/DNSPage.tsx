@@ -23,6 +23,7 @@ import { instancePath, type InstanceRef } from "../fleet/instance";
 import { useFleetInstances, useSelection, withData, type Tagged } from "../fleet/lists";
 import { deleteDNSRecord, keeperRow, recordOrigin, setDNSRecordProxied, useDNSRecords, useDNSZones, type DNSRecord, type DNSZone } from "./api";
 import { DNSCredentialsCard } from "./DNSCredentialsCard";
+import { LANAddressesCard } from "./LANAddressesCard";
 import { RecordDialog, type ZoneChoice } from "./RecordDialog";
 
 type Row = FleetEntry<DNSRecord>;
@@ -209,6 +210,7 @@ export function DNSPage() {
       />
       <InstanceBanners instances={recsQ.instances} what="DNS records" />
       <DNSCredentialsCard linked={linked} />
+      <LANAddressesCard />
       {zoneErrors.length > 0 && (
         <div role="status" className="mb-4 space-y-1 rounded-lg border border-warn/40 bg-warn-soft px-3.5 py-2.5 text-[13px]">
           {zoneErrors.map((e, i) => (

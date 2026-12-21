@@ -201,11 +201,15 @@ function Addr({ value, title }: { value: string; title?: string }) {
   );
 }
 
-/** The addresses of an instance: the peer address the controller saw and the addresses of its URL host. */
-function InstanceAddrs({ addrs }: { addrs: SelectorInstance["addresses"] | undefined }) {
+/**
+ * The addresses of an instance: the peer address the controller saw, the addresses of its URL host and the LAN
+ * addresses it reports (where its hosts only for the private network point).
+ */
+function InstanceAddrs({ addrs, lan = [] }: { addrs: SelectorInstance["addresses"] | undefined; lan?: string[] | null }) {
   if (!addrs) return null;
   const url = (addrs.url ?? []).filter((a) => a !== addrs.peer);
-  if (!addrs.peer && url.length === 0) return null;
+  const lanList = lan ?? [];
+  if (!addrs.peer && url.length === 0 && lanList.length === 0) return null;
   return (
     <div className="mt-1 space-y-0.5 text-xs text-muted">
       {addrs.peer && (
@@ -219,6 +223,14 @@ function InstanceAddrs({ addrs }: { addrs: SelectorInstance["addresses"] | undef
           <span>URL:</span>
           {url.map((a) => (
             <Addr key={a} value={a} />
+          ))}
+        </div>
+      )}
+      {lanList.length > 0 && (
+        <div className="flex flex-wrap items-center gap-x-2">
+          <span>LAN:</span>
+          {lanList.map((a) => (
+            <Addr key={a} value={a} title="A LAN address the instance reports: hosts only for your network point here" />
           ))}
         </div>
       )}
@@ -316,7 +328,7 @@ export function ControllerView({ fleet }: { fleet: Fleet }) {
                   <TD className="max-w-72">
                     <span className="block truncate font-medium">{i.name}</span>
                     <span className="block text-xs text-muted">Priority {i.priority}</span>
-                    <InstanceAddrs addrs={selector.find(i.id)?.addresses} />
+                    <InstanceAddrs addrs={selector.find(i.id)?.addresses} lan={selector.find(i.id)?.health?.lan_addrs} />
                     {(i.skipped?.length ?? 0) > 0 && (
                       <span className="block text-xs text-warn">
                         {i.skipped?.length} shared item{i.skipped?.length === 1 ? "" : "s"} not taken

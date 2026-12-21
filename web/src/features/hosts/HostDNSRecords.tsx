@@ -22,7 +22,8 @@ import { fleetValue } from "../fleet/fleetPick";
 import { useFleetResolve } from "../fleet/useFleetPick";
 import { ikey, useInstance } from "../fleet/instance";
 import { useFleetInstances } from "../fleet/lists";
-import { publicAddrs } from "./dnsHint";
+import { useNetworks } from "../networks/api";
+import { lanAddrs, networkIsLocal, publicAddrs } from "./dnsHint";
 import type { HostFormApi } from "./sections/fields";
 
 type Opts = { proxied?: boolean; replace?: boolean };
@@ -89,7 +90,10 @@ function ChangeLine({
       break;
     case "unchanged":
       tone = "ok";
-      text = "DNS record is up to date";
+      text =
+        c.reason === "points_already"
+          ? `A record npme did not create already points to ${c.record?.content ?? addr} — nothing to change`
+          : "DNS record is up to date";
       break;
     case "delete":
       text = "Delete npme's record (the domain was removed)";
@@ -115,7 +119,10 @@ function ChangeLine({
   if (!text) return null;
   const Icon = tone === "ok" ? CircleCheck : tone === "warn" ? CircleAlert : CircleDashed;
   const canReplace = mayDelete && c.action === "skip" && (c.reason === "foreign" || c.reason === "other_host");
-  const canProxy = (c.action !== "skip" && c.action !== "delete" && c.action !== "keep") || (canReplace && opts.replace);
+  // a record that points to a private address (a host only for your network) is never proxied: Cloudflare cannot reach it
+  const proxyOff = c.note === "proxy_off_private";
+  const canProxy =
+    !proxyOff && c.reason !== "points_already" && ((c.action !== "skip" && c.action !== "delete" && c.action !== "keep") || (canReplace && opts.replace));
   return (
     <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
       <span className="inline-flex items-center gap-1.5">
@@ -133,6 +140,9 @@ function ChangeLine({
           <Switch id={`${id}-p`} checked={proxied} disabled={disabled} onCheckedChange={(v) => setOpts({ ...opts, proxied: v })} />
           <label htmlFor={`${id}-p`}>Proxied by Cloudflare</label>
         </span>
+      )}
+      {proxyOff && c.action !== "delete" && c.action !== "keep" && (
+        <span className="text-muted">Cloudflare proxy off: Cloudflare cannot reach an address in your network</span>
       )}
     </span>
   );
@@ -181,11 +191,16 @@ export function HostDNSRecords({ form, hostId }: { form: HostFormApi; hostId?: s
     retry: false,
     enabled: allowed,
   });
-  const targets = publicAddrs(
-    (ownAddrs.data?.addresses ?? []).map((a) => a.addr),
-    remote ? [remote.peer] : [],
-    remote?.url,
-  );
+  // a host only private networks may reach points to the LAN address of the instance (the same rule as the server)
+  const nets = useNetworks();
+  const local = networkIsLocal(form.watch("network"), nets.data);
+  const targets = local
+    ? lanAddrs(ownAddrs.data?.lan_addresses)
+    : publicAddrs(
+        (ownAddrs.data?.addresses ?? []).map((a) => a.addr),
+        remote ? [remote.peer] : [],
+        remote?.url,
+      );
   // The user confirms or edits the address; npme never picks one silently (a controller's own address is known only
   // from what the instances report).
   const [typed, setTyped] = useState<string | null>(null);
@@ -336,10 +351,21 @@ export function HostDNSRecords({ form, hostId }: { form: HostFormApi; hostId?: s
       </div>
       {!canWrite && <p className="text-muted">Changing DNS records needs the certs:write permission.</p>}
       {manage && canWrite && !addr && !ownAddrs.isPending && (
-        <p className="text-warn">npme knows no public address of this instance: enter the address the domains should point to.</p>
+        <p className="text-warn">
+          {local
+            ? "This host is only for your network and npme knows no LAN address of this instance: enter the address the domains should point to, or set it on the DNS page (LAN addresses)."
+            : "npme knows no public address of this instance: enter the address the domains should point to."}
+        </p>
       )}
       {manage && canWrite && addr !== "" && targets.length > 0 && !targets.includes(addr) && (
-        <p className="text-muted">This address is not one the fleet reports for {instName}; check it before you save.</p>
+        <p className="text-muted">
+          {local
+            ? `This address is not a LAN address npme knows for ${instName}; check it before you save.`
+            : `This address is not one the fleet reports for ${instName}; check it before you save.`}
+        </p>
+      )}
+      {manage && canWrite && local && (
+        <p className="text-muted">The host is only for your network: its records point to the LAN address and are never proxied by Cloudflare.</p>
       )}
       {manage && canWrite && (
         <ul className="space-y-1">

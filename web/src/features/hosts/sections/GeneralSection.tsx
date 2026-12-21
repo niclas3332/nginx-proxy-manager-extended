@@ -52,7 +52,7 @@ export function GeneralSection({ form, hostId }: { form: HostFormApi; hostId?: s
           )}
         />
       )}
-      {kind !== "stream" && <DomainTargetHint domains={form.watch("domains")} />}
+      {kind !== "stream" && <DomainTargetHint domains={form.watch("domains")} network={form.watch("network")} />}
       {kind !== "stream" && <HostDNSRecords form={form} hostId={hostId} />}
       {hasDeployEndpoint(kind) && <DeployEndpointField form={form} />}
     </Section>

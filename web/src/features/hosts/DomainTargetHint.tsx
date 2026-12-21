@@ -22,7 +22,8 @@ import { fleetIdOf } from "../fleet/fleetPick";
 import { ikey, invalidateFor, useInstance } from "../fleet/instance";
 import { useFleetInstances } from "../fleet/lists";
 import { useFleetOffers, useFleetResolve } from "../fleet/useFleetPick";
-import { publicAddrs, verdictHint, type DNSCheckResult, type Hint } from "./dnsHint";
+import { useNetworks } from "../networks/api";
+import { lanAddrs, networkIsLocal, publicAddrs, verdictHint, type DNSCheckResult, type Hint, type HostNetwork, type LANInfo } from "./dnsHint";
 
 const keyPublic = ["system", "public-addresses"] as const;
 const keySettings = ["settings", "dns-check"] as const;
@@ -149,11 +150,48 @@ function LinkedCloudflare({ links }: { links: { id: string; name: string; missin
   );
 }
 
+/** The address chips of "Point your domain to". */
+function AddrChips({ addrs }: { addrs: string[] }) {
+  return (
+    <>
+      {addrs.map((a) => (
+        <span key={a} className="inline-flex items-center gap-1 rounded bg-surface px-1.5 py-0.5 font-mono text-[12.5px]">
+          <span className="text-muted">{a.includes(":") ? "AAAA" : "A"}</span> {a}
+          <CopyButton value={a} label={`Copy ${a}`} />
+        </span>
+      ))}
+    </>
+  );
+}
+
+/** "Point your domain to" for a host only private networks may reach: the LAN address of the instance. */
+export function LANTarget({ lan }: { lan: LANInfo }) {
+  if (lan.addrs.length > 0)
+    return (
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+        <span className="text-muted">Point your domain to</span>
+        <AddrChips addrs={lan.addrs} />
+        <span className="text-muted">(this server in your network: the host is only for your network)</span>
+      </div>
+    );
+  if (lan.known) return <p className="text-muted">This host is only for your network: point your domain to this server&apos;s LAN address.</p>;
+  return (
+    <p className="text-muted">
+      This host is only for your network: point your domain to this server&apos;s LAN address. npme does not know it — set it on the{" "}
+      <Link to="/dns" className="text-accent hover:underline">
+        DNS
+      </Link>{" "}
+      page (LAN addresses).
+    </p>
+  );
+}
+
 /**
  * Where the host's domains must point and what DNS answers for each of them now. Mounted below the domains of the
- * host form; domains is the form's list.
+ * host form; domains is the form's list, network its network (a host only private networks may reach points to the
+ * instance's LAN address).
  */
-export function DomainTargetHint({ domains }: { domains: string[] }) {
+export function DomainTargetHint({ domains, network }: { domains: string[]; network?: HostNetwork }) {
   const inst = useInstance();
   const client = clientFor(inst);
   const fleet = useFleetInstances();
@@ -177,13 +215,24 @@ export function DomainTargetHint({ domains }: { domains: string[] }) {
     useMemo(() => [...new Set(domains.map((d) => d.trim().toLowerCase()).filter(Boolean))].slice(0, 20), [domains]),
     700,
   );
+  const nets = useNetworks();
+  const mode = network?.mode;
+  const custom = mode === "custom";
+  const networkQuery =
+    mode === "everyone" || mode === "local" || mode === "vpn" || mode === "custom"
+      ? {
+          network: mode,
+          ...(custom && network?.network_ids?.length ? { network_ids: network.network_ids } : {}),
+          ...(custom && network?.cidrs?.length ? { cidrs: network.cidrs } : {}),
+        }
+      : {};
   const check = useQuery({
-    queryKey: ikey(inst, [...keyCheck, names, fleetView]),
+    queryKey: ikey(inst, [...keyCheck, names, fleetView, networkQuery]),
     enabled: names.length > 0,
     queryFn: async () =>
       unwrap(
         await client.GET("/api/v1/hosts/dns-check", {
-          params: { query: { domains: names, ...(fleetView.length ? { addresses: fleetView } : {}) } },
+          params: { query: { domains: names, ...(fleetView.length ? { addresses: fleetView } : {}), ...networkQuery } },
           // the API reads comma-separated lists
           querySerializer: { array: { style: "form", explode: false } },
         }),
@@ -202,19 +251,20 @@ export function DomainTargetHint({ domains }: { domains: string[] }) {
   const links = settings.data?.cloudflare_credentials ?? [];
   // the instance's DNS checks used their Cloudflare budget: the verdicts come from DNS for a few minutes
   const cfPaused = check.data?.notes?.includes("cloudflare_budget") ?? false;
+  // only private networks may reach the host: its domains point to the instance's LAN address
+  const results = check.data?.results ?? [];
+  const local = results.length > 0 ? results.some((r) => r.expect === "lan") : networkIsLocal(network, nets.data);
+  const lan: LANInfo = { addrs: lanAddrs(own.data?.lan_addresses), known: (own.data?.lan_known ?? false) || (check.data?.lan_known ?? false) };
 
   if (own.isPending && names.length === 0) return null;
   return (
     <div className="space-y-2 rounded-lg border border-line bg-raised/40 px-3.5 py-2.5 text-[13px]" aria-live="polite">
-      {target.length > 0 ? (
+      {local ? (
+        !own.isPending && <LANTarget lan={lan} />
+      ) : target.length > 0 ? (
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
           <span className="text-muted">Point your domain to</span>
-          {target.map((a) => (
-            <span key={a} className="inline-flex items-center gap-1 rounded bg-surface px-1.5 py-0.5 font-mono text-[12.5px]">
-              <span className="text-muted">{a.includes(":") ? "AAAA" : "A"}</span> {a}
-              <CopyButton value={a} label={`Copy ${a}`} />
-            </span>
-          ))}
+          <AddrChips addrs={target} />
         </div>
       ) : (
         !own.isPending && (
@@ -243,7 +293,7 @@ export function DomainTargetHint({ domains }: { domains: string[] }) {
                 </li>
               );
             // without a public address the check cannot say "set an A record to …"
-            const h = verdictHint(r, target);
+            const h = verdictHint(r, target, lan);
             const Icon = toneIcon[h.tone];
             return (
               <li key={d} className="flex items-start gap-2">
