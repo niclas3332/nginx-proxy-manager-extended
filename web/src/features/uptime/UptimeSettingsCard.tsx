@@ -15,7 +15,10 @@ import { toast } from "../../components/ui/toast";
 import { fieldErrors, toProblem } from "../../lib/problem";
 import { StaleNote, useStaleGuard } from "../../lib/useStaleGuard";
 import { useCan } from "../auth/useMe";
+import { qk } from "../../api/keys";
+import { FleetSettings, type ApplySpec, type SettingField } from "../fleet/FleetSettings";
 import { useInstance } from "../fleet/instance";
+import { onOff } from "../fleet/settingsOverview";
 import { saveUptimeSettings, useUptimeSettings, type UptimeSettings } from "./api";
 import { icmpSysctl } from "./model";
 
@@ -155,10 +158,40 @@ function SettingsForm({ saved, readOnly }: { saved: UptimeSettings; readOnly: bo
   );
 }
 
-/** Uptime settings on the Settings page: default checks, how long results are kept, and whether ping works. */
-export function UptimeSettingsCard() {
+/** The values of every instance under All; all of them but ping are the same kind of choice on every instance. */
+const fleetFields: SettingField<UptimeSettings>[] = [
+  { label: "Default check for every host", text: (s) => onOff(s.default_checks), shared: true },
+  { label: "Traffic check for every proxy host", text: (s) => onOff(s.default_passive), shared: true },
+  { label: "Keep check results for", text: (s) => `${s.results_days} days`, shared: true },
+  { label: "Ping monitors", text: (s) => (s.icmp_available ? "work" : "not available in the container") },
+];
+
+const fleetApply: ApplySpec<UptimeSettings> = {
+  scope: "uptime:write",
+  put: (inst, _target, s) => saveUptimeSettings(toValues(s), inst),
+};
+
+/** The settings form of one instance and whether ping works there. */
+function UptimeSettingsBody() {
   const can = useCan();
   const settings = useUptimeSettings();
+  return (
+    <QueryState query={settings} loading={<Skeleton className="h-40" />}>
+      {(s) => (
+        <>
+          <SettingsForm saved={s} readOnly={!can("uptime:write", "*")} />
+          <div className="border-t border-line pt-4">
+            <h3 className="mb-2 text-sm font-medium">Ping monitors</h3>
+            <IcmpState available={s.icmp_available} />
+          </div>
+        </>
+      )}
+    </QueryState>
+  );
+}
+
+/** Uptime settings on the Settings page: default checks, how long results are kept, and whether ping works. */
+export function UptimeSettingsCard() {
   return (
     <Card>
       <CardHeader
@@ -166,17 +199,9 @@ export function UptimeSettingsCard() {
         description="Monitors and status pages are on the Uptime page. Saved changes are recorded in the audit log."
       />
       <CardContent className="space-y-5">
-        <QueryState query={settings} loading={<Skeleton className="h-40" />}>
-          {(s) => (
-            <>
-              <SettingsForm saved={s} readOnly={!can("uptime:write", "*")} />
-              <div className="border-t border-line pt-4">
-                <h3 className="mb-2 text-sm font-medium">Ping monitors</h3>
-                <IcmpState available={s.icmp_available} />
-              </div>
-            </>
-          )}
-        </QueryState>
+        <FleetSettings op="get-uptime-settings" queryKey={qk.uptimeSettings} what="uptime settings" fields={fleetFields} apply={fleetApply}>
+          <UptimeSettingsBody />
+        </FleetSettings>
       </CardContent>
     </Card>
   );

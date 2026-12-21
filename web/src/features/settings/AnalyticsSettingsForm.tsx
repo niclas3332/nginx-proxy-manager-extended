@@ -20,7 +20,9 @@ import { privacyLevels } from "../../lib/privacy";
 import { fieldErrors, problemCode, toProblem } from "../../lib/problem";
 import { StaleNote, useStaleGuard } from "../../lib/useStaleGuard";
 import { useCan } from "../auth/useMe";
-import { ikey, invalidateFor, useInstance } from "../fleet/instance";
+import { FleetSettings, type ApplySpec, type SettingField } from "../fleet/FleetSettings";
+import { ikey, invalidateFor, useInstance, type InstanceRef } from "../fleet/instance";
+import { listText, onOff } from "../fleet/settingsOverview";
 import { useAnalyticsSettings, type AnalyticsSettings } from "../hosts/api";
 
 /** The shared levels; the global default is marked. */
@@ -134,6 +136,8 @@ function SettingsForm({ saved, readOnly }: { saved: AnalyticsSettings; readOnly:
     mutationFn: async (v: Values) => unwrap(await clientFor(inst).PUT("/api/v1/settings/analytics", { body: toBody(v) })),
     onSuccess: (s) => {
       queryClient.setQueryData(ikey(inst, qk.analyticsSettings), s);
+      // The overview of every instance (Settings under All) lives under the same key.
+      void queryClient.invalidateQueries({ queryKey: [...qk.analyticsSettings, "fleet"] });
       form.reset(toValues(s));
       // Analytics answers depend on the retention (which ranges still have single requests).
       void invalidateFor(inst, qk.analytics);
@@ -294,11 +298,45 @@ function SettingsForm({ saved, readOnly }: { saved: AnalyticsSettings; readOnly:
   );
 }
 
-/** Global analytics settings: privacy level, how long single requests are kept, bots. Saving needs settings:write. */
-export function AnalyticsSettingsForm() {
+/** The values of every instance under All; every one is the same kind of choice on every instance. */
+const fleetFields: SettingField<AnalyticsSettings>[] = [
+  { label: "Privacy level", text: (s) => privacyLevels.find((l) => l.value === s.privacy)?.title ?? s.privacy, shared: true },
+  { label: "Shorten IP addresses after", text: (s) => `${s.anonymize_days} days`, shared: true },
+  { label: "Keep single requests for", text: (s) => `${s.raw_retention_days} days`, shared: true },
+  { label: "Bots", text: (s) => (s.bots === "drop" ? "not stored" : "stored"), shared: true },
+  {
+    label: "Hide own / special addresses / npme's checks",
+    text: (s) => [s.hide?.own ?? true, s.hide?.special ?? true, s.hide?.checks ?? true].map(onOff).join(" / "),
+    shared: true,
+  },
+  { label: "Own addresses", text: (s) => listText(s.own_extra), shared: true },
+];
+
+/** Writes the analytics settings of source to an instance and refreshes its analytics. */
+async function putAnalytics(inst: InstanceRef, s: AnalyticsSettings) {
+  try {
+    unwrap(await clientFor(inst).PUT("/api/v1/settings/analytics", { body: toBody(toValues(s)) }));
+  } finally {
+    await Promise.all([invalidateFor(inst, qk.analyticsSettings), invalidateFor(inst, qk.analytics)]);
+  }
+}
+
+const fleetApply: ApplySpec<AnalyticsSettings> = {
+  scope: "settings:write",
+  put: (inst, _target, s) => putAnalytics(inst, s),
+  warn: (target, s) => losses(target, toValues(s)),
+};
+
+function AnalyticsSettingsBody() {
   const can = useCan();
   const settings = useAnalyticsSettings();
   const off = problemCode(settings.error) === "analytics_unavailable";
+  if (off) return <AnalyticsOff hint={toProblem(settings.error).hint} />;
+  return <QueryState query={settings}>{(s) => <SettingsForm saved={s} readOnly={!can("settings:write")} />}</QueryState>;
+}
+
+/** Global analytics settings: privacy level, how long single requests are kept, bots. Saving needs settings:write. */
+export function AnalyticsSettingsForm() {
   return (
     <Card>
       <CardHeader
@@ -306,13 +344,9 @@ export function AnalyticsSettingsForm() {
         description="What npme stores about each request to your hosts, and for how long. Saved changes are recorded in the audit log."
       />
       <CardContent>
-        {off ? (
-          <AnalyticsOff hint={toProblem(settings.error).hint} />
-        ) : (
-          <QueryState query={settings}>
-            {(s) => <SettingsForm saved={s} readOnly={!can("settings:write")} />}
-          </QueryState>
-        )}
+        <FleetSettings op="get-analytics-settings" queryKey={qk.analyticsSettings} what="analytics settings" fields={fleetFields} apply={fleetApply}>
+          <AnalyticsSettingsBody />
+        </FleetSettings>
       </CardContent>
     </Card>
   );

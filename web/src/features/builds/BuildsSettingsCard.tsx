@@ -12,6 +12,8 @@ import { toast } from "../../components/ui/toast";
 import { fieldErrors, toProblem } from "../../lib/problem";
 import { StaleNote, useStaleGuard } from "../../lib/useStaleGuard";
 import { useCan } from "../auth/useMe";
+import { qk } from "../../api/keys";
+import { FleetSettings, type ApplySpec, type SettingField } from "../fleet/FleetSettings";
 import { useInstance } from "../fleet/instance";
 import {
   saveBuildSettings,
@@ -187,12 +189,35 @@ function SettingsForm({
   );
 }
 
+/** The values of every instance under All; the limits are the same kind of choice on every instance. */
+const fleetFields: SettingField<BuildSettings>[] = [
+  { label: "Build timeout", text: (s) => `${s.timeout_minutes} minutes`, shared: true },
+  { label: "Workspace per build", text: (s) => `${s.workspace_max_mb} MiB`, shared: true },
+  { label: "Largest repository", text: (s) => `${s.repo_max_mb} MiB`, shared: true },
+  { label: "Dependency cache per source", text: (s) => (s.cache_max_mb === 0 ? "off" : `${s.cache_max_mb} MiB`), shared: true },
+  { label: "Install and build commands", text: (s) => (s.sandbox_available ? "can run" : `cannot run${s.reason ? `: ${s.reason}` : ""}`) },
+];
+
+const fleetApply: ApplySpec<BuildSettings> = {
+  scope: "settings:write",
+  put: (inst, _target, s) => saveBuildSettings(toValues(s), inst),
+};
+
+function BuildsSettingsBody() {
+  const can = useCan();
+  const settings = useBuildSettings();
+  return (
+    <QueryState query={settings} loading={<Skeleton className="h-40" />}>
+      {(s) => <SettingsForm saved={s} readOnly={!can("settings:write")} />}
+    </QueryState>
+  );
+}
+
 /** Build limits for Git deploys on the Settings page. */
 export function BuildsSettingsCard() {
   const can = useCan();
   const allowed =
     can("sites:read", "site", "*") || can("apps:read", "app", "*");
-  const settings = useBuildSettings(allowed);
   if (!allowed) return null;
   return (
     <Card>
@@ -201,9 +226,9 @@ export function BuildsSettingsCard() {
         description="Limits for builds of sites and apps that are connected to a Git repository. Saved changes are recorded in the audit log."
       />
       <CardContent>
-        <QueryState query={settings} loading={<Skeleton className="h-40" />}>
-          {(s) => <SettingsForm saved={s} readOnly={!can("settings:write")} />}
-        </QueryState>
+        <FleetSettings op="get-build-settings" queryKey={qk.buildsSettings} what="build settings" fields={fleetFields} apply={fleetApply}>
+          <BuildsSettingsBody />
+        </FleetSettings>
       </CardContent>
     </Card>
   );

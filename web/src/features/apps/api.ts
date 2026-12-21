@@ -1,7 +1,6 @@
 import { keepPreviousData, queryOptions, useMutation, useQuery } from "@tanstack/react-query";
 import { api, clientFor, unwrap } from "../../api/client";
 import { qk } from "../../api/keys";
-import { queryClient } from "../../api/queryClient";
 import type { components, operations } from "../../api/schema";
 import { ikey, instanceUrl, invalidateFor, useInstance, type InstanceRef } from "../fleet/instance";
 import { postArchive, uploadQuery } from "../sites/api";
@@ -191,7 +190,7 @@ export async function saveAppsSettings(body: Omit<AppsSettings, "$schema">, inst
   try {
     unwrap(await clientFor(instance).PUT("/api/v1/settings/apps", { body }));
   } finally {
-    await queryClient.invalidateQueries({ queryKey: ikey(instance, qk.appsSettings) });
+    await invalidateFor(instance, qk.appsSettings);
   }
 }
 

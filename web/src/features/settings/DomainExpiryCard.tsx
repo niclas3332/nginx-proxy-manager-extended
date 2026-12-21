@@ -20,8 +20,10 @@ import { formatDateTime } from "../../lib/format";
 import { fieldErrors, toProblem } from "../../lib/problem";
 import { StaleNote, useStaleGuard } from "../../lib/useStaleGuard";
 import { useCan } from "../auth/useMe";
+import { FleetSettings, useFleetAll, type ApplySpec, type SettingField } from "../fleet/FleetSettings";
 import { ikey, invalidateFor, useInstance, type InstanceRef } from "../fleet/instance";
-import { useFleetInstances, useLiveFleet, useSelection } from "../fleet/lists";
+import { useLiveFleet } from "../fleet/lists";
+import { onOff } from "../fleet/settingsOverview";
 import { dedupeDomains } from "../fleet/merge";
 import { CRITICAL_DAYS, expiryText, type DomainItem, type DomainList } from "../dashboard/attention/domains";
 
@@ -158,10 +160,6 @@ function SettingsForm({ saved, readOnly, canCheck }: { saved: DomainSettings; re
   // The settings have no updated_at; their values are the version.
   const guard = useStaleGuard(form, JSON.stringify(saved), () => saved, pending);
   const list = useDomainExpiry(inst, true, pollUntil);
-  // All on a controller: the domains of every instance (the settings and "Check now" stay this instance's).
-  const fleet = useFleetInstances();
-  const sel = useSelection();
-  const all = inst === null && fleet.isController && sel.value === "all";
   const serverErrors = problem ? fieldErrors(problem) : {};
   const id = useId();
 
@@ -269,33 +267,63 @@ function SettingsForm({ saved, readOnly, canCheck }: { saved: DomainSettings; re
         </div>
         {!saved.enabled && <p className="text-[13px] text-muted">The check is off: the dates below are from the last check and are not updated.</p>}
         <ProblemAlert problem={checkProblem} />
-        {all ? (
-          <FleetDomainTable />
-        ) : (
-          <QueryState query={list} loading={<Skeleton className="h-24" />}>
-            {(l) => <DomainTable rows={(l.items ?? []).map((d) => ({ ...d, warn: l.warn_days }))} />}
-          </QueryState>
-        )}
+        <QueryState query={list} loading={<Skeleton className="h-24" />}>
+          {(l) => <DomainTable rows={(l.items ?? []).map((d) => ({ ...d, warn: l.warn_days }))} />}
+        </QueryState>
       </div>
     </div>
   );
 }
 
-/** Settings → Domain expiry: the RDAP check of the registrable domains of the hosts, warn days, "Check now". */
-export function DomainExpiryCard() {
+/** The values of every instance under All; both are the same kind of choice on every instance. */
+const fleetFields: SettingField<DomainSettings>[] = [
+  { label: "Check the domain expiry", text: (s) => onOff(s.enabled), shared: true },
+  { label: "Warn days", text: (s) => `${s.warn_days} days`, shared: true },
+];
+
+const fleetApply: ApplySpec<DomainSettings> = {
+  scope: "settings:write",
+  put: async (inst, _target, s) => {
+    try {
+      unwrap(await clientFor(inst).PUT("/api/v1/settings/domains", { body: { enabled: s.enabled, warn_days: s.warn_days } }));
+    } finally {
+      await Promise.all([invalidateFor(inst, qk.domainExpirySettings), invalidateFor(inst, qk.domainExpiry)]);
+    }
+  },
+};
+
+/** The settings, "Check now" and the domains of one instance. */
+function DomainExpiryBody() {
   const can = useCan();
   const inst = useInstance();
   const settings = useDomainSettings(inst, can("hosts:read", "*"));
+  return (
+    <QueryState query={settings} loading={<Skeleton className="h-40" />}>
+      {(s) => <SettingsForm saved={s} readOnly={!can("settings:write", "*")} canCheck={can("hosts:write", "*")} />}
+    </QueryState>
+  );
+}
+
+/** Settings → Domain expiry: the RDAP check of the registrable domains of the hosts, warn days, "Check now". */
+export function DomainExpiryCard() {
+  // All on a controller: the settings of every instance and the domains of every instance.
+  const all = useFleetAll();
   return (
     <Card>
       <CardHeader
         title="Domain expiry"
         description="Warns before the registration of a domain of your hosts runs out. Registries that publish no expiry date (for example .de) show as unknown. Saved changes are recorded in the audit log."
       />
-      <CardContent>
-        <QueryState query={settings} loading={<Skeleton className="h-40" />}>
-          {(s) => <SettingsForm saved={s} readOnly={!can("settings:write", "*")} canCheck={can("hosts:write", "*")} />}
-        </QueryState>
+      <CardContent className="space-y-5">
+        <FleetSettings op="get-domain-expiry-settings" queryKey={qk.domainExpirySettings} what="domain expiry settings" fields={fleetFields} apply={fleetApply}>
+          <DomainExpiryBody />
+        </FleetSettings>
+        {all && (
+          <div className="space-y-3 border-t border-line pt-5">
+            <p className="text-sm font-medium">Domains of your hosts</p>
+            <FleetDomainTable />
+          </div>
+        )}
       </CardContent>
     </Card>
   );

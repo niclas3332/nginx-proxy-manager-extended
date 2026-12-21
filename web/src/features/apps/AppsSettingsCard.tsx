@@ -14,7 +14,10 @@ import { toast } from "../../components/ui/toast";
 import { fieldErrors, toProblem } from "../../lib/problem";
 import { StaleNote, useStaleGuard } from "../../lib/useStaleGuard";
 import { useCan } from "../auth/useMe";
-import { listPath, useInstance, useListPath } from "../fleet/instance";
+import { qk } from "../../api/keys";
+import { FleetSettings, useFleetAll, type ApplySpec, type SettingField } from "../fleet/FleetSettings";
+import { useInstance, useListPath } from "../fleet/instance";
+import { onOff } from "../fleet/settingsOverview";
 import { saveAppsSettings, useAppsSettings, useAppsSystem, type AppsSettings, type AppsSystem } from "./api";
 import { ContainerMemory } from "./AppsCard";
 
@@ -38,6 +41,7 @@ function SettingsForm({ saved, system, readOnly }: { saved: AppsSettings; system
   const [pending, setPending] = useState(false);
   // The settings have no updated_at; their values are the version.
   const inst = useInstance();
+  const listPath = useListPath();
   const guard = useStaleGuard(form, JSON.stringify(toValues(saved)), () => toValues(saved), pending);
   const serverErrors = problem ? fieldErrors(problem) : {};
   const errors = form.formState.errors;
@@ -104,7 +108,7 @@ function SettingsForm({ saved, system, readOnly }: { saved: AppsSettings; system
           ) : (
             <>
               Apps cannot run on this instance, so these settings cannot be changed.{" "}
-              <Link to={listPath(inst, "/apps")} className="text-accent underline-offset-2 hover:underline">
+              <Link to={listPath("/apps")} className="text-accent underline-offset-2 hover:underline">
                 Why
               </Link>
             </>
@@ -133,38 +137,60 @@ function SettingsForm({ saved, system, readOnly }: { saved: AppsSettings; system
   );
 }
 
-/** Apps settings on the Settings page: the container memory guard and the build timeout; hidden while apps are off. */
-export function AppsSettingsCard() {
+/** The values of every instance under All (an instance with apps off answers apps_disabled). */
+const fleetFields: SettingField<AppsSettings>[] = [
+  { label: "Container memory guard", text: (s) => onOff(s.guard_enabled), shared: true },
+  { label: "Guard acts at", text: (s) => `${s.guard_percent} % of the limit`, shared: true },
+  { label: "Build timeout", text: (s) => `${s.build_timeout_minutes} minutes`, shared: true },
+];
+
+const fleetApply: ApplySpec<AppsSettings> = {
+  scope: "settings:write",
+  put: (inst, _target, s) => saveAppsSettings(toValues(s), inst),
+};
+
+/** The apps settings of one instance, or how to turn apps on there. */
+function AppsSettingsBody() {
   const can = useCan();
-  // The Apps page of the instance these settings belong to (Settings with another instance selected).
   const apps = useListPath()("/apps");
   const system = useAppsSystem();
   const enabled = system.data?.enabled ?? false;
   const settings = useAppsSettings(enabled);
-  if (!system.data) return null;
+  if (!system.data) return <Skeleton className="h-40" />;
   if (!enabled) {
     return (
-      <Card>
-        <CardHeader title="Apps" description="Apps are off." />
-        <CardContent className="space-y-2 text-sm">
-          <p>
-            Set <span className="font-mono">NPME_APPS=on</span> (and the four container capabilities) to run Node.js and PHP apps. The{" "}
-            <Link to={apps} className="font-medium text-accent hover:underline">
-              Apps page
-            </Link>{" "}
-            shows the exact steps.
-          </p>
-        </CardContent>
-      </Card>
+      <div className="space-y-2 text-sm">
+        <p>Apps are off.</p>
+        <p>
+          Set <span className="font-mono">NPME_APPS=on</span> (and the four container capabilities) to run Node.js and PHP apps. The{" "}
+          <Link to={apps} className="font-medium text-accent hover:underline">
+            Apps page
+          </Link>{" "}
+          shows the exact steps.
+        </p>
+      </div>
     );
   }
+  return (
+    <QueryState query={settings} loading={<Skeleton className="h-40" />}>
+      {(s) => <SettingsForm saved={s} system={system.data} readOnly={!can("settings:write") || !system.data.available} />}
+    </QueryState>
+  );
+}
+
+/** Apps settings on the Settings page: the container memory guard and the build timeout; under All every instance. */
+export function AppsSettingsCard() {
+  const all = useFleetAll();
+  const system = useAppsSystem(!all);
+  // One instance: hidden until its state is known; the body says when apps are off.
+  if (!all && !system.data) return null;
   return (
     <Card>
       <CardHeader title="Apps" description="Apps themselves are on the Apps page. Saved changes are recorded in the audit log." />
       <CardContent>
-        <QueryState query={settings} loading={<Skeleton className="h-40" />}>
-          {(s) => <SettingsForm saved={s} system={system.data} readOnly={!can("settings:write") || !system.data.available} />}
-        </QueryState>
+        <FleetSettings op="get-apps-settings" queryKey={qk.appsSettings} what="apps settings" fields={fleetFields} apply={fleetApply}>
+          <AppsSettingsBody />
+        </FleetSettings>
       </CardContent>
     </Card>
   );

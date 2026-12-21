@@ -29,7 +29,13 @@ import {
   type OAuthClient,
   type OAuthSettings,
 } from "../oauth/api";
-import { useInstance } from "../fleet/instance";
+import { qk } from "../../api/keys";
+import { Table, TBody, TD, TH, THead, TR } from "../../components/ui/table";
+import { FleetSettings, useFleetAll, type ApplySpec, type SettingField } from "../fleet/FleetSettings";
+import { InstanceBanners } from "../fleet/InstanceBanners";
+import { InstanceProvider, useInstance } from "../fleet/instance";
+import { rowKey, useLiveFleet } from "../fleet/lists";
+import { listText, onOff } from "../fleet/settingsOverview";
 
 type Values = { enabled: boolean; dynamic_registration: boolean; client_metadata_documents: boolean; mcp_cors_origins: string[] };
 type SwitchName = Exclude<keyof Values, "mcp_cors_origins">;
@@ -297,11 +303,93 @@ function OAuthForm({ saved, readOnly }: { saved: OAuthSettings; readOnly: boolea
   );
 }
 
+/** The values of every instance under All; the switches and browser origins are the same kind of choice everywhere. */
+const fleetFields: SettingField<OAuthSettings>[] = [
+  { label: "Allow MCP clients to connect with OAuth", text: (s) => onOff(s.enabled), shared: true },
+  { label: "Clients identified by a metadata document", text: (s) => onOff(s.client_metadata_documents), shared: true },
+  { label: "Clients may register themselves", text: (s) => onOff(s.dynamic_registration), shared: true },
+  { label: "Browser origins for /mcp", text: (s) => listText(s.mcp_cors_origins), shared: true },
+  { label: "MCP URL", text: (s) => s.mcp_url || "not known yet" },
+];
+
+const fleetApply: ApplySpec<OAuthSettings> = {
+  scope: "settings:write",
+  put: (inst, _target, s) => saveOAuthSettings(toValues(s), inst),
+};
+
+const pickClients = (b: unknown) => (b as { clients?: OAuthClient[] | null }).clients ?? [];
+
+/** The clients of every instance (get-fleet-live list-oauth-clients); delete acts on the row's instance. */
+function FleetClients() {
+  const can = useCan();
+  const { query, instances } = useLiveFleet<OAuthClient>("list-oauth-clients", {}, pickClients, { key: qk.oauthClients, refetchInterval: 60_000 });
+  return (
+    <div className="space-y-2">
+      <h3 className="text-sm font-medium">Known clients of every instance</h3>
+      <p className="text-[13px] text-muted">To add a client with a secret, edit the settings of the instance it should connect to.</p>
+      <InstanceBanners instances={instances} what="the MCP clients" />
+      <QueryState query={query} empty={<p className="text-sm text-muted">No client has connected yet.</p>} loading={<Skeleton className="h-16" />}>
+        {(list) => (
+          <Table>
+            <THead>
+              <tr>
+                <TH>Client</TH>
+                <TH>Instance</TH>
+                <TH className="hidden md:table-cell">Grants</TH>
+                <TH>
+                  <span className="sr-only">Actions</span>
+                </TH>
+              </tr>
+            </THead>
+            <TBody>
+              {list.map((c) => (
+                <TR key={rowKey(c)}>
+                  <TD className="min-w-0">
+                    <p className="flex flex-wrap items-center gap-1.5 text-sm font-medium">
+                      <span className="truncate">{c.name || "(no name)"}</span>
+                      {kindBadges(c)}
+                    </p>
+                    <p className="text-xs text-muted">
+                      {(c.redirect_hosts ?? []).join(", ") || "no redirect"} · {c.last_used_at ? `last used ${formatDateTime(c.last_used_at)}` : "never used"}
+                    </p>
+                  </TD>
+                  <TD className="text-[13px]">{c._instanceName}</TD>
+                  <TD className="hidden text-[13px] tabular-nums md:table-cell">{c.active_grants}</TD>
+                  <TD className="text-right">
+                    {can("tokens:write", "*") && (
+                      <InstanceProvider value={c._instance}>
+                        <DeleteClient client={c} />
+                      </InstanceProvider>
+                    )}
+                  </TD>
+                </TR>
+              ))}
+            </TBody>
+          </Table>
+        )}
+      </QueryState>
+    </div>
+  );
+}
+
+function OAuthBody() {
+  const can = useCan();
+  const settings = useOAuthSettings();
+  return (
+    <div className="space-y-6">
+      <QueryState query={settings} loading={<Skeleton className="h-40" />}>
+        {(s) => <OAuthForm saved={s} readOnly={!can("settings:write", "*")} />}
+      </QueryState>
+      <Clients />
+    </div>
+  );
+}
+
 /** Settings card "MCP clients (OAuth)". */
 export function OAuthCard() {
   const can = useCan();
+  const all = useFleetAll();
   const allowed = can("tokens:read", "*");
-  const settings = useOAuthSettings(allowed);
   if (!allowed) return null;
   return (
     <Card>
@@ -310,10 +398,10 @@ export function OAuthCard() {
         description="MCP clients such as Claude or Cursor connect with a sign-in and a consent page instead of a pasted token. Each approval creates a token on the Tokens page."
       />
       <CardContent className="space-y-6">
-        <QueryState query={settings} loading={<Skeleton className="h-40" />}>
-          {(s) => <OAuthForm saved={s} readOnly={!can("settings:write", "*")} />}
-        </QueryState>
-        <Clients />
+        <FleetSettings op="get-oauth-settings" queryKey={qk.oauthSettings} what="MCP client settings" fields={fleetFields} apply={fleetApply}>
+          <OAuthBody />
+        </FleetSettings>
+        {all && <FleetClients />}
       </CardContent>
     </Card>
   );

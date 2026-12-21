@@ -14,7 +14,10 @@ import { toast } from "../../components/ui/toast";
 import { fieldErrors, toProblem } from "../../lib/problem";
 import { StaleNote, useStaleGuard } from "../../lib/useStaleGuard";
 import { useCan } from "../auth/useMe";
+import { qk } from "../../api/keys";
+import { FleetSettings, type ApplySpec, type SettingField } from "../fleet/FleetSettings";
 import { useInstance } from "../fleet/instance";
+import { onOff } from "../fleet/settingsOverview";
 import { saveErrorSettings, useErrorSettings } from "./api";
 import type { ErrorSettings, ErrorSettingsInput } from "./model";
 
@@ -228,10 +231,43 @@ function SettingsForm({ saved, readOnly }: { saved: ErrorSettings; readOnly: boo
   );
 }
 
-/** Error reporting on the Settings page: when a jump of a host's error rate opens an incident. */
-export function ErrorSettingsCard() {
+/** The values of every instance under All; every one is the same kind of choice on every instance. */
+const fleetFields: SettingField<ErrorSettings>[] = [
+  { label: "Spike detection", text: (s) => onOff(s.spike_detection), shared: true },
+  {
+    label: "Spike thresholds",
+    text: (s) => `at least ${s.min_errors} errors and ${s.min_rate_percent} % in ${s.window_minutes} min, ${s.factor} × the usual rate`,
+    shared: true,
+  },
+  { label: "Broken endpoints", text: (s) => onOff(toValues(s).broken.enabled), shared: true },
+  {
+    label: "Broken endpoint thresholds",
+    text: (s) => {
+      const b = toValues(s).broken;
+      return `${b.min_failures} failures from ${b.min_visitors} visitors, known good after ${b.min_success} in ${b.window_days} days, 5xx ${b.include_5xx ? "counted" : "not counted"}`;
+    },
+    shared: true,
+  },
+  { label: "Broken endpoint detection", text: (s) => (s.broken_unavailable ? `cannot run: ${s.broken_unavailable}` : "can run") },
+];
+
+const fleetApply: ApplySpec<ErrorSettings> = {
+  scope: "settings:write",
+  put: (inst, _target, s) => saveErrorSettings(toValues(s), inst),
+};
+
+function ErrorSettingsBody() {
   const can = useCan();
   const settings = useErrorSettings();
+  return (
+    <QueryState query={settings} loading={<Skeleton className="h-48" />}>
+      {(s) => <SettingsForm saved={s} readOnly={!can("settings:write", "*")} />}
+    </QueryState>
+  );
+}
+
+/** Error reporting on the Settings page: when a jump of a host's error rate opens an incident. */
+export function ErrorSettingsCard() {
   return (
     <Card>
       <CardHeader
@@ -239,9 +275,9 @@ export function ErrorSettingsCard() {
         description="Errors, spike incidents and broken endpoints are on the Errors page. Notification rules can tell you when a spike starts or ends and when an endpoint breaks. Saved changes are recorded in the audit log."
       />
       <CardContent>
-        <QueryState query={settings} loading={<Skeleton className="h-48" />}>
-          {(s) => <SettingsForm saved={s} readOnly={!can("settings:write", "*")} />}
-        </QueryState>
+        <FleetSettings op="get-error-settings" queryKey={qk.errorSettings} what="error settings" fields={fleetFields} apply={fleetApply}>
+          <ErrorSettingsBody />
+        </FleetSettings>
       </CardContent>
     </Card>
   );

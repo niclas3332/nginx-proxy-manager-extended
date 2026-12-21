@@ -15,7 +15,10 @@ import { toast } from "../../components/ui/toast";
 import { fieldErrors, toProblem } from "../../lib/problem";
 import { StaleNote, useStaleGuard } from "../../lib/useStaleGuard";
 import { useCan } from "../auth/useMe";
+import { qk } from "../../api/keys";
+import { FleetSettings, type ApplySpec, type SettingField } from "../fleet/FleetSettings";
 import { useInstance } from "../fleet/instance";
+import { listText, onOff } from "../fleet/settingsOverview";
 import { saveSecuritySettings, useSecuritySettings, type SecuritySettings, type SecuritySettingsInput } from "./api";
 
 type Values = {
@@ -185,10 +188,32 @@ function SettingsForm({ saved, readOnly }: { saved: SecuritySettings; readOnly: 
   );
 }
 
-/** Security scanning on the Settings page: whether to scan, when to notify and which packages to skip. */
-export function SecuritySettingsCard() {
+/** The values of every instance under All; every one is the same kind of choice on every instance. */
+const fleetFields: SettingField<SecuritySettings>[] = [
+  { label: "Scanning", text: (s) => (s.forced_off ? "off (NPME_SECURITY_SCAN=off)" : onOff(s.enabled)), shared: true },
+  { label: "Notify from severity", text: (s) => s.event_min_severity, shared: true },
+  { label: "Notify about development dependencies", text: (s) => onOff(s.event_dev), shared: true },
+  { label: "Never check these packages", text: (s) => listText(s.exclude_packages), shared: true },
+];
+
+const fleetApply: ApplySpec<SecuritySettings> = {
+  scope: "settings:write",
+  put: (inst, _target, s) =>
+    saveSecuritySettings({ enabled: s.enabled, event_min_severity: s.event_min_severity, event_dev: s.event_dev, exclude_packages: s.exclude_packages ?? [] }, inst),
+};
+
+function SecuritySettingsBody() {
   const can = useCan();
   const settings = useSecuritySettings();
+  return (
+    <QueryState query={settings} loading={<Skeleton className="h-56" />}>
+      {(s) => <SettingsForm saved={s} readOnly={!can("settings:write", "*")} />}
+    </QueryState>
+  );
+}
+
+/** Security scanning on the Settings page: whether to scan, when to notify and which packages to skip. */
+export function SecuritySettingsCard() {
   return (
     <Card>
       <CardHeader
@@ -196,9 +221,9 @@ export function SecuritySettingsCard() {
         description="Checks the packages of your live sites and apps against OSV.dev. Findings are on the Security page. Saved changes are recorded in the audit log."
       />
       <CardContent>
-        <QueryState query={settings} loading={<Skeleton className="h-56" />}>
-          {(s) => <SettingsForm saved={s} readOnly={!can("settings:write", "*")} />}
-        </QueryState>
+        <FleetSettings op="get-security-settings" queryKey={qk.securitySettings} what="security settings" fields={fleetFields} apply={fleetApply}>
+          <SecuritySettingsBody />
+        </FleetSettings>
       </CardContent>
     </Card>
   );

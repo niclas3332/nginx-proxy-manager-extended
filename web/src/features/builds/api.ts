@@ -1,7 +1,6 @@
 import { queryOptions, useMutation, useQuery } from "@tanstack/react-query";
 import { clientFor, unwrap } from "../../api/client";
 import { qk } from "../../api/keys";
-import { queryClient } from "../../api/queryClient";
 import type { components } from "../../api/schema";
 import { ikey, instanceUrl, invalidateFor, useInstance, type InstanceRef } from "../fleet/instance";
 
@@ -109,7 +108,7 @@ export async function saveBuildSettings(
   try {
     unwrap(await clientFor(instance).PUT("/api/v1/settings/builds", { body }));
   } finally {
-    await queryClient.invalidateQueries({ queryKey: ikey(instance, qk.buildsSettings) });
+    await invalidateFor(instance, qk.buildsSettings);
   }
 }
 

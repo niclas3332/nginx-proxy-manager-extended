@@ -20,8 +20,10 @@ import { formatDateTime, formatRelative } from "../../lib/format";
 import { fieldErrors, toProblem } from "../../lib/problem";
 import { StaleNote, useStaleGuard } from "../../lib/useStaleGuard";
 import { useCan } from "../auth/useMe";
+import { FleetSettings, useFleetAll, type ApplySpec, type SettingField } from "../fleet/FleetSettings";
 import { InstanceProvider, useInstance } from "../fleet/instance";
-import { useFleetInstances, useLiveFleet, useSelection } from "../fleet/lists";
+import { useLiveFleet } from "../fleet/lists";
+import { listText, onOff } from "../fleet/settingsOverview";
 import { Table, TBody, TD, TH, THead, TR } from "../../components/ui/table";
 import { insecureTransport, saveCrowdSecSettings, skipText, useCrowdSecSettings, useCrowdSecStatus, useSyncCrowdSec, type CrowdSecSettings, type CrowdSecStatus } from "./crowdsec";
 import { CrowdSecDecisionsDialog } from "./CrowdSecDecisionsDialog";
@@ -317,11 +319,7 @@ function CrowdSecForm({ saved, readOnly }: { saved: CrowdSecSettings; readOnly: 
   const errors = form.formState.errors;
   const enabled = useWatch({ control: form.control, name: "enabled" });
   const provider = useWatch({ control: form.control, name: "captcha_provider" });
-  const fleet = useFleetInstances();
-  const sel = useSelection();
-  // All on a controller: the state of every instance; the form below stays this instance's.
-  const all = inst === null && fleet.isController && sel.value === "all";
-  const status = useCrowdSecStatus(saved.enabled && !all);
+  const status = useCrowdSecStatus(saved.enabled);
   const sync = useSyncCrowdSec();
   const lapiUrl = useWatch({ control: form.control, name: "lapi_url" });
   const warn = insecureTransport(lapiUrl);
@@ -359,10 +357,8 @@ function CrowdSecForm({ saved, readOnly }: { saved: CrowdSecSettings; readOnly: 
   });
   return (
     <div className="space-y-5">
-      {all && <FleetCrowdSecStatus />}
-      {all && <p className="text-[13px] text-muted">The settings below are those of {fleet.localName}.</p>}
-      {saved.enabled && !all && <QueryState query={status} loading={<Skeleton className="h-10" />}>{(s) => <StatusLine s={s} />}</QueryState>}
-      {saved.enabled && !all && (
+      {saved.enabled && <QueryState query={status} loading={<Skeleton className="h-10" />}>{(s) => <StatusLine s={s} />}</QueryState>}
+      {saved.enabled && (
         <div className="flex flex-wrap gap-2">
           {can("scanner:write", "*") && (
             <Button
@@ -608,11 +604,61 @@ function CrowdSecForm({ saved, readOnly }: { saved: CrowdSecSettings; readOnly: 
   );
 }
 
-/** Settings card "CrowdSec" (anchor #crowdsec). */
+/**
+ * The values of every instance under All. Local API, key, machine login, AppSec, the access log file and the captcha
+ * provider (with its secret) belong to each instance; "Apply to all instances" copies the sync interval, the origins,
+ * the removal of protected decisions and the captcha grace time. Secrets are never sent.
+ */
+const fleetFields: SettingField<CrowdSecSettings>[] = [
+  { label: "Block addresses from CrowdSec", text: (s) => onOff(s.enabled) },
+  { label: "Local API URL", text: (s) => s.lapi_url || "–" },
+  { label: "Bouncer key", text: (s) => (s.key_set ? "set" : "not set") },
+  { label: "Seconds between syncs", text: (s) => String(s.poll_seconds), shared: true },
+  { label: "Decision origins", text: (s) => listText(s.origins, "all"), shared: true },
+  { label: "Report scanner blocks (machine)", text: (s) => (s.machine_id ? `${s.machine_id}, password ${s.machine_password_set ? "set" : "not set"}` : "off") },
+  { label: "Remove decisions for never-blocked addresses", text: (s) => onOff(s.remove_protected), shared: true },
+  { label: "AppSec URL", text: (s) => s.appsec_url || `default (${s.appsec_effective_url || "Local API host, port 7422"})` },
+  { label: "Access log file for CrowdSec", text: (s) => onOff(s.access_log_file) },
+  { label: "Captcha provider", text: (s) => (s.captcha_provider ? `${s.captcha_provider}, secret ${s.captcha_secret_set ? "set" : "not set"}` : "none") },
+  { label: "Captcha grace time", text: (s) => `${s.captcha_grace_minutes || 240} minutes`, shared: true },
+];
+
+const fleetApply: ApplySpec<CrowdSecSettings> = {
+  scope: "settings:write",
+  put: (inst, t, s) =>
+    saveCrowdSecSettings(
+      {
+        enabled: t.enabled,
+        lapi_url: t.lapi_url,
+        poll_seconds: s.poll_seconds,
+        origins: s.origins ?? [],
+        machine_id: t.machine_id,
+        appsec_url: t.appsec_url,
+        access_log_file: t.access_log_file,
+        remove_protected: s.remove_protected,
+        captcha_provider: (t.captcha_provider || "none") as Provider,
+        captcha_site_id: t.captcha_provider ? t.captcha_site_id : "",
+        captcha_grace_minutes: s.captcha_grace_minutes || 240,
+      },
+      inst,
+    ),
+};
+
+function CrowdSecBody() {
+  const can = useCan();
+  const settings = useCrowdSecSettings();
+  return (
+    <QueryState query={settings} loading={<Skeleton className="h-40" />}>
+      {(s) => <CrowdSecForm saved={s} readOnly={!can("settings:write", "*")} />}
+    </QueryState>
+  );
+}
+
+/** Settings card "CrowdSec" (anchor #crowdsec). Under All the state and settings of every instance. */
 export function CrowdSecCard() {
   const can = useCan();
+  const all = useFleetAll();
   const allowed = can("logs:read", "*");
-  const settings = useCrowdSecSettings(allowed);
   // The page loads lazily, so the browser's own anchor jump has nothing to jump to yet.
   useEffect(() => {
     if (allowed && window.location.hash === "#crowdsec") document.getElementById("crowdsec")?.scrollIntoView();
@@ -624,10 +670,11 @@ export function CrowdSecCard() {
         title="CrowdSec"
         description="Close the connection of addresses that CrowdSec bans, show captcha decisions a check page, check requests with AppSec, and report scanner blocks back to CrowdSec."
       />
-      <CardContent>
-        <QueryState query={settings} loading={<Skeleton className="h-40" />}>
-          {(s) => <CrowdSecForm saved={s} readOnly={!can("settings:write", "*")} />}
-        </QueryState>
+      <CardContent className="space-y-5">
+        {all && <FleetCrowdSecStatus />}
+        <FleetSettings op="get-crowdsec-settings" queryKey={qk.crowdsecSettings} what="CrowdSec settings" fields={fleetFields} apply={fleetApply}>
+          <CrowdSecBody />
+        </FleetSettings>
       </CardContent>
     </Card>
   );

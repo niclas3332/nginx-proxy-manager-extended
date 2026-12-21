@@ -103,6 +103,9 @@ const livePaths = {
 
 export type LiveOpId = keyof typeof livePaths;
 
+/** The path of a live operation on one instance. */
+export const livePath = (op: LiveOpId): string => livePaths[op];
+
 /** Query parameters of a live operation; a list is a repeated parameter (analytics filter=). */
 export type LiveQuery = Record<string, string | string[]>;
 

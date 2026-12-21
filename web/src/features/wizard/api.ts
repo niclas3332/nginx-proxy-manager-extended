@@ -71,7 +71,11 @@ export function useSetAdminPort() {
   const inst = useInstance();
   return useMutation({
     mutationFn: async (access: AdminPortAccess) => unwrap(await clientFor(inst).PUT("/api/v1/settings/admin-port", { body: { access } })),
-    onSuccess: (r) => queryClient.setQueryData(ikey(inst, qk.adminPort), r),
+    onSuccess: (r) => {
+      queryClient.setQueryData(ikey(inst, qk.adminPort), r);
+      // The overview of every instance (Settings under All) lives under the same key.
+      void queryClient.invalidateQueries({ queryKey: [...qk.adminPort, "fleet"] });
+    },
     onSettled: () => (inst === null ? invalidateWizard() : queryClient.invalidateQueries({ queryKey: ikey(inst, qk.setupWizard) })),
   });
 }

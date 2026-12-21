@@ -250,8 +250,9 @@ function SettingsContent() {
       />
       {fleet.isController && sel.value === "all" && (
         <p role="status" className="mb-4 rounded-lg border border-line bg-raised px-3.5 py-2.5 text-[13px]">
-          The forms below are the settings of {fleet.localName}. The domain list, CrowdSec, nginx and the versions show every instance. Pick another
-          instance in the selector to see and change its settings.
+          Every card shows the settings of every instance: a value that is the same everywhere once, different values per instance. “Edit the settings
+          of” opens the form of one instance; “Apply to all instances” copies the values that are not instance-specific (never addresses, ports, paths or
+          secrets).
         </p>
       )}
       {inst && (

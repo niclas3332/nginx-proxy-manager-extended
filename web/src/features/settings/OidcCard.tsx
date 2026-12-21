@@ -16,7 +16,10 @@ import { fieldErrors, toProblem } from "../../lib/problem";
 import { StaleNote, useStaleGuard } from "../../lib/useStaleGuard";
 import { saveOidcSettings, useOidcSettings, type OidcSettings } from "../auth/oidc";
 import { useCan } from "../auth/useMe";
+import { qk } from "../../api/keys";
+import { FleetSettings, type ApplySpec, type SettingField } from "../fleet/FleetSettings";
 import { useInstance } from "../fleet/instance";
+import { listText, onOff } from "../fleet/settingsOverview";
 
 type Values = {
   enabled: boolean;
@@ -229,11 +232,53 @@ function OidcForm({ saved, readOnly }: { saved: OidcSettings; readOnly: boolean 
   );
 }
 
+/**
+ * The values of every instance under All. Provider, client and secret belong to each instance (its own redirect URI
+ * and client at the provider), "only OIDC" needs a link on each instance: only the label and the group rules are
+ * copied by "Apply to all instances"; the secret is never sent.
+ */
+const fleetFields: SettingField<OidcSettings>[] = [
+  { label: "Sign in with a provider", text: (s) => onOff(s.enabled) },
+  { label: "Issuer URL", text: (s) => s.issuer || "–" },
+  { label: "Client ID", text: (s) => s.client_id || "–" },
+  { label: "Client secret", text: (s) => (s.client_secret_set ? "set" : "not set") },
+  { label: "Button label", text: (s) => s.display_name || "Single sign-on", shared: true },
+  { label: "Required groups", text: (s) => listText(s.required_groups, "none (every linked identity)"), shared: true },
+  { label: "Groups claim", text: (s) => s.groups_claim || "groups", shared: true },
+  { label: "Only sign in with OIDC", text: (s) => onOff(s.oidc_only) },
+];
+
+const fleetApply: ApplySpec<OidcSettings> = {
+  scope: "settings:write",
+  put: (inst, t, s) =>
+    saveOidcSettings(
+      {
+        enabled: t.enabled,
+        issuer: t.issuer,
+        client_id: t.client_id,
+        display_name: s.display_name,
+        oidc_only: t.oidc_only,
+        required_groups: s.required_groups ?? [],
+        groups_claim: s.groups_claim,
+      },
+      inst,
+    ),
+};
+
+function OidcBody() {
+  const can = useCan();
+  const settings = useOidcSettings();
+  return (
+    <QueryState query={settings} loading={<Skeleton className="h-40" />}>
+      {(s) => <OidcForm saved={s} readOnly={!can("settings:write", "*")} />}
+    </QueryState>
+  );
+}
+
 /** Settings card "Single sign-on (OIDC)". */
 export function OidcCard() {
   const can = useCan();
   const allowed = can("tokens:read", "*");
-  const settings = useOidcSettings(allowed);
   if (!allowed) return null;
   return (
     <Card>
@@ -242,9 +287,9 @@ export function OidcCard() {
         description="Let users sign in with an OpenID Connect provider such as Authelia, Authentik or Keycloak. An account must be linked on the Account page first."
       />
       <CardContent>
-        <QueryState query={settings} loading={<Skeleton className="h-40" />}>
-          {(s) => <OidcForm saved={s} readOnly={!can("settings:write", "*")} />}
-        </QueryState>
+        <FleetSettings op="get-oidc-settings" queryKey={qk.oidcSettings} what="single sign-on settings" fields={fleetFields} apply={fleetApply}>
+          <OidcBody />
+        </FleetSettings>
       </CardContent>
     </Card>
   );
