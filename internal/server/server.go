@@ -38,6 +38,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/certs"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/config"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/crowdsec"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/domainexp"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/errorlog"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/events"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/fleet"
@@ -590,6 +591,10 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		histSvc = histimport.New(histimport.Options{Deps: an.History(), Audit: auditLog, Now: now, Log: log,
 			Hosts: func(ctx context.Context) (hosts.State, error) { return repo.LoadState(ctx, st.DB) }})
 	}
+	// Domain registration expiry through RDAP (outbound requests, only the registrable domain names). Its Run stops with
+	// the producers: it publishes events, so it stops before the notify service.
+	domainsSvc := domainexp.New(domainexp.Options{Store: st, Hosts: svc, Audit: auditLog, Events: notifySvc,
+		Version: version.Version, Now: now, Log: log})
 	// The error service turns reload and certificate events into system error rows; notify sends them.
 	pub := events.Tee(notifySvc, errs)
 	svc.SetEvents(pub)
@@ -704,6 +709,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	prodWG.Go(func() { scan.Run(prodCtx) })
 	prodWG.Go(func() { sitesSvc.Run(prodCtx) })
 	prodWG.Go(func() { backupSvc.Run(prodCtx) })
+	prodWG.Go(func() { domainsSvc.Run(prodCtx) })
 	if histSvc != nil {
 		prodWG.Go(func() { histSvc.Run(prodCtx) })
 	}
@@ -787,6 +793,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		Events:   notifySvc,
 		Notify:   notifySvc,
 		Uptime:   up,
+		Domains:  domainsSvc,
 		Errors:   errs,
 		Scanner:  scan,
 		CrowdSec: csSvc,

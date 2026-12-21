@@ -30,6 +30,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/certs"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/config"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/crowdsec"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/domainexp"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/errorlog"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/events"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/fleet"
@@ -135,6 +136,7 @@ func newFixtureEvents(t *testing.T, withUser bool, pub events.Publisher) *fixtur
 	hostRepo := hosts.NewRepo(s, now)
 	d.Uptime = uptime.New(uptime.Options{Store: s, Audit: d.Audit, Events: d.Events, Now: now, Log: log,
 		Hosts: func(ctx context.Context) (hosts.State, error) { return hostRepo.LoadState(ctx, s.DB) }})
+	d.Domains = domainexp.New(domainexp.Options{Store: s, Audit: d.Audit, Hosts: d.Proxy, Now: now, Log: log})
 	// No Sink: tests store error rows through Deps.Analytics (analyticsHosts sets it after the fixture).
 	d.Errors = errorlog.New(errorlog.Options{Store: s, Audit: d.Audit, Events: d.Events, Now: now, Log: log})
 	if err := d.Errors.Load(ctx); err != nil {

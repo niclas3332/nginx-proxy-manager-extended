@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Domain registration expiry
+
+- npme reads the registration expiry of the registrable domains of your hosts through RDAP (IANA bootstrap, https only, 1 request/s per host) and raises `domain.expiring` (warning, critical at 7 days or less). Only the registrable domain names are sent; turn it off in the settings (`/api/v1/settings/domains`). New operations `list-domain-expiry` (also a live operation of the Fleet), `get-domain-expiry-settings`, `update-domain-expiry-settings`, `check-domain-expiry`; three MCP tools; YAML settings key `domains`.
+
 ### Fleet (preview)
 
 Only in the image `:fleet-test` (branch `fleet-test`); see [Fleet](README.md#fleet-multiple-instances).

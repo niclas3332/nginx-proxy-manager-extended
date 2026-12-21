@@ -30,6 +30,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/builds"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/certs"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/crowdsec"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/domainexp"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/errorlog"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/events"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/fleet"
@@ -98,6 +99,8 @@ type Deps struct {
 	Fleet *fleet.Service
 	// Uptime serves the uptime monitors, incidents, status pages and uptime settings.
 	Uptime *uptime.Service
+	// Domains serves the domain registration expiry (RDAP).
+	Domains *domainexp.Service
 	// Errors serves the error incidents and error settings; the error rows come from Analytics.
 	Errors *errorlog.Service
 	// Scanner serves the scanner blocker: status, blocks and settings.
@@ -196,6 +199,7 @@ func New(d Deps) (http.Handler, huma.API) {
 	registerBlockCheck(h, d)
 	registerSites(h, d)
 	registerSitesSettings(h, d)
+	registerDomains(h, d)
 	registerApps(h, d)
 	registerGitSources(h, d)
 	registerBuilds(h, d)

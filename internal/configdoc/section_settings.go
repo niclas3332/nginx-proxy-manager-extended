@@ -24,6 +24,7 @@ var settingOps = []struct{ key, get, update string }{
 	{"crowdsec", "get-crowdsec-settings", "update-crowdsec-settings"},
 	{"oauth", "get-oauth-settings", "update-oauth-settings"},
 	{"oidc", "get-oidc-settings", "update-oidc-settings"},
+	{"domains", "get-domain-expiry-settings", "update-domain-expiry-settings"},
 }
 
 // exportSettings adds every setting the caller can read; a GET that answers with a problem (403 without the read

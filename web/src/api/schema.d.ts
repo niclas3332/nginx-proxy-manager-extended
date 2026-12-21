@@ -1542,6 +1542,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/domains/expiry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the registration expiry of the domains of your hosts
+         * @description One row per registrable domain of the hosts you may read, the soonest expiry first. Privacy: the check sends only the registrable domain name (for example example.com) of your hosts, to the public RDAP server of its registry (found through data.iana.org) and to the registrar server the registry refers to. Nothing else is sent. Turn it off in the settings to stop all requests. Registries without an RDAP server or without an expiry date (for example .de) have state unknown.
+         */
+        get: operations["list-domain-expiry"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/domains/expiry/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Check the domain expiry now
+         * @description Starts a check of every domain in the background and answers 202 at once; read the result with list-domain-expiry. At most 2 per minute (429 rate_limited). Needs hosts:write on all hosts. Privacy: the check sends only the registrable domain name (for example example.com) of your hosts, to the public RDAP server of its registry (found through data.iana.org) and to the registrar server the registry refers to. Nothing else is sent. Turn it off in the settings to stop all requests.
+         */
+        post: operations["check-domain-expiry"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/errors": {
         parameters: {
             query?: never;
@@ -3345,6 +3385,30 @@ export interface paths {
          * @description Replaces the settings. With enabled=true npme first calls GET <lapi_url>/v1/decisions?ip=192.0.2.1 with the key and, with machine_id, logs in at <lapi_url>/v1/watchers/login (422 crowdsec_unreachable with the reason). Secrets (key, machine_password, captcha_secret): absent keeps, empty removes. A saved change starts a full sync; turning CrowdSec off removes its blocks. nginx is never reloaded. With dry_run=true it only validates and checks. Recorded in the audit log as settings.crowdsec_updated (never the key).
          */
         put: operations["update-crowdsec-settings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/settings/domains": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the domain expiry settings
+         * @description Needs hosts:read on all hosts. Privacy: the check sends only the registrable domain name (for example example.com) of your hosts, to the public RDAP server of its registry (found through data.iana.org) and to the registrar server the registry refers to. Nothing else is sent. Turn it off in the settings to stop all requests.
+         */
+        get: operations["get-domain-expiry-settings"];
+        /**
+         * Change the domain expiry settings
+         * @description Replaces the settings. Turning the check off stops all requests and resolves open domain.expiring events. Recorded in the audit log as settings.domains_updated. Privacy: the check sends only the registrable domain name (for example example.com) of your hosts, to the public RDAP server of its registry (found through data.iana.org) and to the registrar server the registry refers to. Nothing else is sent. Turn it off in the settings to stop all requests.
+         */
+        put: operations["update-domain-expiry-settings"];
         post?: never;
         delete?: never;
         options?: never;
@@ -6049,6 +6113,17 @@ export interface components {
             /** @description The new password, at least 12 characters */
             new_password: string;
         };
+        CheckDomainExpiryOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/CheckDomainExpiryOutputBody.json
+             */
+            readonly $schema?: string;
+            dry_run: boolean;
+            /** @description The check of all domains runs in the background */
+            started: boolean;
+        };
         CheckIPBlockOutputBody: {
             /**
              * Format: uri
@@ -6768,6 +6843,50 @@ export interface components {
              * @enum {string}
              */
             result: "ok" | "dns_not_found" | "not_reachable" | "other_server" | "nginx_off";
+        };
+        DomainHostBody: {
+            /** @description The domains of this host under the registrable domain */
+            domains: string[] | null;
+            /** @description Host ID */
+            id: string;
+        };
+        DomainItemBody: {
+            /** @description Last check (RFC 3339) */
+            checked_at?: string;
+            /**
+             * Format: int64
+             * @description Whole days until the expiry; negative when it has passed
+             */
+            days_left?: number;
+            /** @description Registrable domain (example.com) */
+            domain: string;
+            /** @description Registration expiry (RFC 3339); empty when the registry does not publish it */
+            expires_at?: string;
+            /** @description The hosts you may read that use this domain */
+            hosts: components["schemas"]["DomainHostBody"][] | null;
+            /** @description Why the state is not ok */
+            note?: string;
+            registrar?: string;
+            /**
+             * @description ok = expiry known; unknown = no RDAP server or no expiry event (see note); not_found = the registry does not know the domain; error = the last check failed (the previous expiry is kept); pending = not checked yet
+             * @enum {string}
+             */
+            state: "ok" | "unknown" | "not_found" | "error" | "pending";
+        };
+        DomainSettingsBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/DomainSettingsBody.json
+             */
+            readonly $schema?: string;
+            /** @description Check the expiry of the domains through RDAP. Off = no requests and no events */
+            enabled: boolean;
+            /**
+             * Format: int64
+             * @description Raise domain.expiring this many days before the expiry
+             */
+            warn_days: number;
         };
         DryRunOutputBody: {
             /**
@@ -8256,6 +8375,18 @@ export interface components {
              */
             readonly $schema?: string;
             providers: components["schemas"]["DnsProviderBody"][] | null;
+        };
+        ListDomainExpiryOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/ListDomainExpiryOutputBody.json
+             */
+            readonly $schema?: string;
+            enabled: boolean;
+            items: components["schemas"]["DomainItemBody"][] | null;
+            /** Format: int64 */
+            warn_days: number;
         };
         ListErrorGroupsOutputBody: {
             /**
@@ -11195,6 +11326,15 @@ export interface components {
             poll_seconds: number;
             /** @description true when the stored settings could not be read: CrowdSec is off until valid settings are saved; always false after a save */
             stored_invalid: boolean;
+        };
+        UpdateDomainSettingsOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/UpdateDomainSettingsOutputBody.json
+             */
+            readonly $schema?: string;
+            dry_run: boolean;
         };
         UpdateErrorSettingsOutputBody: {
             /**
@@ -15800,6 +15940,67 @@ export interface operations {
             };
         };
     };
+    "list-domain-expiry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ListDomainExpiryOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "check-domain-expiry": {
+        parameters: {
+            query?: {
+                /** @description Only check the permissions: nothing is started */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Accepted */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CheckDomainExpiryOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     "list-errors": {
         parameters: {
             query?: {
@@ -19969,6 +20170,71 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["UpdateCrowdSecSettingsOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "get-domain-expiry-settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DomainSettingsBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "update-domain-expiry-settings": {
+        parameters: {
+            query?: {
+                /** @description Validate the settings without saving them */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DomainSettingsBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpdateDomainSettingsOutputBody"];
                 };
             };
             /** @description Error */

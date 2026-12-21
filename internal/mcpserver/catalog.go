@@ -183,6 +183,10 @@ var catalog = []catalogEntry{
 	{op: "get-sites-settings"},
 	{op: "update-sites-settings", notes: []string{noteReplace}},
 
+	{op: "list-domain-expiry"},
+	{op: "get-domain-expiry-settings"},
+	{op: "update-domain-expiry-settings", notes: []string{noteReplace}},
+
 	{op: "list-apps"},
 	{op: "get-app"},
 	{op: "get-app-workflow"},

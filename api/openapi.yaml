@@ -2970,6 +2970,25 @@ components:
         - current_password
         - new_password
       type: object
+    CheckDomainExpiryOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/CheckDomainExpiryOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        dry_run:
+          type: boolean
+        started:
+          description: The check of all domains runs in the background
+          type: boolean
+      required:
+        - started
+        - dry_run
+      type: object
     CheckIPBlockOutputBody:
       additionalProperties: false
       properties:
@@ -4191,6 +4210,88 @@ components:
         - addresses
         - result
         - detail
+      type: object
+    DomainHostBody:
+      additionalProperties: false
+      properties:
+        domains:
+          description: The domains of this host under the registrable domain
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        id:
+          description: Host ID
+          type: string
+      required:
+        - id
+        - domains
+      type: object
+    DomainItemBody:
+      additionalProperties: false
+      properties:
+        checked_at:
+          description: Last check (RFC 3339)
+          type: string
+        days_left:
+          description: Whole days until the expiry; negative when it has passed
+          format: int64
+          type: integer
+        domain:
+          description: Registrable domain (example.com)
+          type: string
+        expires_at:
+          description: Registration expiry (RFC 3339); empty when the registry does not publish it
+          type: string
+        hosts:
+          description: The hosts you may read that use this domain
+          items:
+            $ref: "#/components/schemas/DomainHostBody"
+          type:
+            - array
+            - "null"
+        note:
+          description: Why the state is not ok
+          type: string
+        registrar:
+          type: string
+        state:
+          description: ok = expiry known; unknown = no RDAP server or no expiry event (see note); not_found = the registry does not know the domain; error = the last check failed (the previous expiry is kept); pending = not checked yet
+          enum:
+            - ok
+            - unknown
+            - not_found
+            - error
+            - pending
+          type: string
+      required:
+        - domain
+        - hosts
+        - state
+      type: object
+    DomainSettingsBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/DomainSettingsBody.json
+          format: uri
+          readOnly: true
+          type: string
+        enabled:
+          description: Check the expiry of the domains through RDAP. Off = no requests and no events
+          type: boolean
+        warn_days:
+          description: Raise domain.expiring this many days before the expiry
+          format: int64
+          maximum: 180
+          minimum: 1
+          type: integer
+      required:
+        - enabled
+        - warn_days
       type: object
     DryRunOutputBody:
       additionalProperties: false
@@ -7050,6 +7151,32 @@ components:
             - "null"
       required:
         - providers
+      type: object
+    ListDomainExpiryOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/ListDomainExpiryOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        enabled:
+          type: boolean
+        items:
+          items:
+            $ref: "#/components/schemas/DomainItemBody"
+          type:
+            - array
+            - "null"
+        warn_days:
+          format: int64
+          type: integer
+      required:
+        - enabled
+        - warn_days
+        - items
       type: object
     ListErrorGroupsOutputBody:
       additionalProperties: false
@@ -12526,6 +12653,21 @@ components:
         - captcha_provider
         - captcha_site_id
         - captcha_grace_minutes
+      type: object
+    UpdateDomainSettingsOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/UpdateDomainSettingsOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        dry_run:
+          type: boolean
+      required:
+        - dry_run
       type: object
     UpdateErrorSettingsOutputBody:
       additionalProperties: false
@@ -18813,6 +18955,60 @@ paths:
       summary: Get a DNS provider
       tags:
         - dns-credentials
+  /api/v1/domains/expiry:
+    get:
+      description: "One row per registrable domain of the hosts you may read, the soonest expiry first. Privacy: the check sends only the registrable domain name (for example example.com) of your hosts, to the public RDAP server of its registry (found through data.iana.org) and to the registrar server the registry refers to. Nothing else is sent. Turn it off in the settings to stop all requests. Registries without an RDAP server or without an expiry date (for example .de) have state unknown."
+      operationId: list-domain-expiry
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListDomainExpiryOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: List the registration expiry of the domains of your hosts
+      tags:
+        - domains
+  /api/v1/domains/expiry/check:
+    post:
+      description: "Starts a check of every domain in the background and answers 202 at once; read the result with list-domain-expiry. At most 2 per minute (429 rate_limited). Needs hosts:write on all hosts. Privacy: the check sends only the registrable domain name (for example example.com) of your hosts, to the public RDAP server of its registry (found through data.iana.org) and to the registrar server the registry refers to. Nothing else is sent. Turn it off in the settings to stop all requests."
+      operationId: check-domain-expiry
+      parameters:
+        - description: "Only check the permissions: nothing is started"
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: "Only check the permissions: nothing is started"
+            type: boolean
+      responses:
+        "202":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CheckDomainExpiryOutputBody"
+          description: Accepted
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Check the domain expiry now
+      tags:
+        - domains
   /api/v1/errors:
     get:
       description: Single error rows, newest first, paged with cursor. Rows never contain a client IP or a query string. Without analytics storage this answers 503 analytics_unavailable. Tokens see only the hosts they have logs:read for.
@@ -23365,6 +23561,65 @@ paths:
       summary: Change the CrowdSec bouncer settings
       tags:
         - crowdsec
+  /api/v1/settings/domains:
+    get:
+      description: "Needs hosts:read on all hosts. Privacy: the check sends only the registrable domain name (for example example.com) of your hosts, to the public RDAP server of its registry (found through data.iana.org) and to the registrar server the registry refers to. Nothing else is sent. Turn it off in the settings to stop all requests."
+      operationId: get-domain-expiry-settings
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DomainSettingsBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Get the domain expiry settings
+      tags:
+        - settings
+    put:
+      description: "Replaces the settings. Turning the check off stops all requests and resolves open domain.expiring events. Recorded in the audit log as settings.domains_updated. Privacy: the check sends only the registrable domain name (for example example.com) of your hosts, to the public RDAP server of its registry (found through data.iana.org) and to the registrar server the registry refers to. Nothing else is sent. Turn it off in the settings to stop all requests."
+      operationId: update-domain-expiry-settings
+      parameters:
+        - description: Validate the settings without saving them
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Validate the settings without saving them
+            type: boolean
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DomainSettingsBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UpdateDomainSettingsOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Change the domain expiry settings
+      tags:
+        - settings
   /api/v1/settings/errors:
     get:
       description: The spike detection settings and the table of error causes. Needs logs:read on all resources.
