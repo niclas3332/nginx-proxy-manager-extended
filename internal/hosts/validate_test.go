@@ -388,3 +388,87 @@ func TestValidateLimits(t *testing.T) {
 		})
 	}
 }
+
+func honeypotHost() *Host {
+	return &Host{Name: "trap", Kind: KindHoneypot, Domains: []string{"trap.example.com"}, Network: NetworkPolicy{Mode: "everyone"}}
+}
+
+// A honeypot host gets its defaults and privacy full; wildcard domains, snippets, access lists and the other features
+// of normal hosts are refused (Ruling R16); a domain of the admin host is taken like any other.
+func TestValidateHoneypotHost(t *testing.T) {
+	h := honeypotHost()
+	h.Privacy, h.Network.Mode = "off", ""
+	if err := h.Normalize(); err != nil {
+		t.Fatal(err)
+	}
+	if h.Privacy != "full" || h.Honeypot == nil || *h.Honeypot != (HoneypotConfig{Response: HoneypotClose, Ban: HoneypotBanRule}) ||
+		h.Network.Mode != "everyone" {
+		t.Fatalf("defaults: privacy %q, honeypot %+v, network %q", h.Privacy, h.Honeypot, h.Network.Mode)
+	}
+	for _, c := range []struct {
+		name, field string
+		mut         func(h *Host)
+	}{
+		{"wildcard domain", "domains[0]", func(h *Host) { h.Domains = append(h.Domains, "*.trap.example.com") }},
+		{"snippet", "snippet", func(h *Host) { h.Snippet = "return 200;" }},
+		{"access list", "access_list_id", func(h *Host) { h.AccessListID = "a1" }},
+		{"network", "network.mode", func(h *Host) { h.Network.Mode = "local" }},
+		{"force https", "tls.force_https", func(h *Host) { h.CertificateID, h.TLS.ForceHTTPS = "c1", true }},
+		{"hsts", "tls.hsts", func(h *Host) { h.CertificateID, h.TLS.HSTS = "c1", true }},
+		{"security headers", "security_headers", func(h *Host) { h.SecurityHeaders = SecurityHeadersBasic }},
+		{"appsec", "crowdsec_appsec", func(h *Host) { h.CrowdSecAppSec = true }},
+		{"deploy endpoint", "deploy_endpoint", func(h *Host) { h.CertificateID, h.DeployEndpoint = "c1", true }},
+		{"response", "honeypot.response", func(h *Host) { h.Honeypot = &HoneypotConfig{Response: "teapot"} }},
+		{"ban", "honeypot.ban", func(h *Host) { h.Honeypot = &HoneypotConfig{Ban: "never"} }},
+		{"config on another kind", "honeypot", func(h *Host) {
+			h.Kind, h.Proxy = KindProxy, &ProxyConfig{Scheme: "http", Host: "app", Port: 80}
+			h.Honeypot = &HoneypotConfig{}
+		}},
+	} {
+		h := honeypotHost()
+		c.mut(h)
+		var ve *ValidationError
+		if err := h.Normalize(); !errors.As(err, &ve) || ve.Field != c.field {
+			t.Errorf("%s: err %v, want field %s", c.name, err, c.field)
+		}
+	}
+	ok := honeypotHost()
+	ok.CertificateID, ok.TLS.HTTP2 = "c1", true
+	ok.Honeypot = &HoneypotConfig{Response: HoneypotItWorks, Ban: HoneypotBanEver}
+	if err := ok.Normalize(); err != nil {
+		t.Fatalf("certificate with http2: %v", err)
+	}
+
+	storetest.ForEachDialect(t, func(t *testing.T, s *store.Store) {
+		ctx, r := context.Background(), testRepo(s)
+		admin := &Host{Name: "admin", Kind: KindAdmin, Domains: []string{"admin.example.com"}, CertificateID: "c1",
+			Network: NetworkPolicy{Mode: "everyone"}}
+		if err := admin.Normalize(); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.CreateHost(ctx, s.DB, admin); err != nil {
+			t.Fatal(err)
+		}
+		h := honeypotHost()
+		h.Domains = []string{"admin.example.com"}
+		if err := h.Normalize(); err != nil {
+			t.Fatal(err)
+		}
+		var dt *DomainTakenError
+		if err := r.CreateHost(ctx, s.DB, h); !errors.As(err, &dt) || dt.HostID != admin.ID {
+			t.Fatalf("honeypot on the admin domain: %v", err)
+		}
+		h = honeypotHost()
+		h.Honeypot = &HoneypotConfig{Response: HoneypotNotFound, Ban: HoneypotBanEver}
+		if err := h.Normalize(); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.CreateHost(ctx, s.DB, h); err != nil {
+			t.Fatal(err)
+		}
+		got, err := r.GetHost(ctx, s.DB, h.ID)
+		if err != nil || got.Honeypot == nil || *got.Honeypot != *h.Honeypot || got.Privacy != "full" {
+			t.Fatalf("stored honeypot %+v privacy %q: %v", got.Honeypot, got.Privacy, err)
+		}
+	})
+}

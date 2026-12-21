@@ -49,6 +49,10 @@ type Suspect struct {
 	// Fleet marks a suspect of the controller's union host sweep (ObserveFleetSweep): it becomes a fleet block once a
 	// fleet blocker is set; until then it is blocked here like any other suspect.
 	Fleet bool
+	// Honeypot is the first domain of the honeypot host a request went to (rule honeypot: reason honeypot:<Honeypot>);
+	// Forever: the block has no end (the honeypot bans forever).
+	Honeypot string
+	Forever  bool
 }
 
 // tracker scores addresses in memory. It is not safe for concurrent use: the caller holds its lock.

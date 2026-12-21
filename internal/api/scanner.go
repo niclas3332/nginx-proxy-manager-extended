@@ -25,7 +25,7 @@ import (
 type scannerBlockBody struct {
 	ID         string    `json:"id" doc:"Empty in a dry run of a new block"`
 	IP         string    `json:"ip" example:"203.0.113.9" doc:"The blocked address, or the blocked range in CIDR notation"`
-	Reason     string    `json:"reason" doc:"manual, rule:<rule id> (an automatic block of the scanner blocker: attack_paths, many_404s, host_sweep, default_server, no_user_agent or user_agents), auto (automatic blocks made before the blocking rules) or fleet:<rule> (a copy of a fleet block: fleet:manual for a block an admin made for all instances, fleet:<rule id> for an automatic block an instance reported)"`
+	Reason     string    `json:"reason" doc:"manual, rule:<rule id> (an automatic block of the scanner blocker: attack_paths, many_404s, host_sweep, default_server, no_user_agent, user_agents or rate_limit), honeypot:<domain> (a request to a honeypot host; the first domain of the host), auto (automatic blocks made before the blocking rules) or fleet:<rule> (a copy of a fleet block: fleet:manual for a block an admin made for all instances, fleet:<rule id> or fleet:honeypot:<domain> for an automatic block an instance reported)"`
 	Note       string    `json:"note"`
 	Patterns   []string  `json:"patterns" doc:"Patterns and rule hits (rule:<id>, ua:<user-agent pattern>) of the address, the most hits first (automatic blocks)"`
 	HostIDs    []string  `json:"host_ids" doc:"Hosts the address hit (automatic blocks)"`
@@ -129,6 +129,7 @@ type ScannerSettingsBody struct {
 	DefaultServer *ScannerToggleBody      `json:"default_server,omitempty" doc:"Rule default_server: a request to the default server (a Host no host serves; not ACME challenges, not the HTTPS answer 421) is one hit. Absent on a change: the stored rule stays."`
 	NoUserAgent   *ScannerToggleBody      `json:"no_user_agent,omitempty" doc:"Rule no_user_agent: a request without User-Agent header is one hit (default off). Absent on a change: the stored rule stays."`
 	UserAgents    *ScannerUARuleBody      `json:"user_agents,omitempty" doc:"Rule user_agents: nginx refuses requests of known scanner user agents (444); each refused request is one hit, a pattern with ban blocks at once. Absent on a change: the stored rule stays."`
+	Honeypot      *ScannerToggleBody      `json:"honeypot,omitempty" doc:"Rule honeypot (default on): any request to a honeypot host (kind honeypot) blocks the address at once (reason honeypot:<domain>; the block duration of the scanner with its escalation, or no end when the host bans forever). Off: the honeypot still answers but blocks nothing. Absent on a change: the stored rule stays."`
 	RequestRate   *ScannerRequestRateBody `json:"request_rate,omitempty" doc:"Rule request_rate: nginx's DoS limits, the global defaults of every proxy, site and app host that inherits them (a host can turn each one off or set its own value). A change re-renders the nginx config (nginx -t and a reload). Absent on a change: the stored rule stays."`
 	RateLimit     *ScannerRateBanBody     `json:"rate_limit,omitempty" doc:"Rule rate_limit: an address that gets threshold answers 429 of a request rate within one minute is blocked (reason rule:rate_limit). Answers 503 of a connection limit never count. Absent on a change: the stored rule stays."`
 }
@@ -197,6 +198,7 @@ type ScannerRulesBody struct {
 	DefaultServer     ScannerToggleBody      `json:"default_server"`
 	NoUserAgent       ScannerToggleBody      `json:"no_user_agent"`
 	UserAgents        ScannerUARuleBody      `json:"user_agents"`
+	Honeypot          ScannerToggleBody      `json:"honeypot"`
 	RequestRate       ScannerRequestRateBody `json:"request_rate"`
 	RateLimit         ScannerRateBanBody     `json:"rate_limit"`
 }
@@ -384,12 +386,12 @@ func (b ScannerUARuleBody) rule() scanner.UARule {
 // scannerSettingsBody is the body of s with every rule object present.
 func scannerSettingsBody(s scanner.Settings) ScannerSettingsBody {
 	hs, ds, nu, ua := ScannerHostSweepBody(s.HostSweep), ScannerToggleBody(s.DefaultServer), ScannerToggleBody(s.NoUserAgent), uaRuleBody(s.UserAgents)
-	rr, rl := requestRateBody(s.RequestRate), ScannerRateBanBody(s.RateLimitBan)
+	rr, rl, hp := requestRateBody(s.RequestRate), ScannerRateBanBody(s.RateLimitBan), ScannerToggleBody(s.Honeypot)
 	return ScannerSettingsBody{
 		Enabled: s.Enabled, Threshold: s.Threshold, WindowMinutes: s.WindowMinutes, BlockMinutes: s.BlockMinutes, Escalate: s.Escalate,
 		NotFoundThreshold: s.NotFoundThreshold, NeverBlockPrivate: s.NeverBlockPrivate, AllowCIDRs: orEmpty(s.AllowCIDRs),
 		AllowHosts: orEmpty(s.AllowHosts), BuiltinPatterns: s.BuiltinPatterns, CustomPatterns: orEmpty(s.CustomPatterns), IPv6PrefixBlock: s.IPv6PrefixBlock,
-		HostSweep: &hs, DefaultServer: &ds, NoUserAgent: &nu, UserAgents: &ua, RequestRate: &rr, RateLimit: &rl,
+		HostSweep: &hs, DefaultServer: &ds, NoUserAgent: &nu, UserAgents: &ua, Honeypot: &hp, RequestRate: &rr, RateLimit: &rl,
 	}
 }
 
@@ -401,7 +403,7 @@ func scannerSettingsOf(b ScannerSettingsBody, cur scanner.Settings) scanner.Sett
 		NotFoundThreshold: b.NotFoundThreshold, NeverBlockPrivate: b.NeverBlockPrivate, AllowCIDRs: b.AllowCIDRs,
 		AllowHosts: b.AllowHosts, BuiltinPatterns: b.BuiltinPatterns, CustomPatterns: b.CustomPatterns, IPv6PrefixBlock: b.IPv6PrefixBlock,
 		HostSweep: cur.HostSweep, DefaultServer: cur.DefaultServer, NoUserAgent: cur.NoUserAgent, UserAgents: cur.UserAgents,
-		RequestRate: cur.RequestRate, RateLimitBan: cur.RateLimitBan,
+		RequestRate: cur.RequestRate, RateLimitBan: cur.RateLimitBan, Honeypot: cur.Honeypot,
 	}
 	if b.AllowHosts == nil {
 		s.AllowHosts = cur.AllowHosts
@@ -418,6 +420,9 @@ func scannerSettingsOf(b ScannerSettingsBody, cur scanner.Settings) scanner.Sett
 	if b.UserAgents != nil {
 		s.UserAgents = b.UserAgents.rule()
 	}
+	if b.Honeypot != nil {
+		s.Honeypot = scanner.ToggleRule(*b.Honeypot)
+	}
 	if b.RequestRate != nil {
 		s.RequestRate = requestRateRule(*b.RequestRate)
 	}
@@ -432,7 +437,7 @@ func scannerRulesBody(r scanner.Rules) ScannerRulesBody {
 		Enabled: r.Enabled, Threshold: r.Threshold, WindowMinutes: r.WindowMinutes, BlockMinutes: r.BlockMinutes, Escalate: r.Escalate,
 		NotFoundThreshold: r.NotFoundThreshold, BuiltinPatterns: r.BuiltinPatterns, CustomPatterns: orEmpty(r.CustomPatterns),
 		IPv6PrefixBlock: r.IPv6PrefixBlock, HostSweep: ScannerHostSweepBody(r.HostSweep), DefaultServer: ScannerToggleBody(r.DefaultServer),
-		NoUserAgent: ScannerToggleBody(r.NoUserAgent), UserAgents: uaRuleBody(r.UserAgents),
+		NoUserAgent: ScannerToggleBody(r.NoUserAgent), UserAgents: uaRuleBody(r.UserAgents), Honeypot: ScannerToggleBody(r.Honeypot),
 		RequestRate: requestRateBody(r.RequestRate), RateLimit: ScannerRateBanBody(r.RateLimitBan),
 	}
 }
@@ -591,7 +596,7 @@ func registerScanner(h huma.API, d Deps) {
 		OperationID: "update-scanner-settings", Method: http.MethodPut, Path: "/api/v1/settings/scanner",
 		Summary: "Change the scanner blocker settings", Tags: []string{tag},
 		Description: "Replaces all settings and returns the saved settings (patterns lowercased, allow_cidrs canonical); with dry_run=true it only " +
-			"validates them and saves nothing. A rule object (host_sweep, default_server, no_user_agent, user_agents, request_rate, rate_limit) that is left out keeps its stored value. " +
+			"validates them and saves nothing. A rule object (host_sweep, default_server, no_user_agent, user_agents, honeypot, request_rate, rate_limit) that is left out keeps its stored value. " +
 			"A change of request_rate re-renders the nginx config in the background (nginx -t and a reload; a config nginx rejects keeps the old one and raises nginx.reload_failed). " +
 			"A change that would need more than 16 different request rates (the global rate and the own rates of the hosts) answers 422 invalid_input, also as a dry run. " +
 			"While this instance uses the rules shared by the fleet controller, a change of a rule field is 409 fleet_managed " +
@@ -622,11 +627,11 @@ func registerScanner(h huma.API, d Deps) {
 }
 
 type scannerRuleBody struct {
-	ID        string `json:"id" enum:"attack_paths,many_404s,host_sweep,default_server,no_user_agent,user_agents,request_rate,rate_limit"`
+	ID        string `json:"id" enum:"attack_paths,many_404s,host_sweep,default_server,no_user_agent,user_agents,honeypot,request_rate,rate_limit"`
 	Enabled   bool   `json:"enabled" doc:"The rule is on in the rules in use (this instance's own, or the ones the fleet controller shares), before rule_overrides"`
 	OffHere   bool   `json:"off_here" doc:"The rule is turned off on this instance (only while the shared rules are used)"`
 	Hits24h   int    `json:"hits_24h" doc:"Hits of the rule since since (counted in memory: a restart starts at zero); request_rate: the requests nginx limited (429 and 503), rate_limit: the addresses that reached the threshold"`
-	Blocks24h int    `json:"blocks_24h" doc:"Blocks of this instance with reason rule:<id> in the last 24 hours"`
+	Blocks24h int    `json:"blocks_24h" doc:"Blocks of this instance with reason rule:<id> in the last 24 hours (honeypot: reasons honeypot:<domain> and fleet:honeypot:<domain>)"`
 }
 
 type getScannerRulesOutput struct {
@@ -638,7 +643,16 @@ type getScannerRulesOutput struct {
 		Rules      []scannerRuleBody      `json:"rules"`
 		Settings   ScannerSettingsBody    `json:"settings" doc:"The scanner settings in use: this instance's settings with the shared rules and the overrides applied"`
 		Limits     []scannerHostLimitBody `json:"limits" doc:"Hosts whose requests nginx limited since since (most first; counted in memory): answers 429 of a request rate and 503 of a connection limit"`
+		Honeypots  []scannerHoneypotBody  `json:"honeypots" doc:"The enabled honeypot hosts with their counters since since (counted in memory), ordered by first domain"`
 	}
+}
+
+type scannerHoneypotBody struct {
+	HostID      string     `json:"host_id"`
+	Domains     []string   `json:"domains"`
+	Hits24h     int        `json:"hits_24h" doc:"Requests to the honeypot (not ACME challenges, not requests of addresses that were blocked already)"`
+	LastHitAt   *time.Time `json:"last_hit_at" required:"false" doc:"Time of the last request; null when there was none since npme started"`
+	WouldBan24h int        `json:"would_ban_24h" doc:"Addresses of the never-block set that would have been banned (each counted at most once per hour; the container log names them)"`
 }
 
 type scannerHostLimitBody struct {
@@ -651,7 +665,7 @@ type updateScannerRuleOverridesInput struct {
 	clientInfo
 	DryRun bool `query:"dry_run" doc:"Validate the overrides without saving them"`
 	Body   struct {
-		Off []string `json:"off" maxItems:"20" doc:"Rule IDs to turn off on this instance: attack_paths, many_404s, host_sweep, default_server, no_user_agent, user_agents, request_rate, rate_limit"`
+		Off []string `json:"off" maxItems:"20" doc:"Rule IDs to turn off on this instance: attack_paths, many_404s, host_sweep, default_server, no_user_agent, user_agents, honeypot, request_rate, rate_limit"`
 	}
 }
 
@@ -695,6 +709,14 @@ func registerScannerRules(h huma.API, d Deps) {
 		for i, l := range v.Limits {
 			b.Limits[i] = scannerHostLimitBody{HostID: l.HostID, RateLimited24h: l.RateLimited24h, ConnLimited24h: l.ConnLimited24h}
 		}
+		b.Honeypots = make([]scannerHoneypotBody, len(v.Honeypots))
+		for i, x := range v.Honeypots {
+			b.Honeypots[i] = scannerHoneypotBody{HostID: x.HostID, Domains: orEmpty(x.Domains), Hits24h: x.Hits24h, WouldBan24h: x.WouldBan24h}
+			if x.LastHitAt > 0 {
+				t := time.UnixMilli(x.LastHitAt).UTC()
+				b.Honeypots[i].LastHitAt = &t
+			}
+		}
 		return out, nil
 	})
 
@@ -703,7 +725,7 @@ func registerScannerRules(h huma.API, d Deps) {
 		Summary: "Turn shared blocking rules off on this instance", Tags: []string{tag},
 		Description: "Replaces the list of rules turned off on this instance while it uses the rules shared by the fleet controller " +
 			"(attack_paths turns off every path pattern, many_404s the 404 threshold, request_rate the global DoS defaults and the total (own host values stay), " +
-			"rate_limit the flood ban, the others their rule). Without shared rules: 409 fleet_not_managed. " +
+			"rate_limit the flood ban, honeypot the honeypot bans (the honeypot hosts still answer), the others their rule). Without shared rules: 409 fleet_not_managed. " +
 			"An unknown rule ID is 422 invalid_input, and so is a change that would need more than 16 different request rates (also as a dry run). Recorded in the audit log as scanner.rule_overrides_updated. Needs settings:write on all resources.",
 	}, OpMeta{Scope: settings}, func(ctx context.Context, in *updateScannerRuleOverridesInput) (*updateScannerRuleOverridesOutput, error) {
 		if err := requireGlobal(ctx, settings); err != nil {

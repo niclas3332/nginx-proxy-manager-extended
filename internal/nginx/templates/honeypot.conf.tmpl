@@ -1,0 +1,24 @@
+# host {{.ID}} (honeypot)
+server {
+    set $npme_blk "";
+    set $npme_hid "{{.HID}}";
+{{- range .Listens}}
+    listen {{.}};
+{{- end}}
+    server_name {{.Names}};
+    set $npme_host "{{.ID}}";
+{{- template "guards" .}}
+{{template "acme" .}}
+
+    # every request here bans the address (scanner rule honeypot)
+    location / {
+{{- if eq .Response "not_found"}}
+        return 404;
+{{- else if eq .Response "it_works"}}
+        default_type text/html;
+        return 200 "<html><body><h1>It works!</h1></body></html>";
+{{- else}}
+        return 444;
+{{- end}}
+    }
+}

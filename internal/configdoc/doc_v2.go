@@ -124,6 +124,13 @@ type AppRef struct {
 	Previews   bool   `yaml:"previews,omitempty"`
 }
 
+// HoneypotRef is the config of a host of kind honeypot: its answer and how long a request bans (the REST field
+// honeypot).
+type HoneypotRef struct {
+	Response string `yaml:"response"`
+	Ban      string `yaml:"ban"`
+}
+
 // HasV1 reports whether d has YAML v1 content (networks, proxy profiles, access lists, DNS credentials,
 // certificates, hosts): the proxy engine stage runs only then.
 func (d Doc) HasV1() bool {

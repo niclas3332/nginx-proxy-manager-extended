@@ -47,7 +47,7 @@ func supportedKind(k hosts.Kind) bool {
 
 // v2HostKind reports whether k is a host kind YAML v2 adds (the admin host is never exported or imported).
 func v2HostKind(k hosts.Kind) bool {
-	return k == hosts.KindSite || k == hosts.KindApp || k == hosts.KindStatus
+	return k == hosts.KindSite || k == hosts.KindApp || k == hosts.KindStatus || k == hosts.KindHoneypot
 }
 
 // skipHost returns why h is not exported ("" when it is): a kind the document does not carry, or a site or app the
@@ -265,6 +265,9 @@ func exportHost(h hosts.Host, names map[string]string, targets *Names, secrets b
 	if a := h.App; a != nil {
 		name, _ := targets.targetName(h)
 		out.App = &AppRef{App: name, Websockets: a.Websockets, Previews: a.Previews}
+	}
+	if hp := h.Honeypot; hp != nil {
+		out.Honeypot = &HoneypotRef{Response: hp.Response, Ban: hp.Ban}
 	}
 	var err error
 	if h.AccessListID != "" {

@@ -1905,6 +1905,23 @@ An address that gets `rate_limit.threshold` answers 429 within one minute is blo
 
 Not limited: every address of [What is never blocked](#what-is-never-blocked) (npme writes them to `<NPME_RUN_DIR>/ratelimit-exempt.conf`, within about 10 seconds of a change), the admin host, status pages, TCP/UDP streams and the HTTPS default server. The plain-HTTP default server uses the global rate and the total. A change of the global values re-renders the nginx config (an nginx test and a reload); if nginx rejects it, the old limits stay and `nginx.reload_failed` is raised. Like HSTS, a location-level `add_header` in a snippet drops the `Retry-After` header of that location.
 
+### Honeypot hosts
+
+A **honeypot host** (kind `honeypot`) is a trap: a domain you never link anywhere, so no real visitor ever opens it. Only scanners that walk DNS records, certificate transparency logs or IP ranges find it. Any request to it (except an ACME challenge) blocks the address **at once**, without a threshold, with reason `honeypot:<first domain of the host>` (scanner rule `honeypot`, default on). In a [fleet](#fleet-multiple-instances) the block is reported to the controller and copied to every instance (reason `fleet:honeypot:<domain>` there), like the other automatic blocks.
+
+```json
+{"name": "trap", "kind": "honeypot", "domains": ["trap.example.com"], "network": {"mode": "everyone"},
+ "certificate_id": "…", "honeypot": {"response": "close", "ban": "scanner"}}
+```
+
+- `honeypot.response`: `close` (default: nginx closes the connection without an answer, 444), `not_found` (404) or `it_works` (200 with a tiny "It works!" page).
+- `honeypot.ban`: `scanner` (default: the scanner block duration with its escalation) or `forever` (until you unblock the address).
+- A honeypot host can have a certificate (HTTP-only without one) and HTTP/2, but no wildcard domain, snippet, access list, network other than `everyone`, force-HTTPS, HSTS, security headers, CrowdSec AppSec or deploy endpoint (422 `invalid_input`). Its privacy is always `full`. It gets no HTTP/3, no default uptime check, no captcha and no request limits.
+- Addresses of [What is never blocked](#what-is-never-blocked) are never blocked by a honeypot either. npme logs `honeypot: would have banned an address in the never-block set` with the host and the address (at most once per address per hour) and counts them.
+- A second request of a blocked address is closed by the block check and makes no second block. With the rule `honeypot` turned off (also as a local override in a fleet) the honeypot still answers and counts requests, but blocks nothing.
+- The Blocked IPs rules (`GET /api/v1/scanner/rules`) list each honeypot host under `honeypots` with `hits_24h`, `last_hit_at` and `would_ban_24h` (counted in memory since the start); the rule's `blocks_24h` counts `honeypot:*` and `fleet:honeypot:*` blocks. The requests show in the analytics as traffic class honeypot.
+- The YAML export carries honeypot hosts (v2, matched by kind and domains); a fleet deploys them like other hosts.
+
 ### Event and privacy
 
 Automatic blocks are reported in one aggregated event, not one per address:
@@ -1967,7 +1984,7 @@ Metrics: `npme_crowdsec_*` (see [Metrics](#metrics)). The audit log records `set
 
 ### Report scanner blocks to CrowdSec
 
-With a machine login npme sends every **automatic** scanner block to the Local API as an alert with a ban decision (scenario `npme/scanner`, scope `Ip` or `Range`, duration = the rest of the block), so your other bouncers (a firewall bouncer, another proxy) block the address too. Manual blocks are not sent. **Unblock** in npme deletes the decision at CrowdSec again (and an alert still waiting in npme is not sent); the same login lets **Remove** delete any CrowdSec decision (see the troubleshooting list above).
+With a machine login npme sends every **automatic** scanner block to the Local API as an alert with a ban decision (scenario `npme/scanner`, blocks of a [honeypot host](#honeypot-hosts) `npme/honeypot`; scope `Ip` or `Range`, duration = the rest of the block), so your other bouncers (a firewall bouncer, another proxy) block the address too. Manual blocks are not sent. **Unblock** in npme deletes the decision at CrowdSec again (and an alert still waiting in npme is not sent); the same login lets **Remove** delete any CrowdSec decision (see the troubleshooting list above).
 
 1. Create a machine: `docker exec crowdsec cscli machines add npme --password '<a long random password>'`.
 2. Settings → **CrowdSec** → **Report scanner blocks**: enter the machine name (`npme`) and the password, and save. With CrowdSec on, saving logs in at `/v1/watchers/login` to check them. The password is stored encrypted (never shown again).

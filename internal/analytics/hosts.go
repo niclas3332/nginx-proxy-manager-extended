@@ -20,7 +20,7 @@ type HostInfo struct {
 }
 
 // kindHoneypot is the host kind of a honeypot (fleet F6 Task 7).
-const kindHoneypot hosts.Kind = "honeypot"
+const kindHoneypot = hosts.KindHoneypot
 
 // Snapshot maps host IDs to their info. It is never changed after it is handed to the pipeline.
 type Snapshot struct {

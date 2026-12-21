@@ -4122,7 +4122,7 @@ components:
             - http://crowdsec:8080
           type: string
         machine_id:
-          description: "Machine name for the alert push (cscli machines add npme --password …); with machine_password every automatic scanner block is pushed to the LAPI as an alert with a ban decision (scenario npme/scanner). Empty: no push."
+          description: "Machine name for the alert push (cscli machines add npme --password …); with machine_password every automatic scanner block is pushed to the LAPI as an alert with a ban decision (scenario npme/scanner; blocks of a honeypot host npme/honeypot). Empty: no push."
           maxLength: 255
           type: string
         machine_password_set:
@@ -6346,6 +6346,13 @@ components:
         controller:
           description: Name of the controller that shares the rules (source fleet)
           type: string
+        honeypots:
+          description: The enabled honeypot hosts with their counters since since (counted in memory), ordered by first domain
+          items:
+            $ref: "#/components/schemas/ScannerHoneypotBody"
+          type:
+            - array
+            - "null"
         limits:
           description: "Hosts whose requests nginx limited since since (most first; counted in memory): answers 429 of a request rate and 503 of a connection limit"
           items:
@@ -6387,6 +6394,7 @@ components:
         - rules
         - settings
         - limits
+        - honeypots
       type: object
     GetScannerStatusOutputBody:
       additionalProperties: false
@@ -7135,10 +7143,13 @@ components:
             - "null"
         enabled:
           type: boolean
+        honeypot:
+          $ref: "#/components/schemas/HostHoneypotBody"
+          description: "Kind honeypot only. Omitted (also on update): response close, ban scanner"
         id:
           type: string
         kind:
-          description: "proxy, redirect, stream, dead, admin, status, site or app. A status host serves a public status page (choose its monitors with create-status-page). A site host serves the live version of a static site (site.site_id; create the site with create-site). An app host serves a Node.js or PHP app (app.app_id; create the app with create-app); nginx sends requests to it only while it is healthy, else 503. An admin host serves the admin API through nginx: at most one, needs certificate_id, ignores tls (always HTTPS with HTTP/2 and HSTS), and needs the settings:write scope to create, change, delete, enable or disable. While port 8081 is limited to loopback, a change that leaves no working admin host (deleted, disabled, other kind, certificate not valid) answers 409 admin_host_required."
+          description: "proxy, redirect, stream, dead, admin, status, site, app or honeypot. A status host serves a public status page (choose its monitors with create-status-page). A site host serves the live version of a static site (site.site_id; create the site with create-site). An app host serves a Node.js or PHP app (app.app_id; create the app with create-app); nginx sends requests to it only while it is healthy, else 503. A honeypot host is a trap that is never linked: any request to it (except ACME challenges) bans the address at once on every fleet instance (scanner rule honeypot); it answers with honeypot.response, gets a certificate like other hosts (HTTP-only without), and refuses wildcard domains, snippets, access lists, a network other than everyone, force_https, hsts, security headers, AppSec and a deploy endpoint; its privacy is always full. An admin host serves the admin API through nginx: at most one, needs certificate_id, ignores tls (always HTTPS with HTTP/2 and HSTS), and needs the settings:write scope to create, change, delete, enable or disable. While port 8081 is limited to loopback, a change that leaves no working admin host (deleted, disabled, other kind, certificate not valid) answers 409 admin_host_required."
           examples:
             - proxy
           type: string
@@ -7153,7 +7164,7 @@ components:
         network:
           $ref: "#/components/schemas/NetworkBody"
         privacy:
-          description: "Analytics privacy level: \"\" (use the global setting), full, anonymize_after, anonymous, no_ip or off. Stream hosts: only \"\"."
+          description: "Analytics privacy level: \"\" (use the global setting), full, anonymize_after, anonymous, no_ip or off. Stream hosts: only \"\". Honeypot hosts: ignored, always full."
           type: string
         proxy:
           $ref: "#/components/schemas/ProxyBody"
@@ -7229,6 +7240,23 @@ components:
         - diff
         - dry_run
       type: object
+    HostHoneypotBody:
+      additionalProperties: false
+      properties:
+        ban:
+          description: "scanner (default): the block duration of the scanner blocker with its escalation; forever: until unblocked"
+          enum:
+            - scanner
+            - forever
+          type: string
+        response:
+          description: "close (default): nginx closes the connection without an answer; not_found: 404; it_works: 200 with a tiny \"It works!\" page"
+          enum:
+            - close
+            - not_found
+            - it_works
+          type: string
+      type: object
     HostInputBody:
       additionalProperties: false
       properties:
@@ -7263,8 +7291,11 @@ components:
         enabled:
           description: "Create: default true. Update: default is the stored value."
           type: boolean
+        honeypot:
+          $ref: "#/components/schemas/HostHoneypotBody"
+          description: "Kind honeypot only. Omitted (also on update): response close, ban scanner"
         kind:
-          description: "proxy, redirect, stream, dead, admin, status, site or app. A status host serves a public status page (choose its monitors with create-status-page). A site host serves the live version of a static site (site.site_id; create the site with create-site). An app host serves a Node.js or PHP app (app.app_id; create the app with create-app); nginx sends requests to it only while it is healthy, else 503. An admin host serves the admin API through nginx: at most one, needs certificate_id, ignores tls (always HTTPS with HTTP/2 and HSTS), and needs the settings:write scope to create, change, delete, enable or disable. While port 8081 is limited to loopback, a change that leaves no working admin host (deleted, disabled, other kind, certificate not valid) answers 409 admin_host_required."
+          description: "proxy, redirect, stream, dead, admin, status, site, app or honeypot. A status host serves a public status page (choose its monitors with create-status-page). A site host serves the live version of a static site (site.site_id; create the site with create-site). An app host serves a Node.js or PHP app (app.app_id; create the app with create-app); nginx sends requests to it only while it is healthy, else 503. A honeypot host is a trap that is never linked: any request to it (except ACME challenges) bans the address at once on every fleet instance (scanner rule honeypot); it answers with honeypot.response, gets a certificate like other hosts (HTTP-only without), and refuses wildcard domains, snippets, access lists, a network other than everyone, force_https, hsts, security headers, AppSec and a deploy endpoint; its privacy is always full. An admin host serves the admin API through nginx: at most one, needs certificate_id, ignores tls (always HTTPS with HTTP/2 and HSTS), and needs the settings:write scope to create, change, delete, enable or disable. While port 8081 is limited to loopback, a change that leaves no working admin host (deleted, disabled, other kind, certificate not valid) answers 409 admin_host_required."
           examples:
             - proxy
           type: string
@@ -7279,7 +7310,7 @@ components:
         network:
           $ref: "#/components/schemas/NetworkBody"
         privacy:
-          description: "Analytics privacy level: \"\" (use the global setting), full, anonymize_after, anonymous, no_ip or off. Stream hosts: only \"\"."
+          description: "Analytics privacy level: \"\" (use the global setting), full, anonymize_after, anonymous, no_ip or off. Stream hosts: only \"\". Honeypot hosts: ignored, always full."
           type: string
         proxy:
           $ref: "#/components/schemas/ProxyBody"
@@ -11594,7 +11625,7 @@ components:
             - array
             - "null"
         reason:
-          description: "manual, rule:<rule id> (an automatic block of the scanner blocker: attack_paths, many_404s, host_sweep, default_server, no_user_agent or user_agents), auto (automatic blocks made before the blocking rules) or fleet:<rule> (a copy of a fleet block: fleet:manual for a block an admin made for all instances, fleet:<rule id> for an automatic block an instance reported)"
+          description: "manual, rule:<rule id> (an automatic block of the scanner blocker: attack_paths, many_404s, host_sweep, default_server, no_user_agent, user_agents or rate_limit), honeypot:<domain> (a request to a honeypot host; the first domain of the host), auto (automatic blocks made before the blocking rules) or fleet:<rule> (a copy of a fleet block: fleet:manual for a block an admin made for all instances, fleet:<rule id> or fleet:honeypot:<domain> for an automatic block an instance reported)"
           type: string
         released_at:
           description: Absent while the block is not released
@@ -11616,6 +11647,37 @@ components:
         - released_by
         - active
         - fleet
+      type: object
+    ScannerHoneypotBody:
+      additionalProperties: false
+      properties:
+        domains:
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        hits_24h:
+          description: Requests to the honeypot (not ACME challenges, not requests of addresses that were blocked already)
+          format: int64
+          type: integer
+        host_id:
+          type: string
+        last_hit_at:
+          description: Time of the last request; null when there was none since npme started
+          format: date-time
+          type:
+            - string
+            - "null"
+        would_ban_24h:
+          description: Addresses of the never-block set that would have been banned (each counted at most once per hour; the container log names them)
+          format: int64
+          type: integer
+      required:
+        - host_id
+        - domains
+        - hits_24h
+        - would_ban_24h
       type: object
     ScannerHostLimitBody:
       additionalProperties: false
@@ -11719,7 +11781,7 @@ components:
       additionalProperties: false
       properties:
         blocks_24h:
-          description: Blocks of this instance with reason rule:<id> in the last 24 hours
+          description: "Blocks of this instance with reason rule:<id> in the last 24 hours (honeypot: reasons honeypot:<domain> and fleet:honeypot:<domain>)"
           format: int64
           type: integer
         enabled:
@@ -11737,6 +11799,7 @@ components:
             - default_server
             - no_user_agent
             - user_agents
+            - honeypot
             - request_rate
             - rate_limit
           type: string
@@ -11770,6 +11833,8 @@ components:
           type: boolean
         escalate:
           type: boolean
+        honeypot:
+          $ref: "#/components/schemas/ScannerToggleBody"
         host_sweep:
           $ref: "#/components/schemas/ScannerHostSweepBody"
         ipv6_prefix_block:
@@ -11805,6 +11870,7 @@ components:
         - default_server
         - no_user_agent
         - user_agents
+        - honeypot
         - request_rate
         - rate_limit
       type: object
@@ -11864,6 +11930,9 @@ components:
         escalate:
           description: Double the duration for every automatic block of the same address in the last 30 days, at most 30 days
           type: boolean
+        honeypot:
+          $ref: "#/components/schemas/ScannerToggleBody"
+          description: "Rule honeypot (default on): any request to a honeypot host (kind honeypot) blocks the address at once (reason honeypot:<domain>; the block duration of the scanner with its escalation, or no end when the host bans forever). Off: the honeypot still answers but blocks nothing. Absent on a change: the stored rule stays."
         host_sweep:
           $ref: "#/components/schemas/ScannerHostSweepBody"
           description: "Rule host_sweep: an address that requests many different hosts in a short time is blocked. Absent on a change: the stored rule stays."
@@ -11991,6 +12060,9 @@ components:
         fleet_rules:
           $ref: "#/components/schemas/ScannerRulesBody"
           description: The rules a fleet controller shares with this instance; they are used instead of the rule fields above (change them on the controller). null while this instance uses its own rules.
+        honeypot:
+          $ref: "#/components/schemas/ScannerToggleBody"
+          description: "Rule honeypot (default on): any request to a honeypot host (kind honeypot) blocks the address at once (reason honeypot:<domain>; the block duration of the scanner with its escalation, or no end when the host bans forever). Off: the honeypot still answers but blocks nothing. Absent on a change: the stored rule stays."
         host_sweep:
           $ref: "#/components/schemas/ScannerHostSweepBody"
           description: "Rule host_sweep: an address that requests many different hosts in a short time is blocked. Absent on a change: the stored rule stays."
@@ -14085,7 +14157,7 @@ components:
             - http://crowdsec:8080
           type: string
         machine_id:
-          description: "Machine name for the alert push (cscli machines add npme --password …); with machine_password every automatic scanner block is pushed to the LAPI as an alert with a ban decision (scenario npme/scanner). Empty: no push."
+          description: "Machine name for the alert push (cscli machines add npme --password …); with machine_password every automatic scanner block is pushed to the LAPI as an alert with a ban decision (scenario npme/scanner; blocks of a honeypot host npme/honeypot). Empty: no push."
           maxLength: 255
           type: string
         machine_password_set:
@@ -14658,7 +14730,7 @@ components:
           readOnly: true
           type: string
         "off":
-          description: "Rule IDs to turn off on this instance: attack_paths, many_404s, host_sweep, default_server, no_user_agent, user_agents, request_rate, rate_limit"
+          description: "Rule IDs to turn off on this instance: attack_paths, many_404s, host_sweep, default_server, no_user_agent, user_agents, honeypot, request_rate, rate_limit"
           items:
             type: string
           maxItems: 20
@@ -14768,6 +14840,9 @@ components:
         fleet_rules:
           $ref: "#/components/schemas/ScannerRulesBody"
           description: The rules a fleet controller shares with this instance; they are used instead of the rule fields above (change them on the controller). null while this instance uses its own rules.
+        honeypot:
+          $ref: "#/components/schemas/ScannerToggleBody"
+          description: "Rule honeypot (default on): any request to a honeypot host (kind honeypot) blocks the address at once (reason honeypot:<domain>; the block duration of the scanner with its escalation, or no end when the host bans forever). Off: the honeypot still answers but blocks nothing. Absent on a change: the stored rule stays."
         host_sweep:
           $ref: "#/components/schemas/ScannerHostSweepBody"
           description: "Rule host_sweep: an address that requests many different hosts in a short time is blocked. Absent on a change: the stored rule stays."
@@ -25225,7 +25300,7 @@ paths:
         - scanner
   /api/v1/scanner/rules/overrides:
     put:
-      description: "Replaces the list of rules turned off on this instance while it uses the rules shared by the fleet controller (attack_paths turns off every path pattern, many_404s the 404 threshold, request_rate the global DoS defaults and the total (own host values stay), rate_limit the flood ban, the others their rule). Without shared rules: 409 fleet_not_managed. An unknown rule ID is 422 invalid_input, and so is a change that would need more than 16 different request rates (also as a dry run). Recorded in the audit log as scanner.rule_overrides_updated. Needs settings:write on all resources."
+      description: "Replaces the list of rules turned off on this instance while it uses the rules shared by the fleet controller (attack_paths turns off every path pattern, many_404s the 404 threshold, request_rate the global DoS defaults and the total (own host values stay), rate_limit the flood ban, honeypot the honeypot bans (the honeypot hosts still answer), the others their rule). Without shared rules: 409 fleet_not_managed. An unknown rule ID is 422 invalid_input, and so is a change that would need more than 16 different request rates (also as a dry run). Recorded in the audit log as scanner.rule_overrides_updated. Needs settings:write on all resources."
       operationId: update-scanner-rule-overrides
       parameters:
         - description: Validate the overrides without saving them
@@ -26274,7 +26349,7 @@ paths:
       tags:
         - scanner
     put:
-      description: Replaces all settings and returns the saved settings (patterns lowercased, allow_cidrs canonical); with dry_run=true it only validates them and saves nothing. A rule object (host_sweep, default_server, no_user_agent, user_agents, request_rate, rate_limit) that is left out keeps its stored value. A change of request_rate re-renders the nginx config in the background (nginx -t and a reload; a config nginx rejects keeps the old one and raises nginx.reload_failed). A change that would need more than 16 different request rates (the global rate and the own rates of the hosts) answers 422 invalid_input, also as a dry run. While this instance uses the rules shared by the fleet controller, a change of a rule field is 409 fleet_managed (never_block_private and allow_cidrs stay editable). Takes effect at once. Recorded in the audit log as settings.scanner_updated.
+      description: Replaces all settings and returns the saved settings (patterns lowercased, allow_cidrs canonical); with dry_run=true it only validates them and saves nothing. A rule object (host_sweep, default_server, no_user_agent, user_agents, honeypot, request_rate, rate_limit) that is left out keeps its stored value. A change of request_rate re-renders the nginx config in the background (nginx -t and a reload; a config nginx rejects keeps the old one and raises nginx.reload_failed). A change that would need more than 16 different request rates (the global rate and the own rates of the hosts) answers 422 invalid_input, also as a dry run. While this instance uses the rules shared by the fleet controller, a change of a rule field is 409 fleet_managed (never_block_private and allow_cidrs stay editable). Takes effect at once. Recorded in the audit log as settings.scanner_updated.
       operationId: update-scanner-settings
       parameters:
         - description: Validate the settings without saving them

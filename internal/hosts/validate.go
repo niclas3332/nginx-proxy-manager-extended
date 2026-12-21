@@ -260,10 +260,66 @@ func (h *Host) Normalize() error {
 	if h.Kind != KindStream && h.Network.Deny == "" {
 		h.Network.Deny = "403"
 	}
+	if h.Kind == KindHoneypot {
+		h.normalizeHoneypot()
+	}
 	if h.Network.Mode == "" && h.previewHost() { // previews are for the owner's network unless widened
 		h.Network.Mode = "local"
 	}
 	return h.Validate()
+}
+
+// normalizeHoneypot fills the defaults of a honeypot host (Ruling R16): an empty config answers close and bans for the
+// scanner's block duration, an empty network mode is everyone, and the privacy level is always full (the address of
+// every request is stored; the input is ignored).
+func (h *Host) normalizeHoneypot() {
+	hp := HoneypotConfig{}
+	if h.Honeypot != nil {
+		hp = *h.Honeypot
+	}
+	if hp.Response == "" {
+		hp.Response = HoneypotClose
+	}
+	if hp.Ban == "" {
+		hp.Ban = HoneypotBanRule
+	}
+	h.Honeypot = &hp
+	if h.Network.Mode == "" {
+		h.Network.Mode = "everyone"
+	}
+	h.Privacy = "full"
+}
+
+// validHoneypot checks what a honeypot host may not have: a wildcard domain (a honeypot names exact trap domains), a
+// snippet, an access list, a network other than everyone, the force-HTTPS redirect and HSTS (the first plain request
+// must be answered and logged). Security headers, AppSec, a deploy endpoint and previews are refused by the general
+// rules.
+func (h *Host) validHoneypot() error {
+	hp := h.Honeypot
+	if !inList(hp.Response, HoneypotClose, HoneypotNotFound, HoneypotItWorks) {
+		return invalid("honeypot.response", "must be close, not_found or it_works")
+	}
+	if !inList(hp.Ban, HoneypotBanRule, HoneypotBanEver) {
+		return invalid("honeypot.ban", "must be scanner or forever")
+	}
+	for i, d := range h.Domains {
+		if strings.HasPrefix(d, "*.") {
+			return invalid(fieldIdx("domains", i), "a honeypot host cannot have a wildcard domain")
+		}
+	}
+	switch {
+	case h.Snippet != "":
+		return invalid("snippet", "not allowed for honeypot hosts")
+	case h.AccessListID != "":
+		return invalid("access_list_id", "not allowed for honeypot hosts")
+	case h.Network.Mode != "everyone":
+		return invalid("network.mode", "a honeypot host must be reachable by everyone")
+	case h.TLS.ForceHTTPS:
+		return invalid("tls.force_https", "not allowed for honeypot hosts: the first plain HTTP request must be answered")
+	case h.TLS.HSTS:
+		return invalid("tls.hsts", "not allowed for honeypot hosts")
+	}
+	return nil
 }
 
 // previewHost reports whether the host serves preview versions (site.previews or app.previews).
@@ -288,8 +344,8 @@ func (h *Host) Validate() error {
 	if err := validName(h.Name); err != nil {
 		return err
 	}
-	if !inList(string(h.Kind), "proxy", "redirect", "stream", "dead", "admin", "status", "site", "app") {
-		return invalid("kind", "must be proxy, redirect, stream, dead, admin, status, site or app")
+	if !inList(string(h.Kind), "proxy", "redirect", "stream", "dead", "admin", "status", "site", "app", "honeypot") {
+		return invalid("kind", "must be proxy, redirect, stream, dead, admin, status, site, app or honeypot")
 	}
 	if err := validSnippet("snippet", h.Snippet); err != nil {
 		return err
@@ -327,6 +383,9 @@ func (h *Host) Validate() error {
 	}
 	if (h.Kind == KindApp) != (h.App != nil) {
 		return invalid("app", "must be set if and only if kind is app")
+	}
+	if (h.Kind == KindHoneypot) != (h.Honeypot != nil) {
+		return invalid("honeypot", "must be set if and only if kind is honeypot")
 	}
 
 	if h.Kind == KindStream {
@@ -380,6 +439,10 @@ func (h *Host) Validate() error {
 		}
 	case h.App != nil:
 		if err := validID("app.app_id", h.App.AppID); err != nil {
+			return err
+		}
+	case h.Honeypot != nil:
+		if err := h.validHoneypot(); err != nil {
 			return err
 		}
 	}

@@ -1017,3 +1017,43 @@ func TestLimitsRender(t *testing.T) {
 		t.Fatalf("16 rates: %v", err)
 	}
 }
+
+// TestHoneypotRender: a honeypot host has the block checks, the ACME location and its fixed answer; no QUIC listen,
+// no Alt-Svc, no redirect, no captcha, AppSec, limits or upstream.
+func TestHoneypotRender(t *testing.T) {
+	hp := hosts.Host{ID: idA, Name: "trap", Kind: hosts.KindHoneypot, Enabled: true, Domains: []string{"trap.example.com"},
+		CertificateID: "cert-1", TLS: hosts.TLSOptions{HTTP2: true}, Network: hosts.NetworkPolicy{Mode: "everyone", Deny: "403"},
+		Honeypot: &hosts.HoneypotConfig{Response: hosts.HoneypotClose, Ban: hosts.HoneypotBanRule}}
+	st := hosts.State{Hosts: []hosts.Host{hp}, ReadyCerts: map[string]bool{"cert-1": true},
+		Limits: hosts.GlobalLimits{Enabled: true, Rate: 50, Burst: 100, ConnPerAddress: 10, Total: true, TotalRate: 200, TotalBurst: 2000}}
+	o := opts()
+	o.BlockDir, o.CrowdSecBlockDir, o.BlockNetFile, o.UABlockFile = "/run/npme/blocks", "/run/npme/blocks-cs", "/run/npme/blocks-net.conf", "/run/npme/blocks-ua.conf"
+	o.CaptchaDir, o.CaptchaSocket, o.HTTP3 = "/run/npme/blocks-captcha", "/run/npme/captcha/captcha.sock", true
+	f := mustRender(t, st, o)
+	text := string(f["http/"+idA+".conf"])
+	flat := strings.Join(strings.Fields(text), " ")
+	mustContain(t, "honeypot", flat, `set $npme_blk "";`, `set $npme_hid "`+idA+`";`, `set $npme_host "`+idA+`";`,
+		"server_name trap.example.com;", "listen 8080;", "listen 8443 ssl;", "http2 on;",
+		"if (-f /run/npme/blocks/$remote_addr) { set $npme_blk scanner; return 444; }",
+		"if (-f /run/npme/blocks-cs/$remote_addr) { set $npme_blk crowdsec; return 444; }",
+		"if ($npme_ua_hit) { set $npme_blk ua; return 444; }",
+		"location ^~ /.well-known/acme-challenge/ {", "root /data/acme;",
+		"location / { return 444; }")
+	for _, bad := range []string{"quic", "Alt-Svc", "npme_need_https", "Strict-Transport-Security", "npme-captcha", "auth_request",
+		"limit_req", "limit_conn", "proxy_pass", "X-NPME-Proxied"} {
+		if strings.Contains(text, bad) {
+			t.Errorf("honeypot renders %q:\n%s", bad, text)
+		}
+	}
+	// the QUIC guard lists the honeypot's domain (no QUIC listen of its own)
+	mustContain(t, "nginx.conf", string(f["nginx.conf"]), "trap.example.com")
+
+	hp.Honeypot.Response = hosts.HoneypotItWorks
+	st.Hosts = []hosts.Host{hp}
+	mustContain(t, "it_works", strings.Join(strings.Fields(string(mustRender(t, st, o)["http/"+idA+".conf"])), " "),
+		`location / { default_type text/html; return 200 "<html><body><h1>It works!</h1></body></html>"; }`)
+	hp.Honeypot.Response = hosts.HoneypotNotFound
+	st.Hosts = []hosts.Host{hp}
+	mustContain(t, "not_found", strings.Join(strings.Fields(string(mustRender(t, st, o)["http/"+idA+".conf"])), " "),
+		"location / { return 404; }")
+}

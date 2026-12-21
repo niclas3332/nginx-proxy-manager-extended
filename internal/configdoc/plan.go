@@ -702,6 +702,9 @@ func (p *planner) host(dh Host) {
 		later = later || pending
 		h.App = &hosts.AppConfig{AppID: id, Websockets: da.Websockets, Previews: da.Previews}
 	}
+	if dhp := dh.Honeypot; dhp != nil {
+		h.Honeypot = &hosts.HoneypotConfig{Response: dhp.Response, Ban: dhp.Ban} // an empty field gets its default (Normalize)
+	}
 	if dp := dh.Proxy; dp != nil {
 		h.Proxy = &hosts.ProxyConfig{
 			Scheme: dp.Scheme, Host: dp.ForwardHost, Port: dp.ForwardPort,

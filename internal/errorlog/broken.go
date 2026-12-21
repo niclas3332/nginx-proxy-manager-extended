@@ -31,7 +31,7 @@ const (
 	// BrokenUnavailable is the reason the check is off without analytics storage.
 	BrokenUnavailable = "needs analytics storage"
 	// kindHoneypot is the host kind of a honeypot (fleet F6 Task 7).
-	kindHoneypot hosts.Kind = "honeypot"
+	kindHoneypot = hosts.KindHoneypot
 )
 
 // BrokenSettings are the broken endpoint settings (part of errors.settings).

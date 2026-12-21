@@ -36,7 +36,7 @@ type CrowdSecSettingsBody struct {
 
 // CrowdSecExtraFields are the P18 settings: alert push, AppSec, access log file and captcha.
 type CrowdSecExtraFields struct {
-	MachineID           string `json:"machine_id" maxLength:"255" doc:"Machine name for the alert push (cscli machines add npme --password …); with machine_password every automatic scanner block is pushed to the LAPI as an alert with a ban decision (scenario npme/scanner). Empty: no push."`
+	MachineID           string `json:"machine_id" maxLength:"255" doc:"Machine name for the alert push (cscli machines add npme --password …); with machine_password every automatic scanner block is pushed to the LAPI as an alert with a ban decision (scenario npme/scanner; blocks of a honeypot host npme/honeypot). Empty: no push."`
 	AppSecURL           string `json:"appsec_url" maxLength:"512" example:"http://crowdsec:7422" doc:"URL of the CrowdSec AppSec component for hosts with crowdsec_appsec; empty: http://<LAPI host>:7422/"`
 	AccessLogFile       bool   `json:"access_log_file" doc:"Write every request to <data>/logs/access.log (nginx combined format with the host in front, like NPM) for CrowdSec log acquisition; rotated at 50 MiB, 3 files. Works also while enabled is false."`
 	CaptchaProvider     string `json:"captcha_provider" enum:"none,turnstile,hcaptcha" doc:"Provider of the captcha page for CrowdSec captcha decisions: none (captcha decisions are skipped), turnstile (Cloudflare) or hcaptcha"`

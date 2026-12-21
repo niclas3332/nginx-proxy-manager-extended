@@ -392,6 +392,12 @@ type appView struct {
 	Preview             *previewView
 }
 
+// honeypotView is the server block of a honeypot host: Response is close (444), not_found (404) or it_works (200).
+type honeypotView struct {
+	serverView
+	Response string
+}
+
 // statusView is the server block of a status host: its only location proxies to the status page socket.
 type statusView struct {
 	serverView
@@ -602,7 +608,8 @@ func (r *renderer) renderHost(h hosts.Host) error {
 		}
 		// Never on the admin host: an HTTP/3 request has no Host header in nginx, so X-Forwarded-Host would lose the
 		// published port and the admin origin (passkeys, OIDC, OAuth) would break on a port other than 443.
-		v.TLS.HTTP3 = r.o.HTTP3 && v.TLS.HTTP2 && h.Kind != hosts.KindAdmin
+		// Never on a honeypot either: a QUIC handshake alone is not logged (Ruling R14).
+		v.TLS.HTTP3 = r.o.HTTP3 && v.TLS.HTTP2 && h.Kind != hosts.KindAdmin && h.Kind != hosts.KindHoneypot
 		addrs := []string{strconv.Itoa(r.o.HTTPSPort)}
 		if r.o.IPv6 {
 			addrs = append(addrs, "[::]:"+strconv.Itoa(r.o.HTTPSPort))
@@ -729,6 +736,13 @@ func (r *renderer) renderHost(h hosts.Host) error {
 			}
 		}
 		return r.execute("app.conf.tmpl", "http/"+h.ID+".conf", av)
+	case hosts.KindHoneypot:
+		// only the block checks guard it (no captcha, AppSec or limits: Validate refuses the rest); never a force-HTTPS
+		// redirect or HSTS, so the first plain request is answered and logged
+		if v.TLS != nil {
+			v.TLS.ForceHTTPS, v.TLS.HSTS = false, ""
+		}
+		return r.execute("honeypot.conf.tmpl", "http/"+h.ID+".conf", honeypotView{serverView: v, Response: h.Honeypot.Response})
 	default: // dead
 		return r.execute("dead.conf.tmpl", "http/"+h.ID+".conf", v)
 	}

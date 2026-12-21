@@ -138,6 +138,7 @@ type Host struct {
 	Stream          *StreamConfig   `yaml:"stream,omitempty"`
 	Site            *SiteRef        `yaml:"site,omitempty"`
 	App             *AppRef         `yaml:"app,omitempty"`
+	Honeypot        *HoneypotRef    `yaml:"honeypot,omitempty"`
 	AccessList      string          `yaml:"access_list,omitempty"`
 	Network         NetworkPolicy   `yaml:"network"`
 	ProxyProfiles   *[]string       `yaml:"proxy_profiles,omitempty"`

@@ -27,10 +27,29 @@ const (
 	KindSite Kind = "site"
 	// KindApp serves a Node.js or PHP app (proxy_pass or FastCGI to its instance, gated by its health marker).
 	KindApp Kind = "app"
+	// KindHoneypot is a trap host that is never linked: it answers with a fixed response and every request to it bans
+	// the address at once (scanner rule honeypot).
+	KindHoneypot Kind = "honeypot"
 )
 
-// Host is one nginx host. Exactly one of Proxy, Redirect, Stream, Site, App is set, matching Kind (none for KindDead,
-// KindAdmin and KindStatus).
+// Honeypot responses (HoneypotConfig.Response) and ban durations (HoneypotConfig.Ban).
+const (
+	HoneypotClose    = "close"     // nginx closes the connection without an answer (444)
+	HoneypotNotFound = "not_found" // 404
+	HoneypotItWorks  = "it_works"  // 200 with a tiny "It works!" page
+	HoneypotBanRule  = "scanner"   // the scanner's block duration with its escalation
+	HoneypotBanEver  = "forever"   // until unblocked
+)
+
+// HoneypotConfig is the answer of a honeypot host and how long a request to it bans the address. The JSON tags are the
+// stored form inside hosts.config_json (key "Honeypot").
+type HoneypotConfig struct {
+	Response string `json:"response"`
+	Ban      string `json:"ban"`
+}
+
+// Host is one nginx host. Exactly one of Proxy, Redirect, Stream, Site, App, Honeypot is set, matching Kind (none for
+// KindDead, KindAdmin and KindStatus).
 type Host struct {
 	ID, Name string
 	Kind     Kind
@@ -41,7 +60,8 @@ type Host struct {
 	Redirect *RedirectConfig
 	Stream   *StreamConfig
 	Site     *SiteConfig
-	App      *AppConfig `json:"app,omitempty"`
+	App      *AppConfig      `json:"app,omitempty"`
+	Honeypot *HoneypotConfig `json:"honeypot,omitempty"`
 	// DeployEndpoint serves POST /api/deploy of this host (kinds proxy, site, app and dead; needs a CertificateID).
 	DeployEndpoint bool
 	// Snippet is raw nginx text inside the server block, at most 64 KiB.

@@ -15,18 +15,20 @@ import (
 )
 
 // Alert push (P18 g3a #2): with machine credentials npme logs in at /v1/watchers/login and pushes every scanner auto
-// block as an alert with a ban decision (scenario npme/scanner), so the other bouncers of the LAPI block it too.
+// block as an alert with a ban decision (scenario npme/scanner, a honeypot block npme/honeypot), so the other bouncers
+// of the LAPI block it too.
 // The scanner never waits: PushBlock only queues; a full queue drops the alert (counted).
 
 const (
-	alertScenario   = "npme/scanner"
-	alertQueueSize  = 1024
-	alertBatch      = 50
-	alertMaxTries   = 8
-	alertMaxBackoff = 5 * time.Minute
-	loginMargin     = time.Minute // log in again this long before the token expires
-	maxLoginBytes   = 64 << 10
-	maxAlertsBytes  = 1 << 20
+	alertScenario    = "npme/scanner"
+	honeypotScenario = "npme/honeypot"
+	alertQueueSize   = 1024
+	alertBatch       = 50
+	alertMaxTries    = 8
+	alertMaxBackoff  = 5 * time.Minute
+	loginMargin      = time.Minute // log in again this long before the token expires
+	maxLoginBytes    = 64 << 10
+	maxAlertsBytes   = 1 << 20
 )
 
 // ErrMachineRejected is the class of a 401/403 answer of the watcher login.
@@ -36,6 +38,7 @@ type pendingAlert struct {
 	target   netip.Prefix
 	until    time.Time
 	patterns []string
+	scenario string // "" = alertScenario
 	at       time.Time
 	tries    int
 }
@@ -149,6 +152,15 @@ func (a *alertState) isCancelled(target netip.Prefix, at time.Time) bool {
 // PushBlock queues an alert for a scanner auto block of target until until. It never blocks: without machine
 // credentials (or while CrowdSec is off) nothing is queued; a full queue drops the alert.
 func (s *Service) PushBlock(target netip.Prefix, until time.Time, patterns []string) {
+	s.PushBlockScenario(target, until, patterns, alertScenario)
+}
+
+// PushBlockScenario is PushBlock with the scenario of the alert: npme/scanner, or npme/honeypot for a honeypot block
+// (any other value is npme/scanner).
+func (s *Service) PushBlockScenario(target netip.Prefix, until time.Time, patterns []string, scenario string) {
+	if scenario != honeypotScenario {
+		scenario = alertScenario
+	}
 	s.mu.Lock()
 	on := s.set.Enabled && s.set.MachineID != "" && s.sec.machinePassword != ""
 	s.mu.Unlock()
@@ -156,7 +168,7 @@ func (s *Service) PushBlock(target netip.Prefix, until time.Time, patterns []str
 		return
 	}
 	select {
-	case s.alerts.queue <- pendingAlert{target: target, until: until, patterns: patterns, at: s.now()}:
+	case s.alerts.queue <- pendingAlert{target: target, until: until, patterns: patterns, scenario: scenario, at: s.now()}:
 	default:
 		s.m.CrowdSecAlert("dropped", 1)
 	}
@@ -384,15 +396,18 @@ func buildAlerts(batch []pendingAlert, now time.Time) []alert {
 		} else {
 			src = alertSource{Scope: scope, Value: value, IP: value}
 		}
-		msg := "npme scanner blocker blocked " + value
+		scenario, msg := alertScenario, "npme scanner blocker blocked "+value
+		if a.scenario == honeypotScenario {
+			scenario, msg = honeypotScenario, "npme honeypot blocked "+value
+		}
 		if len(a.patterns) > 0 {
 			msg += " (patterns: " + strings.Join(a.patterns[:min(3, len(a.patterns))], ", ") + ")"
 		}
 		at := a.at.UTC().Format(time.RFC3339)
 		out = append(out, alert{
-			Scenario: alertScenario, Message: msg, EventsCount: 1, StartAt: at, StopAt: at, Leakspeed: "0s",
+			Scenario: scenario, Message: msg, EventsCount: 1, StartAt: at, StopAt: at, Leakspeed: "0s",
 			Remediation: true, Events: []any{}, Source: src,
-			Decisions: []alertDecision{{Origin: "crowdsec", Type: TypeBan, Scope: scope, Value: value, Duration: dur.String(), Scenario: alertScenario}},
+			Decisions: []alertDecision{{Origin: "crowdsec", Type: TypeBan, Scope: scope, Value: value, Duration: dur.String(), Scenario: scenario}},
 		})
 	}
 	return out
@@ -400,7 +415,7 @@ func buildAlerts(batch []pendingAlert, now time.Time) []alert {
 
 // Login calls POST /v1/watchers/login and returns the JWT and its expiry. 401/403 → ErrKeyRejected.
 func (c *Client) Login(ctx context.Context, machineID, password string) (string, time.Time, error) {
-	body, _ := json.Marshal(map[string]any{"machine_id": machineID, "password": password, "scenarios": []string{alertScenario}})
+	body, _ := json.Marshal(map[string]any{"machine_id": machineID, "password": password, "scenarios": []string{alertScenario, honeypotScenario}})
 	var out struct {
 		Token  string `json:"token"`
 		Expire string `json:"expire"`

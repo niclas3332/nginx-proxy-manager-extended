@@ -345,10 +345,10 @@ func (s *Service) ReportBlock(r scanner.BlockReport) {
 		s.o.Member.ReportBlock(r)
 		return
 	}
-	if s.o.Controller == nil || r.ExpiresInMS <= 0 {
+	if s.o.Controller == nil || (r.ExpiresInMS <= 0 && !r.Forever) {
 		return
 	}
-	q := queuedReport{r: r, until: s.o.Now().Add(time.Duration(r.ExpiresInMS) * time.Millisecond)}
+	q := queuedReport{r: r, until: reportUntil(s.o.Now(), r)}
 	select {
 	case s.local <- q:
 	default:
@@ -363,11 +363,13 @@ func (s *Service) acceptLocal(ctx context.Context, q queuedReport) {
 	if role, err := s.o.Repo.Role(ctx); err != nil || role != RoleController {
 		return
 	}
-	left := q.until.Sub(s.o.Now()).Milliseconds()
-	if left <= 0 {
-		return
+	if !q.r.Forever {
+		left := q.until.Sub(s.o.Now()).Milliseconds()
+		if left <= 0 {
+			return
+		}
+		q.r.ExpiresInMS = left
 	}
-	q.r.ExpiresInMS = left
 	s.acceptReports(ctx, s.Name(ctx), []scanner.BlockReport{q.r}, s.o.Now())
 }
 
@@ -408,18 +410,24 @@ func (s *Service) takesBlocks(ctx context.Context, instanceID string) bool {
 }
 
 // acceptReports makes a fleet block of every valid report (Ruling R3): the source is the instance name, the end is
-// received + the time left (at most 30 days). Reports of an unknown rule, a bad target or without time left are
-// dropped; a never-blocked target is skipped quietly.
+// received + the time left (at most 30 days; none for a Forever report of a honeypot). Reports of an unknown rule
+// (a rule ID or honeypot:<domain>), a bad target or without time left are dropped; a never-blocked target is skipped
+// quietly.
 func (s *Service) acceptReports(ctx context.Context, source string, reports []scanner.BlockReport, received time.Time) {
 	for _, r := range reports {
-		if !slices.Contains(scanner.RuleIDs, r.Rule) || r.ExpiresInMS <= 0 {
+		if !slices.Contains(scanner.RuleIDs, r.Rule) && !scanner.IsHoneypotRule(r.Rule) {
+			continue
+		}
+		if r.ExpiresInMS <= 0 && !(r.Forever && scanner.IsHoneypotRule(r.Rule)) {
 			continue
 		}
 		if _, _, err := scanner.ParseTarget(r.Target); err != nil {
 			continue
 		}
-		in := FleetBlockInput{Target: r.Target, Rule: r.Rule, Source: source, Patterns: r.Patterns,
-			Until: received.Add(time.Duration(min(r.ExpiresInMS, maxReportMS)) * time.Millisecond)}
+		in := FleetBlockInput{Target: r.Target, Rule: r.Rule, Source: source, Patterns: r.Patterns}
+		if !r.Forever {
+			in.Until = received.Add(time.Duration(min(r.ExpiresInMS, maxReportMS)) * time.Millisecond)
+		}
 		_, _, err := s.CreateFleetBlock(ctx, fleetRulesActor, in)
 		switch {
 		case err == nil, errors.Is(err, scanner.ErrNotBlockable):
@@ -436,7 +444,15 @@ func (s *Service) acceptReports(ctx context.Context, source string, reports []sc
 
 type queuedReport struct {
 	r     scanner.BlockReport
-	until time.Time
+	until time.Time // zero for a Forever report
+}
+
+// reportUntil is the end of a queued report: now + the time left, zero for a Forever report.
+func reportUntil(now time.Time, r scanner.BlockReport) time.Time {
+	if r.Forever {
+		return time.Time{}
+	}
+	return now.Add(time.Duration(r.ExpiresInMS) * time.Millisecond)
 }
 
 // ---- share source (controller) ----
@@ -767,10 +783,10 @@ func (m *Member) Managed() bool {
 // ReportBlock queues an automatic block for the controller (at most 1000; the oldest are dropped). It never blocks;
 // sendHealth sends the queue on the notice channel while a controller connection is up.
 func (m *Member) ReportBlock(r scanner.BlockReport) {
-	if r.ExpiresInMS <= 0 {
+	if r.ExpiresInMS <= 0 && !r.Forever {
 		return
 	}
-	q := queuedReport{r: r, until: m.o.Now().Add(time.Duration(r.ExpiresInMS) * time.Millisecond)}
+	q := queuedReport{r: r, until: reportUntil(m.o.Now(), r)}
 	m.repMu.Lock()
 	m.reports = append(m.reports, q)
 	if over := len(m.reports) - maxBlockReports; over > 0 {
@@ -792,12 +808,14 @@ func (m *Member) takeReports() []scanner.BlockReport {
 	now := m.o.Now()
 	out := make([]scanner.BlockReport, 0, len(q))
 	for _, x := range q {
-		left := x.until.Sub(now).Milliseconds()
-		if left <= 0 {
-			continue
-		}
 		r := x.r
-		r.ExpiresInMS = left
+		if !r.Forever {
+			left := x.until.Sub(now).Milliseconds()
+			if left <= 0 {
+				continue
+			}
+			r.ExpiresInMS = left
+		}
 		out = append(out, r)
 	}
 	return out
@@ -811,7 +829,7 @@ func (m *Member) requeueReports(rs []scanner.BlockReport) {
 	now := m.o.Now()
 	back := make([]queuedReport, 0, len(rs))
 	for _, r := range rs {
-		back = append(back, queuedReport{r: r, until: now.Add(time.Duration(r.ExpiresInMS) * time.Millisecond)})
+		back = append(back, queuedReport{r: r, until: reportUntil(now, r)})
 	}
 	m.repMu.Lock()
 	m.reports = append(back, m.reports...)

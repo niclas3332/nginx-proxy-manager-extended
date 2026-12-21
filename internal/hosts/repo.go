@@ -109,9 +109,10 @@ type hostConfig struct {
 	Stream         *StreamConfig
 	Site           *SiteConfig
 	App            *AppConfig
-	DeployEndpoint bool        `json:",omitempty"`
-	CrowdSecAppSec bool        `json:",omitempty"`
-	Limits         *HostLimits `json:",omitempty"`
+	Honeypot       *HoneypotConfig `json:",omitempty"`
+	DeployEndpoint bool            `json:",omitempty"`
+	CrowdSecAppSec bool            `json:",omitempty"`
+	Limits         *HostLimits     `json:",omitempty"`
 }
 
 const hostCols = "id, kind, name, enabled, config_json, snippet, access_list_id, network_json, proxy_profiles_json, certificate_id, tls_json, privacy, security_headers, created_at, updated_at"
@@ -146,6 +147,7 @@ func scanHost(sc scanner) (Host, error) {
 	h.Kind, h.Enabled = Kind(kind), enabled != 0
 	h.Domains, h.Proxy, h.Redirect, h.Stream = cfg.Domains, cfg.Proxy, cfg.Redirect, cfg.Stream
 	h.Site, h.App, h.DeployEndpoint, h.CrowdSecAppSec = cfg.Site, cfg.App, cfg.DeployEndpoint, cfg.CrowdSecAppSec
+	h.Honeypot = cfg.Honeypot
 	if cfg.Limits != nil {
 		h.Limits = *cfg.Limits
 	}
@@ -246,7 +248,7 @@ func hostJSON(h *Host) (cfg, netw, profiles, tls string, err error) {
 		limits = &l
 	}
 	if cfg, err = toJSON(hostConfig{Domains: h.Domains, Proxy: h.Proxy, Redirect: h.Redirect, Stream: h.Stream,
-		Site: h.Site, App: h.App, DeployEndpoint: h.DeployEndpoint, CrowdSecAppSec: h.CrowdSecAppSec, Limits: limits}); err != nil {
+		Site: h.Site, App: h.App, Honeypot: h.Honeypot, DeployEndpoint: h.DeployEndpoint, CrowdSecAppSec: h.CrowdSecAppSec, Limits: limits}); err != nil {
 		return
 	}
 	if netw, err = toJSON(h.Network); err != nil {

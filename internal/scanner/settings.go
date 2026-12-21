@@ -52,6 +52,8 @@ type Settings struct {
 	NoUserAgent ToggleRule `json:"no_user_agent"`
 	// UserAgents refuses requests of known scanner user agents (nginx answers 444) and scores them.
 	UserAgents UARule `json:"user_agents"`
+	// Honeypot bans an address at once for any request to a honeypot host (rule honeypot).
+	Honeypot ToggleRule `json:"honeypot"`
 	// RequestRate are nginx's DoS limits (rule request_rate): the global defaults of every proxy, site and app host.
 	RequestRate RateRule `json:"request_rate"`
 	// RateLimitBan blocks an address that keeps hitting the request rate (rule rate_limit).
@@ -145,6 +147,7 @@ func DefaultSettings() Settings {
 		DefaultServer:   ToggleRule{Enabled: true},
 		NoUserAgent:     ToggleRule{Enabled: false},
 		UserAgents:      UARule{Enabled: true, BuiltinOff: []string{}, BuiltinBan: []string{}, Custom: []UAEntry{}},
+		Honeypot:        ToggleRule{Enabled: true},
 		RequestRate:     DefaultRateRule,
 		RateLimitBan:    DefaultRateBanRule,
 	}

@@ -23,12 +23,14 @@ const (
 	RuleDefaultServer = "default_server"
 	RuleNoUserAgent   = "no_user_agent"
 	RuleUserAgents    = "user_agents"
+	RuleHoneypot      = "honeypot"
 	RuleRequestRate   = "request_rate"
 	RuleRateLimit     = "rate_limit"
 )
 
 // RuleIDs are the rules in the order of the API.
-var RuleIDs = []string{RuleAttackPaths, RuleMany404s, RuleHostSweep, RuleDefaultServer, RuleNoUserAgent, RuleUserAgents, RuleRequestRate, RuleRateLimit}
+var RuleIDs = []string{RuleAttackPaths, RuleMany404s, RuleHostSweep, RuleDefaultServer, RuleNoUserAgent, RuleUserAgents, RuleHoneypot,
+	RuleRequestRate, RuleRateLimit}
 
 // tieOrder decides between rules with the same number of hits when the rule of a block is chosen.
 var tieOrder = []string{RuleAttackPaths, RuleUserAgents, RuleDefaultServer, RuleNoUserAgent, RuleMany404s, RuleHostSweep}
@@ -90,15 +92,16 @@ type Rules struct {
 	DefaultServer     ToggleRule    `json:"default_server"`
 	NoUserAgent       ToggleRule    `json:"no_user_agent"`
 	UserAgents        UARule        `json:"user_agents"`
+	Honeypot          ToggleRule    `json:"honeypot"`
 	RequestRate       RateRule      `json:"request_rate"`
 	RateLimitBan      RateBanRule   `json:"rate_limit"`
 }
 
-// UnmarshalJSON starts from the defaults of the rules request_rate and rate_limit, so a copy of rules from before them
-// (a fleet copy, a controller of an older version) keeps them on with their defaults.
+// UnmarshalJSON starts from the defaults of the rules honeypot, request_rate and rate_limit, so a copy of rules from
+// before them (a fleet copy, a controller of an older version) keeps them on with their defaults.
 func (r *Rules) UnmarshalJSON(b []byte) error {
 	type plain Rules
-	p := plain{RequestRate: DefaultRateRule, RateLimitBan: DefaultRateBanRule}
+	p := plain{Honeypot: ToggleRule{Enabled: true}, RequestRate: DefaultRateRule, RateLimitBan: DefaultRateBanRule}
 	if err := json.Unmarshal(b, &p); err != nil {
 		return err
 	}
@@ -112,7 +115,7 @@ func (s Settings) Rules() Rules {
 		Enabled: s.Enabled, Threshold: s.Threshold, WindowMinutes: s.WindowMinutes, BlockMinutes: s.BlockMinutes,
 		Escalate: s.Escalate, NotFoundThreshold: s.NotFoundThreshold, BuiltinPatterns: s.BuiltinPatterns,
 		CustomPatterns: slices.Clone(s.CustomPatterns), IPv6PrefixBlock: s.IPv6PrefixBlock, HostSweep: s.HostSweep,
-		DefaultServer: s.DefaultServer, NoUserAgent: s.NoUserAgent, UserAgents: s.UserAgents.clone(),
+		DefaultServer: s.DefaultServer, NoUserAgent: s.NoUserAgent, UserAgents: s.UserAgents.clone(), Honeypot: s.Honeypot,
 		RequestRate: s.RequestRate, RateLimitBan: s.RateLimitBan,
 	}
 }
@@ -123,7 +126,7 @@ func (s Settings) WithRules(r Rules) Settings {
 	s.Escalate, s.NotFoundThreshold, s.BuiltinPatterns = r.Escalate, r.NotFoundThreshold, r.BuiltinPatterns
 	s.CustomPatterns, s.IPv6PrefixBlock = slices.Clone(r.CustomPatterns), r.IPv6PrefixBlock
 	s.HostSweep, s.DefaultServer, s.NoUserAgent, s.UserAgents = r.HostSweep, r.DefaultServer, r.NoUserAgent, r.UserAgents.clone()
-	s.RequestRate, s.RateLimitBan = r.RequestRate, r.RateLimitBan
+	s.RequestRate, s.RateLimitBan, s.Honeypot = r.RequestRate, r.RateLimitBan, r.Honeypot
 	return s
 }
 
@@ -297,6 +300,8 @@ func effective(local Settings, fleet *Rules, off []string) Settings {
 			s.NoUserAgent.Enabled = false
 		case RuleUserAgents:
 			s.UserAgents.Enabled = false
+		case RuleHoneypot:
+			s.Honeypot.Enabled = false
 		case RuleRequestRate:
 			s.RequestRate.Enabled = false
 		case RuleRateLimit:
@@ -321,6 +326,8 @@ func ruleOn(s Settings, id string) bool {
 		return s.NoUserAgent.Enabled
 	case RuleUserAgents:
 		return s.UserAgents.Enabled
+	case RuleHoneypot:
+		return s.Honeypot.Enabled
 	case RuleRequestRate:
 		return s.RequestRate.Enabled
 	case RuleRateLimit:
@@ -426,6 +433,8 @@ type RulesView struct {
 	Overrides  []string
 	Items      []RuleView
 	Since      time.Time // the counters start here: the service start or 24 hours ago
+	// Honeypots are the honeypot hosts with their hits (in memory since the start), ordered by first domain.
+	Honeypots []HoneypotView
 	// Limits are the requests per host that nginx limited in the last 24 hours (in memory since the start): answers 429
 	// of a request rate and 503 of a connection limit. Hosts without one are left out; the default server has host ID "".
 	Limits []HostLimitView
@@ -614,12 +623,17 @@ func (s *Service) Rules(ctx context.Context) (RulesView, error) {
 	}
 	s.mu.Lock()
 	for _, id := range RuleIDs {
+		n := blocks[ReasonRulePrefix+id]
+		if id == RuleHoneypot {
+			n = honeypotBlocks(blocks)
+		}
 		v.Items = append(v.Items, RuleView{
 			ID: id, Enabled: ruleOn(rules, id), OffHere: fleet != nil && slices.Contains(off, id),
-			Hits24h: s.stats.sum(id, now), Blocks24h: blocks[ReasonRulePrefix+id],
+			Hits24h: s.stats.sum(id, now), Blocks24h: n,
 		})
 	}
 	v.Limits = s.limited.view(now)
+	v.Honeypots = s.honeypotViewLocked(c, now)
 	s.mu.Unlock()
 	return v, nil
 }

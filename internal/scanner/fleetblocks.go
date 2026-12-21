@@ -33,12 +33,14 @@ type FleetBlockCopy struct {
 }
 
 // BlockReport is an automatic block of this instance as the fleet controller gets it (notice blocks): the blocked
-// address or range, the rule (the part after rule:), the time left in milliseconds and the patterns.
+// address or range, the rule (the part after rule:, or honeypot:<domain>), the time left in milliseconds and the
+// patterns. Forever marks a block without an end (a honeypot that bans forever; ExpiresInMS is 0).
 type BlockReport struct {
 	Target      string   `json:"target"`
 	Rule        string   `json:"rule"`
 	ExpiresInMS int64    `json:"expires_in_ms"`
 	Patterns    []string `json:"patterns,omitempty"`
+	Forever     bool     `json:"forever,omitempty"`
 }
 
 // SetFleetManaged sets fn: while it reports true (a managed instance), a fleet copy is read-only here: UnblockWith of
@@ -57,7 +59,7 @@ func (s *Service) isFleetManaged() bool {
 	return fn != nil && (*fn)()
 }
 
-// SetOnAutoBlock sets fn, called after every automatic block (reason rule:*) with its report; the fleet sends it to
+// SetOnAutoBlock sets fn, called after every automatic block (reason rule:* or honeypot:*) with its report; the fleet sends it to
 // the controller. It runs while opMu is held: fn must not block and must not call the service. nil removes it.
 func (s *Service) SetOnAutoBlock(fn func(BlockReport)) {
 	if fn == nil {

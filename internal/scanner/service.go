@@ -92,6 +92,8 @@ type config struct {
 	allow   *allowSet
 	// ident is the host sweep identity of hosts that do not count by request domain (hostIdent).
 	ident map[string]string
+	// honeypots are the enabled honeypot hosts by host ID.
+	honeypots map[string]honeypotInfo
 }
 
 // activeBlock is the in-memory entry of one active block.
@@ -184,6 +186,9 @@ type Service struct {
 	// rates counts the 429s of the request rate per address (flood ban), limited the limited requests per host.
 	rates   rateTracker
 	limited limitedStats
+	// hp are the hits per honeypot host; wouldBan the addresses whose "would have banned" line was logged (≤ 1000).
+	hp       map[string]*honeypotStats
+	wouldBan map[netip.Addr]time.Time
 
 	lastQueueWarn atomic.Int64
 	lastCapWarn   atomic.Int64
@@ -232,7 +237,8 @@ func buildConfigWith(set Settings, invalid bool, st hosts.State, ex allowExtra, 
 		patterns = append(patterns, Builtin...)
 	}
 	patterns = append(patterns, eff.CustomPatterns...)
-	return &config{set: set, eff: eff, invalid: invalid, match: compile(patterns), allow: newAllowSet(st, set, ex), ident: hostIdent(st)}
+	return &config{set: set, eff: eff, invalid: invalid, match: compile(patterns), allow: newAllowSet(st, set, ex), ident: hostIdent(st),
+		honeypots: honeypotsOf(st)}
 }
 
 // buildLocked builds the config of set with the current hosts, shared entries, resolved hostname entries, automatic
@@ -423,9 +429,14 @@ func (s *Service) signalRecheck() {
 // (attack_paths), a request to the default server except 421 and ACME challenges (rule:default_server), a request
 // without User-Agent (rule:no_user_agent) are one hit each, and a 404 counts for many_404s. Every other request of a
 // host counts for host_sweep (sweepName). A request with a hit from an address outside the never-block set gets the
-// rule of its hits in r.Rule (rowRule), which the analytics row stores.
+// rule of its hits in r.Rule (rowRule), which the analytics row stores. A request to a honeypot host only counts for
+// the rule honeypot (observeHoneypot).
 func (s *Service) Observe(r *analytics.Request) {
 	c := s.cfg.Load()
+	if hp, ok := c.honeypots[r.HostID]; ok && r.HostID != "" {
+		s.observeHoneypot(c, r, hp) // a honeypot is the only hit source of its requests
+		return
+	}
 	if r.Blocked == analytics.BlockedRate || r.Blocked == analytics.BlockedConn {
 		s.observeLimited(c, r) // limited by nginx: nothing else to score
 		return
@@ -673,7 +684,7 @@ func (s *Service) autoBlockLocked(ctx context.Context, sus Suspect) (FleetBlockR
 	blocked := s.coveredLocked(ip)
 	n := len(s.active) + len(s.nets)
 	s.mu.Unlock()
-	if !c.eff.Enabled || blocked || c.allow.contains(ip) {
+	if !c.eff.Enabled || blocked || c.allow.contains(ip) || (sus.Honeypot != "" && !c.eff.Honeypot.Enabled) {
 		done(true)
 		return FleetBlockRequest{}, nil
 	}
@@ -704,11 +715,18 @@ func (s *Service) autoBlockLocked(ctx context.Context, sus Suspect) (FleetBlockR
 		return FleetBlockRequest{}, nil
 	}
 	until := now.Add(time.Duration(blockMinutes(c.eff, recent)) * time.Minute)
+	if sus.Forever {
+		until = time.Time{}
+	}
 	if fb := s.fleetBlocker.Load(); sus.Fleet && fb != nil {
 		return FleetBlockRequest{Target: target, Rule: cmp.Or(sus.Rule, RuleHostSweep), Patterns: slices.Clone(sus.Patterns), Until: until}, *fb
 	}
+	reason := ReasonRulePrefix + cmp.Or(sus.Rule, RuleAttackPaths)
+	if sus.Honeypot != "" {
+		reason = ReasonHoneypotPrefix + sus.Honeypot
+	}
 	b := Block{
-		IP: ip, Net: net, Reason: ReasonRulePrefix + cmp.Or(sus.Rule, RuleAttackPaths), Patterns: sus.Patterns, HostIDs: sus.HostIDs,
+		IP: ip, Net: net, Reason: reason, Patterns: sus.Patterns, HostIDs: sus.HostIDs,
 		Hits: max(sus.Hits, sus.NotFound), CreatedAt: now, CreatedBy: "auto",
 		ExpiresAt: until,
 	}
@@ -737,16 +755,20 @@ func (s *Service) autoBlockLocked(ctx context.Context, sus Suspect) (FleetBlockR
 	}
 	s.m.ScannerBlock("auto")
 	s.changed()
-	if s.o.Alerts != nil {
-		t := net
-		if !t.IsValid() {
-			t = netip.PrefixFrom(ip, ip.BitLen())
-		}
-		s.o.Alerts.PushBlock(t, b.ExpiresAt, b.Patterns)
+	t := net
+	if !t.IsValid() {
+		t = netip.PrefixFrom(ip, ip.BitLen())
 	}
+	s.pushAlert(t, b.ExpiresAt, b.Patterns, sus.Honeypot)
 	if fn := s.onAutoBlock.Load(); fn != nil {
-		(*fn)(BlockReport{Target: b.Target(), Rule: strings.TrimPrefix(b.Reason, ReasonRulePrefix),
-			ExpiresInMS: b.ExpiresAt.Sub(now).Milliseconds(), Patterns: slices.Clone(b.Patterns)})
+		// the rule of a honeypot block is honeypot:<domain>; a block without an end is reported with Forever
+		rep := BlockReport{Target: b.Target(), Rule: strings.TrimPrefix(b.Reason, ReasonRulePrefix), Patterns: slices.Clone(b.Patterns)}
+		if b.ExpiresAt.IsZero() {
+			rep.Forever = true
+		} else {
+			rep.ExpiresInMS = b.ExpiresAt.Sub(now).Milliseconds()
+		}
+		(*fn)(rep)
 	}
 	return FleetBlockRequest{}, nil
 }
@@ -779,6 +801,9 @@ func (s *Service) addAggregate(b Block, now time.Time) {
 	}
 	for _, p := range b.Patterns {
 		a.patterns[p]++
+	}
+	if strings.HasPrefix(b.Reason, ReasonHoneypotPrefix) {
+		a.patterns[RuleHoneypot]++
 	}
 }
 

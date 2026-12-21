@@ -74,6 +74,12 @@ type hostAppBody struct {
 	Previews   bool   `json:"previews" required:"false" doc:"Serve the app's preview instances instead of the production one: https://<slug>.<preview domain>/ reaches the preview <slug>. Needs exactly one wildcard domain *.<preview domain> with at least two labels after *. (for example *.preview.example.com), no deploy_endpoint; network mode empty means local."`
 }
 
+// hostHoneypotBody is the answer and the ban of a host of kind honeypot.
+type hostHoneypotBody struct {
+	Response string `json:"response,omitempty" enum:"close,not_found,it_works" doc:"close (default): nginx closes the connection without an answer; not_found: 404; it_works: 200 with a tiny \"It works!\" page"`
+	Ban      string `json:"ban,omitempty" enum:"scanner,forever" doc:"scanner (default): the block duration of the scanner blocker with its escalation; forever: until unblocked"`
+}
+
 type tlsBody struct {
 	ForceHTTPS     bool `json:"force_https" required:"false" doc:"Redirect HTTP to HTTPS. Needs certificate_id."`
 	HTTP2          bool `json:"http2" required:"false" doc:"Serve HTTP/2, and HTTP/3 when nginx has the HTTP/3 module (QUIC on the UDP side of the HTTPS port, advertised with Alt-Svc; clients that cannot reach the UDP port keep using HTTP/2). Needs certificate_id to take effect."`
@@ -97,23 +103,24 @@ type hostLimitsBody struct {
 
 // HostFields are the fields of a host that a client can write.
 type HostFields struct {
-	Name         string        `json:"name" minLength:"1" example:"Shop"`
-	Kind         string        `json:"kind" example:"proxy" doc:"proxy, redirect, stream, dead, admin, status, site or app. A status host serves a public status page (choose its monitors with create-status-page). A site host serves the live version of a static site (site.site_id; create the site with create-site). An app host serves a Node.js or PHP app (app.app_id; create the app with create-app); nginx sends requests to it only while it is healthy, else 503. An admin host serves the admin API through nginx: at most one, needs certificate_id, ignores tls (always HTTPS with HTTP/2 and HSTS), and needs the settings:write scope to create, change, delete, enable or disable. While port 8081 is limited to loopback, a change that leaves no working admin host (deleted, disabled, other kind, certificate not valid) answers 409 admin_host_required."`
-	Domains      []string      `json:"domains,omitempty" doc:"Not allowed for stream hosts"`
-	Proxy        *proxyBody    `json:"proxy,omitempty" doc:"Set if and only if kind is proxy"`
-	Redirect     *redirectBody `json:"redirect,omitempty" doc:"Set if and only if kind is redirect"`
-	Site         *hostSiteBody `json:"site,omitempty" doc:"Set if and only if kind is site"`
-	App          *hostAppBody  `json:"app,omitempty" doc:"Set if and only if kind is app"`
-	Stream       *streamBody   `json:"stream,omitempty" doc:"Set if and only if kind is stream. May not forward to the HTTP, HTTPS or admin port of this machine. While an admin host exists, creating, changing or enabling a stream host needs the settings:write scope."`
-	Snippet      string        `json:"snippet,omitempty" doc:"Raw nginx text inside the server block. Needs the hosts:snippets scope. Hidden (empty) in responses without hosts:snippets. Without hosts:snippets, send it empty or omit it to keep the stored value; any other value is rejected with 403."`
-	AccessListID string        `json:"access_list_id,omitempty"`
+	Name         string            `json:"name" minLength:"1" example:"Shop"`
+	Kind         string            `json:"kind" example:"proxy" doc:"proxy, redirect, stream, dead, admin, status, site, app or honeypot. A status host serves a public status page (choose its monitors with create-status-page). A site host serves the live version of a static site (site.site_id; create the site with create-site). An app host serves a Node.js or PHP app (app.app_id; create the app with create-app); nginx sends requests to it only while it is healthy, else 503. A honeypot host is a trap that is never linked: any request to it (except ACME challenges) bans the address at once on every fleet instance (scanner rule honeypot); it answers with honeypot.response, gets a certificate like other hosts (HTTP-only without), and refuses wildcard domains, snippets, access lists, a network other than everyone, force_https, hsts, security headers, AppSec and a deploy endpoint; its privacy is always full. An admin host serves the admin API through nginx: at most one, needs certificate_id, ignores tls (always HTTPS with HTTP/2 and HSTS), and needs the settings:write scope to create, change, delete, enable or disable. While port 8081 is limited to loopback, a change that leaves no working admin host (deleted, disabled, other kind, certificate not valid) answers 409 admin_host_required."`
+	Domains      []string          `json:"domains,omitempty" doc:"Not allowed for stream hosts"`
+	Proxy        *proxyBody        `json:"proxy,omitempty" doc:"Set if and only if kind is proxy"`
+	Redirect     *redirectBody     `json:"redirect,omitempty" doc:"Set if and only if kind is redirect"`
+	Site         *hostSiteBody     `json:"site,omitempty" doc:"Set if and only if kind is site"`
+	App          *hostAppBody      `json:"app,omitempty" doc:"Set if and only if kind is app"`
+	Honeypot     *hostHoneypotBody `json:"honeypot,omitempty" doc:"Kind honeypot only. Omitted (also on update): response close, ban scanner"`
+	Stream       *streamBody       `json:"stream,omitempty" doc:"Set if and only if kind is stream. May not forward to the HTTP, HTTPS or admin port of this machine. While an admin host exists, creating, changing or enabling a stream host needs the settings:write scope."`
+	Snippet      string            `json:"snippet,omitempty" doc:"Raw nginx text inside the server block. Needs the hosts:snippets scope. Hidden (empty) in responses without hosts:snippets. Without hosts:snippets, send it empty or omit it to keep the stored value; any other value is rejected with 403."`
+	AccessListID string            `json:"access_list_id,omitempty"`
 	// CertificateID: HTTPS is rendered once the certificate has been issued; until then the host is HTTP-only.
 	CertificateID string      `json:"certificate_id,omitempty" doc:"Certificate for HTTPS. Not allowed for stream hosts, required for admin hosts. The host is HTTP-only until the certificate has been issued (an admin host answers 503 until then)."`
 	TLS           tlsBody     `json:"tls,omitempty" doc:"Not allowed for stream hosts"`
 	Network       networkBody `json:"network"`
 	// ProxyProfileIDs: omitted or null means all enabled profiles; an empty list means none.
 	ProxyProfileIDs []string        `json:"proxy_profile_ids,omitempty" nullable:"true" doc:"Omitted or null: all enabled proxy profiles. Empty list: none."`
-	Privacy         string          `json:"privacy,omitempty" doc:"Analytics privacy level: \"\" (use the global setting), full, anonymize_after, anonymous, no_ip or off. Stream hosts: only \"\"."`
+	Privacy         string          `json:"privacy,omitempty" doc:"Analytics privacy level: \"\" (use the global setting), full, anonymize_after, anonymous, no_ip or off. Stream hosts: only \"\". Honeypot hosts: ignored, always full."`
 	SecurityHeaders string          `json:"security_headers,omitempty" enum:"none,basic,strict" doc:"Security headers nginx adds to every response (replacing the upstream's own). none (default); basic: X-Content-Type-Options nosniff, X-Frame-Options SAMEORIGIN, Referrer-Policy strict-origin-when-cross-origin; strict: X-Content-Type-Options nosniff, X-Frame-Options DENY, Referrer-Policy no-referrer, Permissions-Policy (camera, microphone, geolocation, payment, usb off), Cross-Origin-Opener-Policy same-origin, X-Permitted-Cross-Domain-Policies none. No Content-Security-Policy (add one with a snippet). Kinds proxy, site and app. Update: omitted means none."`
 	DeployEndpoint  bool            `json:"deploy_endpoint" required:"false" doc:"Accept deploys at https://<domain>/api/deploy (POST, Bearer token with sites:deploy or apps:deploy, HTTPS only) and git webhooks at https://<domain>/api/hooks/git/<webhook id> (POST, HTTPS only). Kinds proxy, site, app and dead; needs certificate_id; not allowed on a preview host."`
 	CrowdSecAppSec  bool            `json:"crowdsec_appsec,omitempty" doc:"Check every request with the CrowdSec AppSec component first (method, URI and headers; never the body): AppSec rejects → 403; AppSec unreachable, an error or no answer within 500 ms → allowed (fail open). The AppSec URL is set in the CrowdSec settings. Kinds proxy, site and app; not with an access list that is satisfied by any rule (satisfy any). Update: omitted means off."`
@@ -208,6 +215,11 @@ func hostModel(b hostInputBody, enabled bool) hosts.Host {
 	}
 	if a := b.App; a != nil {
 		h.App = &hosts.AppConfig{AppID: a.AppID, Websockets: a.Websockets == nil || *a.Websockets, Previews: a.Previews}
+	}
+	if hp := b.Honeypot; hp != nil {
+		h.Honeypot = &hosts.HoneypotConfig{Response: hp.Response, Ban: hp.Ban}
+	} else if h.Kind == hosts.KindHoneypot {
+		h.Honeypot = &hosts.HoneypotConfig{} // the defaults (Normalize)
 	}
 	if p := b.Proxy; p != nil {
 		h.Proxy = &hosts.ProxyConfig{
@@ -318,6 +330,9 @@ func hostResponse(p authz.Principal, h hosts.Host) hostBody {
 	}
 	if a := h.App; a != nil {
 		b.App = &hostAppBody{AppID: a.AppID, Websockets: new(a.Websockets), Previews: a.Previews}
+	}
+	if hp := h.Honeypot; hp != nil {
+		b.Honeypot = &hostHoneypotBody{Response: hp.Response, Ban: hp.Ban}
 	}
 	if p := h.Proxy; p != nil {
 		b.Proxy = &proxyBody{
