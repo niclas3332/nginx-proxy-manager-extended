@@ -60,44 +60,65 @@ export function healthProblems(h: FleetHealth | undefined): string[] {
  * from the controller's cache: pending = still loading, stale = an older answer shown "as of" its time.
  */
 export function bannerLines(instances: ListInstance[], what: string, now: number = Date.now()): string[] {
-  const lines: string[] = [];
+  // Each problem is a key (same key = same text) and a text for one or several instances (plural); instances with the
+  // same text get one line ("alpha, beta are offline.", "All instances: loading…").
+  type Line = { key: string; names: string[]; text: (who: string, plural: boolean) => string };
+  const lines: Line[] = [];
+  const add = (name: string, key: string, text: Line["text"]) => {
+    const l = lines.find((x) => x.key === key);
+    if (l) l.names.push(name);
+    else lines.push({ key, names: [name], text });
+  };
+  const fixed = (key: string, text: string) => lines.push({ key, names: [], text: () => text });
   let missingScope = false;
   const age = (i: ListInstance) => (i.fetchedAt ? formatRelative(i.fetchedAt, now) : "");
   for (const i of instances) {
     const from = i.asOf ? ` Data as of ${formatTimeOfDay(i.asOf)}.` : age(i) ? ` Data from ${age(i)}.` : "";
     switch (i.error) {
       case "missing_scope":
-        if (i.ref === null) lines.push(`You cannot see ${what} of ${i.name}.`);
+        if (i.ref === null) fixed(`own_scope`, `You cannot see ${what} of ${i.name}.`);
         else if (!missingScope) {
           missingScope = true;
-          lines.push(`You cannot see ${what} of other instances (needs the read right on all resources).`);
+          fixed("missing_scope", `You cannot see ${what} of other instances (needs the read right on all resources).`);
         }
         continue;
       case "instance_missing_scope":
-        lines.push(`${i.name} does not give this controller the right to read ${what}.`);
+        add(i.name, "instance_missing_scope", (w, p) => `${w} ${p ? "do" : "does"} not give this controller the right to read ${what}.`);
         continue;
       case "not_fetched":
-        lines.push(`${i.name}: no data yet.`);
+        add(i.name, "not_fetched", (w) => `${w}: no data yet.`);
         continue;
       case "list_too_large":
       case "response_too_large":
-        lines.push(`${i.name}: ${what} could not be fetched (larger than 8 MiB).${from}`);
+        add(i.name, `too_large${from}`, (w) => `${w}: ${what} could not be fetched (larger than 8 MiB).${from}`);
         continue;
       case "unauthenticated":
       case "instance_refused":
-        lines.push(`${i.name} refused the controller's access — check the Fleet page.`);
+        add(i.name, "refused", (w) => `${w} refused the controller's access — check the Fleet page.`);
         continue;
       case "instance_timeout":
-        lines.push(`${i.name} did not answer in time.${from}`);
+        add(i.name, `timeout${from}`, (w) => `${w} did not answer in time.${from}`);
         continue;
     }
-    if (i.state === "offline") lines.push(`${i.name} is offline.${from}`);
+    if (i.state === "offline") add(i.name, `offline${from}`, (w, p) => `${w} ${p ? "are" : "is"} offline.${from}`);
     else if (i.state === "version_mismatch") {
-      lines.push(`${i.name} runs another npme version: read-only from here until both run the same version.`);
-    } else if (i.state === "stale") lines.push(age(i) ? `${i.name}: data from ${age(i)}.` : `${i.name}: no data yet.`);
-    else if (i.state === "pending") lines.push(`${i.name}: loading…`);
-    else if (i.error) lines.push(`${i.name}: ${what} could not be loaded (${i.error}).${from}`);
-    else if (i.stale && i.asOf) lines.push(`${i.name}: ${what} as of ${formatTimeOfDay(i.asOf)}, updating.`);
+      add(i.name, "version_mismatch", (w, p) => `${w} ${p ? "run" : "runs"} another npme version: read-only from here until both run the same version.`);
+    } else if (i.state === "stale") {
+      const a = age(i);
+      add(i.name, `stale${a}`, (w) => (a ? `${w}: data from ${a}.` : `${w}: no data yet.`));
+    } else if (i.state === "pending") add(i.name, "pending", (w) => `${w}: loading…`);
+    else if (i.error) {
+      const err = i.error;
+      add(i.name, `error${err}${from}`, (w) => `${w}: ${what} could not be loaded (${err}).${from}`);
+    } else if (i.stale && i.asOf) {
+      const at = formatTimeOfDay(i.asOf);
+      add(i.name, `as_of${at}`, (w) => `${w}: ${what} as of ${at}, updating.`);
+    }
   }
-  return lines;
+  const total = instances.length;
+  return lines.map((l) => {
+    if (l.names.length === 0) return l.text("", false);
+    const who = l.names.length > 1 && l.names.length >= total ? "All instances" : l.names.join(", ");
+    return l.text(who, l.names.length > 1);
+  });
 }

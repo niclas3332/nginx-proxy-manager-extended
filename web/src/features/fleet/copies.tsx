@@ -14,6 +14,7 @@ import { toProblem } from "../../lib/problem";
 import type { InstanceRef } from "./context";
 import { useInstance } from "./instance";
 import { useFleetInstances, type Tagged } from "./lists";
+import { groupNotes, instanceSetText } from "./notes";
 
 /** One copy of an entry: its instance, its ID there and its row (for mergeChanged). */
 export type Copy = { ref: InstanceRef; id: string; name: string; row?: unknown };
@@ -46,12 +47,15 @@ export function editTargets<T>(rows: Tagged<T>[], readOnly?: Set<string>): Tagge
 export async function saveOnCopies(copies: Copy[], save: (c: Copy) => Promise<unknown>, savedOn?: string): Promise<void> {
   if (copies.length === 0) return;
   const results = await Promise.allSettled(copies.map((c) => save(c)));
-  const failed = copies.flatMap((c, i) => {
-    const r = results[i];
-    if (r.status === "fulfilled") return [];
-    const p = toProblem(r.reason);
-    return [`${c.name}: ${p.detail || p.title || p.code || "failed"}`];
-  });
+  // The same problem on several copies is named once: "Not saved on Hetzner, vicki: <detail>".
+  const failed = groupNotes(
+    copies.flatMap((c, i) => {
+      const r = results[i];
+      if (r.status === "fulfilled") return [];
+      const p = toProblem(r.reason);
+      return [{ name: c.name, text: p.detail || p.title || p.code || "failed" }];
+    }),
+  ).map((g) => `${g.names.join(", ")}: ${g.text}`);
   if (failed.length === 0) return;
   const ok = copies.filter((_, i) => results[i].status === "fulfilled").map((c) => c.name);
   const saved = [savedOn, ...ok].filter(Boolean);
@@ -69,7 +73,7 @@ export function CopiesScope() {
     <p className="text-[13px]">
       <span className="text-muted">Saves to: </span>
       <span className="font-medium">
-        all {names.length} identical copies ({names.join(", ")})
+        all {names.length} identical copies ({instanceSetText(names, fleet.instances.length + 1)})
       </span>
       <span className="text-muted"> — to change only one, use “Edit only on one instance…” in the row's menu</span>
     </p>

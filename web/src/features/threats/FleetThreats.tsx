@@ -10,6 +10,7 @@ import type { AnalyticsState } from "../analytics/state";
 import { listPath } from "../fleet/instance";
 import type { Tagged } from "../fleet/merge";
 import { ADDRESS_LIMIT, REFUSED, requestsHref, RULE_HIT, type ThreatRange } from "./api";
+import { instanceSetLabel } from "../fleet/notes";
 import { hashAddresses } from "./addrHash";
 import { sharedAddresses, type MergedThreats, type ThreatAddress } from "./merge";
 import { ProfileLink } from "./ProfileLink";
@@ -128,7 +129,10 @@ export function FleetThreats({
                     </TD>
                     <TD className="max-w-48 text-[13px]">
                       <span className="block truncate" title={a.instances.map((i) => i.name).join(", ")}>
-                        {a.instances.map((i) => i.name).join(", ")}
+                        {instanceSetLabel(
+                          a.instances.map((i) => i.name),
+                          data.instances.length,
+                        )}
                       </span>
                     </TD>
                     <TD className="text-right text-[13px] tabular-nums">{formatNumber(a.rejected)}</TD>

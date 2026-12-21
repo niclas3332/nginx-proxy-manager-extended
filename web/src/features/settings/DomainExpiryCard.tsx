@@ -19,6 +19,7 @@ import { FfNumber, FfSwitchRow, FleetSaveBar, FleetScope, FleetStale, useFleetFo
 import { ikey, invalidateFor, useInstance, type InstanceRef } from "../fleet/instance";
 import { useLiveFleet } from "../fleet/lists";
 import { dedupeDomains } from "../fleet/merge";
+import { groupNotes, instanceSetLabel, instanceSetText, onInstancesText, type InstanceNote } from "../fleet/notes";
 import { CRITICAL_DAYS, expiryText, type DomainItem, type DomainList } from "../dashboard/attention/domains";
 
 type DomainSettings = Omit<components["schemas"]["DomainSettingsBody"], "$schema">;
@@ -52,7 +53,8 @@ const stateNames: Record<DomainItem["state"], { label: string; tone: BadgeTone }
 /** A row of the table: warn = warn_days of its instance, instances = names under All (else undefined). */
 type DomainRow = DomainItem & { warn: number; instances?: string[] };
 
-function DomainTable({ rows }: { rows: DomainRow[] }) {
+/** total = number of instances of the list: a domain on every one of them shows "All instances". */
+function DomainTable({ rows, total = 1 }: { rows: DomainRow[]; total?: number }) {
   if (rows.length === 0) return <p className="text-[13px] text-muted">No hosts with a domain yet.</p>;
   const several = rows.some((r) => r.instances);
   return (
@@ -94,7 +96,11 @@ function DomainTable({ rows }: { rows: DomainRow[] }) {
                 )}
                 {d.expires_at && d.state === "error" && d.note && <span className="mt-0.5 block text-xs text-muted">Last check failed: {d.note}</span>}
               </TD>
-              {several && <TD className="hidden max-w-48 text-[13px] sm:table-cell">{(d.instances ?? []).join(", ")}</TD>}
+              {several && (
+                <TD className="hidden max-w-48 text-[13px] sm:table-cell" title={(d.instances ?? []).join(", ")}>
+                  {instanceSetLabel(d.instances ?? [], total)}
+                </TD>
+              )}
               <TD className="hidden max-w-40 text-[13px] sm:table-cell">
                 <span className="block truncate">{d.registrar || "–"}</span>
               </TD>
@@ -124,7 +130,7 @@ function FleetDomainTable() {
         const rows = dedupeDomains(items)
           .sort((a, b) => a.domain.localeCompare(b.domain))
           .map((d) => ({ ...d, warn: warn.get(d.domain.toLowerCase()) ?? 0, instances: d.instances.map((i) => i.name) }));
-        return <DomainTable rows={rows} />;
+        return <DomainTable rows={rows} total={new Set(ls.map((l) => l._instance ?? "local")).size} />;
       }}
     </QueryState>
   );
@@ -181,27 +187,30 @@ function DomainList({ enabled, canCheck }: { enabled: boolean; canCheck: boolean
 }
 
 /** "Check now" on every instance of the form whose check is on. */
-function FleetCheckButton({ targets }: { targets: { ref: InstanceRef; name: string }[] }) {
+function FleetCheckButton({ targets, total }: { targets: { ref: InstanceRef; name: string }[]; total: number }) {
   const [checking, setChecking] = useState(false);
   const [problem, setProblem] = useState<Problem | null>(null);
   const check = async () => {
     setChecking(true);
     setProblem(null);
-    const failed: string[] = [];
+    const failed: InstanceNote[] = [];
     await Promise.all(
       targets.map(async (t) => {
         try {
           unwrap(await clientFor(t.ref).POST("/api/v1/domains/expiry/check"));
         } catch (e) {
-          failed.push(`${t.name}: ${toProblem(e).detail ?? "failed"}`);
+          failed.push({ name: t.name, text: toProblem(e).detail ?? "failed" });
         } finally {
           await invalidateFor(t.ref, qk.domainExpiry);
         }
       }),
     );
     setChecking(false);
-    if (failed.length > 0) setProblem({ status: 0, code: "check_failed", detail: `The check could not start on ${failed.join(" · ")}` });
-    else toast({ title: "Checking every domain", description: `On ${targets.map((t) => t.name).join(", ")}` });
+    if (failed.length > 0) {
+      const where = groupNotes(failed).map((g) => `${instanceSetText(g.names, total)}: ${g.text}`);
+      setProblem({ status: 0, code: "check_failed", detail: `The check could not start on ${where.join(" · ")}` });
+    }
+    else toast({ title: "Checking every domain", description: onInstancesText(targets.map((t) => t.name), total) });
   };
   return (
     <>
@@ -259,7 +268,7 @@ function DomainExpiryBody() {
             <div className="space-y-3 border-t border-line pt-5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <p className="text-sm font-medium">Domains of your hosts</p>
-                {canCheck && <FleetCheckButton targets={form.rows.filter((r) => r.values.enabled)} />}
+                {canCheck && <FleetCheckButton targets={form.rows.filter((r) => r.values.enabled)} total={form.scope.total} />}
               </div>
               <FleetDomainTable />
             </div>

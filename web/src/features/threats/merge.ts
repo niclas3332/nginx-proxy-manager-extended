@@ -571,6 +571,8 @@ export type MergedProfile = {
   crowdsec: ProfileDecision[];
   returns: number;
   several: boolean;
+  /** Number of instances that answered (a decision on every one of them shows "All instances"). */
+  instanceCount: number;
 };
 
 const addMap = (a: Record<string, number>, b: Record<string, number>) => {
@@ -617,6 +619,7 @@ export function mergeProfiles(list: Tagged<ThreatProfile>[]): MergedProfile | nu
     crowdsec: [...decisions.values()].sort((a, b) => a.first_seen - b.first_seen),
     returns: ok.reduce((n, p) => n + p.returns, 0),
     several: list.length > 1,
+    instanceCount: list.length,
   };
 }
 

@@ -570,7 +570,12 @@ function AttentionCard({ canCerts, canHosts, canLogs }: { canCerts: boolean; can
       ...(canHosts && showLocal && nginx.data ? nginxItems(nginx.data, null) : []),
       ...remoteNginx,
       ...(canLogs && spikes.data ? spikeItems(spikes.data.filter((i) => !i.ended_at), hosts.data, several) : []),
-      ...(canHosts && domains.data ? domainItems(expiringDomains(domains.data), several, (inst, id) => hostNames.get(`${inst ?? "local"}:${id}`)) : []),
+      ...(canHosts && domains.data ? domainItems(
+            expiringDomains(domains.data),
+            several,
+            (inst, id) => hostNames.get(`${inst ?? "local"}:${id}`),
+            new Set(domains.data.map((l) => l._instance ?? "local")).size,
+          ) : []),
       ...(canLogs && broken.data ? brokenItems(broken.data, several, broken.dataUpdatedAt, fleet.isController) : []),
     ];
     return list.sort((a, b) => toneOrder[a.tone] - toneOrder[b.tone]);

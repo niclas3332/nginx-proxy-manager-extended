@@ -4,6 +4,7 @@
 // own value. Instance-specific fields (addresses, ports, secrets) are edited per instance.
 import type { Problem } from "../../api/client";
 import type { InstanceRef } from "./context";
+import { groupNotes, instanceSetLabel, type InstanceNote } from "./notes";
 
 /** The values of one instance in the form. id = "local" for this instance, else the instance ID. */
 export type FormRow<V> = { id: string; ref: InstanceRef; name: string; values: V };
@@ -202,14 +203,25 @@ export function afterSave<V>(s: FormState<V>, outcomes: SaveOutcome[]): FormStat
   return { ...s, done: [...s.done, ...outcomes.filter((o) => o.ok).map((o) => o.id)] };
 }
 
-/** Field errors of the failed instances: one instance's message as is, several prefixed with the instance's name. */
-export function failureFieldErrors(failures: SaveOutcome[], fieldsOf: (p: Problem) => Record<string, string>, multi: boolean): Record<string, string> {
-  const out: Record<string, string[]> = {};
+/**
+ * Field errors of the failed instances: one instance's message as is, several prefixed with the instance's name. The
+ * same message on several instances is named once ("Hetzner, vicki: too many"; "All instances: …" when the names cover
+ * every instance of the selection, total).
+ */
+export function failureFieldErrors(
+  failures: SaveOutcome[],
+  fieldsOf: (p: Problem) => Record<string, string>,
+  multi: boolean,
+  total = 0,
+): Record<string, string> {
+  const out: Record<string, InstanceNote[]> = {};
   for (const f of failures) {
     if (!f.problem) continue;
-    for (const [k, m] of Object.entries(fieldsOf(f.problem))) (out[k] ??= []).push(multi ? `${f.name}: ${m}` : m);
+    for (const [k, m] of Object.entries(fieldsOf(f.problem))) (out[k] ??= []).push({ name: f.name, text: m });
   }
-  return Object.fromEntries(Object.entries(out).map(([k, v]) => [k, v.join(" · ")]));
+  return Object.fromEntries(
+    Object.entries(out).map(([k, v]) => [k, groupNotes(v).map((g) => (multi ? `${instanceSetLabel(g.names, total)}: ${g.text}` : g.text)).join(" · ")]),
+  );
 }
 
 /**

@@ -14,6 +14,7 @@ import { useCan } from "../auth/useMe";
 import { useRunsOnTargets } from "../fleet/RunsOn";
 import { analyticsSettingsQuery } from "../hosts/api";
 import { selectionRef, useFleetInstances, useSelection, type Selection } from "../fleet/lists";
+import { groupNotes } from "../fleet/notes";
 import { limitBadge } from "../rules/model";
 import { refusedHelp, refusedLabel } from "../threats/labels";
 import { ProfileLink } from "../threats/ProfileLink";
@@ -297,11 +298,21 @@ function LiveView({
           </Button>
         </div>
       )}
-      {live.status !== "closed" && live.stopped.map((x, i) => (
-        <div key={i} className="space-y-2">
-          <ProblemAlert problem={{ ...x.problem, detail: `${x.name}: ${x.problem.code === TOO_MANY ? "too many live views are open on this instance (at most 3 per user or token)." : (x.problem.detail ?? x.problem.code)}` }} />
-        </div>
-      ))}
+      {/* The same problem on several instances is shown once with their names. */}
+      {live.status !== "closed" &&
+        groupNotes(
+          live.stopped.map((x) => ({
+            name: x.name,
+            text: x.problem.code === TOO_MANY ? "too many live views are open on this instance (at most 3 per user or token)." : (x.problem.detail ?? x.problem.code),
+          })),
+        ).map((g) => {
+          const x = live.stopped.find((s) => s.name === g.names[0])!;
+          return (
+            <div key={g.text} className="space-y-2">
+              <ProblemAlert problem={{ ...x.problem, detail: `${g.names.join(", ")}: ${g.text}` }} />
+            </div>
+          );
+        })}
       {live.status !== "closed" && live.stopped.length > 0 && (
         <Button variant="secondary" size="sm" onClick={live.retry}>
           <RotateCw aria-hidden />

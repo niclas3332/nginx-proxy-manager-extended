@@ -34,6 +34,7 @@ import {
   type SaveTarget,
 } from "./formModel";
 import { ikey, invalidateFor } from "./instance";
+import { onInstancesText } from "./notes";
 import { livePath, useFleetInstances, useLiveFleet, useSelection, type ListInstance, type LiveOpId, type Tagged } from "./lists";
 
 /** Inside OneInstanceSettings: the form must show this one instance even under All. */
@@ -117,6 +118,8 @@ export type FormScope = {
   targets: SaveTarget[];
   /** Instances of the selection that are not written, with the reason. */
   skipped: { name: string; reason: string }[];
+  /** Number of instances of the selection (targets + skipped): names of all of them read "all instances". */
+  total: number;
 };
 
 export type FleetForm<B, V> = {
@@ -217,9 +220,9 @@ export function useFleetForm<B, V>(o: FleetFormOptions<B, V>): FleetForm<B, V> {
   }, [query.data, instances, toValues, skip]);
 
   const targets: SaveTarget[] = rows.map((r) => ({ id: r.id, ref: r.ref, name: r.name }));
-  const scope: FormScope = { fleet: fleet.isController, multi: all, targets, skipped };
+  const scope: FormScope = { fleet: fleet.isController, multi: all, targets, skipped, total: targets.length + skipped.length };
   const multi = rows.length > 1;
-  const serverErrors = failureFieldErrors(failures, fieldErrors, multi);
+  const serverErrors = failureFieldErrors(failures, fieldErrors, multi, scope.total);
   const has = (obj: object, k: PropertyKey) => Object.prototype.hasOwnProperty.call(obj, k);
 
   const errorOf = (k: keyof V, v: unknown) => (o.validate?.[k] as ((x: unknown) => string | undefined) | undefined)?.(v);
@@ -292,7 +295,7 @@ export function useFleetForm<B, V>(o: FleetFormOptions<B, V>): FleetForm<B, V> {
       setFailures(bad);
       setState(afterSave(at, outcomes));
       if (bad.length === 0) {
-        toast({ title: `${o.what} saved`, description: all && ok.length > 0 ? `On ${ok.map((x) => x.name).join(", ")}` : undefined });
+        toast({ title: `${o.what} saved`, description: all && ok.length > 0 ? onInstancesText(ok.map((x) => x.name), scope.total) : undefined });
       } else if (ok.length > 0) {
         toast({
           title: `${o.what} saved on ${ok.length} of ${ok.length + bad.length} instances`,

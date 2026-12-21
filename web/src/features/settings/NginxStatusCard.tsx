@@ -16,6 +16,7 @@ import { ikey, instancePath, useInstance } from "../fleet/instance";
 import { Link } from "react-router";
 import { useFleetInstances, useLiveFleet, useSelection } from "../fleet/lists";
 import { SwitchInstanceButton } from "../fleet/SelectionHint";
+import { groupNotes, instanceSetText } from "../fleet/notes";
 
 export type NginxStatus = components["schemas"]["NginxStatusBody"];
 
@@ -190,19 +191,35 @@ function FleetNginxTable() {
                 })}
               </TBody>
             </Table>
-            {items
-              .filter((s) => s.last_reload_error)
-              .map((s) => (
-                <div key={s._instance ?? "local"} className="space-y-2">
+            {/* The same reload error on several instances is shown once with their names (each links to its System page). */}
+            {groupNotes(items.filter((s) => s.last_reload_error).map((s) => ({ name: s._instanceName, text: s.last_reload_error! }))).map((g) => {
+              const failed = items.filter((s) => s.last_reload_error?.trim() === g.text);
+              return (
+                <div key={g.text} className="space-y-2">
                   <p className="text-sm font-medium text-danger">
-                    The last reload on {s._instanceName} failed. nginx still runs the previous config.{" "}
-                    <Link to={instancePath(s._instance, "/system")} className="font-normal underline underline-offset-2">
-                      System
-                    </Link>
+                    The last reload on {instanceSetText(g.names, (instances ?? items).length)} failed. nginx still runs the previous config.{" "}
+                    {failed.length === 1 ? (
+                      <Link to={instancePath(failed[0]._instance, "/system")} className="font-normal underline underline-offset-2">
+                        System
+                      </Link>
+                    ) : (
+                      <>
+                        System:{" "}
+                        {failed.map((s, n) => (
+                          <span key={s._instance ?? "local"}>
+                            {n > 0 && ", "}
+                            <Link to={instancePath(s._instance, "/system")} className="font-normal underline underline-offset-2">
+                              {s._instanceName}
+                            </Link>
+                          </span>
+                        ))}
+                      </>
+                    )}
                   </p>
-                  <CodeBlock text={s.last_reload_error!} copy />
+                  <CodeBlock text={g.text} copy />
                 </div>
-              ))}
+              );
+            })}
           </div>
         );
       }}

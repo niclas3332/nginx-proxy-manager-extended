@@ -1,6 +1,7 @@
 import type { components } from "../../api/schema";
 import { formatDateTime, formatRelative } from "../../lib/format";
 import type { InstanceRef } from "../fleet/context";
+import { instanceSetText } from "../fleet/notes";
 
 export type Monitor = components["schemas"]["UptimeMonitorBody"];
 export type MonitorInput = components["schemas"]["UptimeMonitorInputBody"];
@@ -328,10 +329,13 @@ export const icmpSysctl = '--sysctl net.ipv4.ping_group_range="0 2147483647"';
 /** Ruling 9: shown when ping monitors cannot run (settings icmp_available false). */
 export const icmpNote = `Ping is not available in this container: start it with ${icmpSysctl}`;
 
-/** The ICMP note under All on a controller: names every instance with ping monitors that cannot ping. */
-export function icmpNoteFor(names: string[]): string {
+/**
+ * The ICMP note under All on a controller: names every instance with ping monitors that cannot ping ("all instances"
+ * when they are every instance of the selection, total).
+ */
+export function icmpNoteFor(names: string[], total = 0): string {
   if (names.length === 1) return `Ping is not available on ${names[0]}: start its container with ${icmpSysctl}`;
-  return `Ping is not available on ${names.join(", ")}: start their containers with ${icmpSysctl}`;
+  return `Ping is not available on ${instanceSetText(names, total)}: start their containers with ${icmpSysctl}`;
 }
 
 /** 45 → "45 s", 3720 → "1 h 2 min", 190000 → "2 d 4 h". */

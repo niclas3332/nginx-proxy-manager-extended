@@ -130,7 +130,11 @@ describe("saveEach", () => {
       { id: "v", ref: "v", name: "vicki", ok: false, problem: { status: 422, code: "invalid_input", detail: "days: too many" } },
     ];
     const fields = (p: { detail?: string }): Record<string, string> => (p.detail?.startsWith("days: ") ? { days: p.detail.slice(6) } : {});
-    expect(failureFieldErrors(failures, fields, true)).toEqual({ days: "Hetzner: too many · vicki: too many" });
+    // Owner rule 2026-12-21: the same message on several instances is named once (was "Hetzner: too many · vicki: too many").
+    expect(failureFieldErrors(failures, fields, true)).toEqual({ days: "Hetzner, vicki: too many" });
+    expect(failureFieldErrors(failures, fields, true, 2)).toEqual({ days: "All instances: too many" });
+    const other = { ...failures[1], problem: { ...failures[1].problem, detail: "days: too few" } };
+    expect(failureFieldErrors([failures[0], other], fields, true, 3)).toEqual({ days: "Hetzner: too many · vicki: too few" });
     expect(failureFieldErrors(failures.slice(0, 1), fields, false)).toEqual({ days: "too many" });
   });
 });

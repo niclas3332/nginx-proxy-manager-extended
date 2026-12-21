@@ -21,6 +21,7 @@ import { useReadOnlyInstances } from "../fleet/listUtil";
 import { useLiveFleet, type ListInstance, type Tagged } from "../fleet/lists";
 import { instanceNames, instancesLabel } from "../fleet/fleetGroup";
 import { InstancesCell, useFleetGrouping } from "../fleet/FleetGrouping";
+import { groupNotes, instanceSetLabel, instanceSetText } from "../fleet/notes";
 import { CopiesMenu } from "../fleet/copies";
 import { DropdownMenuItem } from "../../components/ui/dropdown-menu";
 import { RunsOnField } from "../fleet/RunsOn";
@@ -184,7 +185,12 @@ function InstalledTable({
             row={(e) => {
               const r = e.row;
               const multi = e.rows.length > 1;
-              const usedBy = [...new Set(e.rows.flatMap((x) => (x.used_by ?? []).map((n) => (multi ? `${n} (${x._instanceName})` : n))))];
+              // An app name used on several instances is listed once with them ("shop (All instances)").
+              const usedBy = multi
+                ? groupNotes(e.rows.flatMap((x) => (x.used_by ?? []).map((n) => ({ name: x._instanceName, text: n })))).map(
+                    (u) => `${u.text} (${instanceSetLabel(u.names, g.total)})`,
+                  )
+                : [...new Set(e.rows.flatMap((x) => x.used_by ?? []))];
               return (
             <InstanceProvider key={multi ? `group:${e.key}` : `${r._instance ?? "local"}:${key(r)}`} value={r._instance}>
               <TR>
@@ -472,7 +478,7 @@ export function AllRuntimesTab() {
       <InstanceBanners instances={live.instances && banners} what="runtimes" />
       {off.length > 0 && (
         <p className="text-[13px] text-muted">
-          Apps cannot run on {off.map((i) => i.name).join(", ")}, so {off.length === 1 ? "it has" : "they have"} no runtimes. Pick{" "}
+          Apps cannot run on {instanceSetText(off.map((i) => i.name), (live.instances ?? []).length)}, so {off.length === 1 ? "it has" : "they have"} no runtimes. Pick{" "}
           {off.length === 1 ? "it" : "one"} in the selector to see why.
         </p>
       )}

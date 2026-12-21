@@ -3,6 +3,7 @@ import { CalendarClock } from "lucide-react";
 import type { components } from "../../../api/schema";
 import { instancePath, listPath } from "../../fleet/instance";
 import { dedupeDomains, type DedupedDomain, type Tagged } from "../../fleet/merge";
+import { onInstancesText } from "../../fleet/notes";
 import type { Attention } from "./types";
 
 export type DomainList = components["schemas"]["ListDomainExpiryOutputBody"];
@@ -33,8 +34,16 @@ export function expiryText(days: number): string {
   return `expires in ${days} ${days === 1 ? "day" : "days"}`;
 }
 
-/** The expiring domains as attention rows; at most CRITICAL_DAYS left is critical. hostName names a host of an instance. */
-export function domainItems(list: DedupedDomain[], several: boolean, hostName: (instance: string | null, id: string) => string | undefined): Attention[] {
+/**
+ * The expiring domains as attention rows; at most CRITICAL_DAYS left is critical. hostName names a host of an instance.
+ * total = number of instances of the lists (a domain on every one of them says "On all instances").
+ */
+export function domainItems(
+  list: DedupedDomain[],
+  several: boolean,
+  hostName: (instance: string | null, id: string) => string | undefined,
+  total = 0,
+): Attention[] {
   return list.map((d) => {
     const days = d.days_left ?? 0;
     const host = d.hosts?.[0];
@@ -42,7 +51,7 @@ export function domainItems(list: DedupedDomain[], several: boolean, hostName: (
     const detail = [
       d.registrar ? `Renew it at ${d.registrar}.` : "Renew it at your registrar.",
       name ? `Used by ${name}${(d.hosts?.length ?? 0) > 1 ? ` and ${(d.hosts?.length ?? 1) - 1} more` : ""}.` : "",
-      several ? `On ${d.instances.map((i) => i.name).join(", ")}.` : "",
+      several ? `${onInstancesText(d.instances.map((i) => i.name), total)}.` : "",
     ]
       .filter(Boolean)
       .join(" ");

@@ -8,6 +8,7 @@ import { useCan } from "../auth/useMe";
 import { instanceUrl, selectionRef, type InstanceRef } from "../fleet/instance";
 import { useFleetInstances, useLiveFleet, useLivePages, useMergedList, useSelection, withData, type ListInstance, type LiveOpId, type Selection, type Tagged } from "../fleet/lists";
 import { sumSeries, sumSummary, sumTop, sumValues, type ValueItem } from "../fleet/merge";
+import { groupNotes, instanceSetLabel } from "../fleet/notes";
 import { analyticsSettingsQuery, hostsQuery, type Host } from "../hosts/api";
 import { DEFAULT_SERVER } from "./labels";
 import { apiParams, DAY_MS, filterSelection, parseScopedId, queryString, resolveRange, type AnalyticsParams, type AnalyticsState } from "./state";
@@ -45,7 +46,9 @@ export function noAnswer(instances: ListInstance[] | null): ApiError | null {
   return new ApiError({
     status: 503,
     code: codes.size === 1 ? (instances[0].error as string) : "instance_unavailable",
-    detail: instances.map((i) => `${i.name}: ${i.error}`).join("; "),
+    detail: groupNotes(instances.map((i) => ({ name: i.name, text: i.error ?? "" })))
+      .map((g) => `${instanceSetLabel(g.names, instances.length)}: ${g.text}`)
+      .join("; "),
   });
 }
 

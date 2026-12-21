@@ -10,6 +10,7 @@ import { problemCode, toProblem } from "../../lib/problem";
 import { useCan } from "../auth/useMe";
 import { FfCheckbox, FfNumber, FfRadioCards, FfTextarea, FleetSaveBar, FleetScope, FleetStale, useFleetForm } from "../fleet/FleetForm";
 import { invalidateFor, type InstanceRef } from "../fleet/instance";
+import { groupNotes, instanceSetLabel, instanceSetText } from "../fleet/notes";
 import type { AnalyticsSettings } from "../hosts/api";
 
 /** The shared levels; the global default is marked. */
@@ -135,7 +136,10 @@ function AnalyticsSettingsBody() {
   if (problemCode(form.query.error) === "analytics_unavailable") return <AnalyticsOff hint={toProblem(form.query.error).hint} />;
   const invalid = form.rows.filter((r) => r.body.stored_invalid);
   const submit = () => {
-    const lost = form.plan().flatMap((p) => losses(p.current, p.next).map((l) => (form.scope.multi ? `${p.name}: ${l}` : l)));
+    // The same loss on several instances is listed once with their names ("All instances: …").
+    const lost = groupNotes(form.plan().flatMap((p) => losses(p.current, p.next).map((l) => ({ name: p.name, text: l })))).map((g) =>
+      form.scope.multi ? `${instanceSetLabel(g.names, form.scope.total)}: ${g.text}` : g.text,
+    );
     if (lost.length > 0) setConfirm(lost);
     else void form.save();
   };
@@ -156,7 +160,7 @@ function AnalyticsSettingsBody() {
               <TriangleAlert className="mt-0.5 size-4 shrink-0 text-warn" aria-hidden />
               <div>
                 <p className="font-medium">
-                  Stored settings were unreadable{form.scope.multi ? ` on ${invalid.map((r) => r.name).join(", ")}` : ""}. Nothing is stored until you save them.
+                  Stored settings were unreadable{form.scope.multi ? ` on ${instanceSetText(invalid.map((r) => r.name), form.scope.total)}` : ""}. Nothing is stored until you save them.
                 </p>
                 <p className="mt-0.5 text-[13px] text-muted">The form shows the defaults with the level off. Choose your settings and save.</p>
               </div>

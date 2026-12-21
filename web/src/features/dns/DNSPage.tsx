@@ -17,6 +17,7 @@ import { toProblem } from "../../lib/problem";
 import { useCan } from "../auth/useMe";
 import { InstanceBanners } from "../fleet/InstanceBanners";
 import { InstancesCell } from "../fleet/FleetGrouping";
+import { instanceSetLabel } from "../fleet/notes";
 import { answeredInstances, groupByFleet, instanceKeys, instanceNames, instanceTotal, type FleetEntry } from "../fleet/fleetGroup";
 import { instancePath, type InstanceRef } from "../fleet/instance";
 import { useFleetInstances, useSelection, withData, type Tagged } from "../fleet/lists";
@@ -182,7 +183,7 @@ export function DNSPage() {
       { key: "type", label: "Group by type", value: (e) => e.row.type },
       { key: "origin", label: "Group by maker", value: (e) => originOptions.find((o) => o.value === recordOrigin(e.row))?.label ?? "" },
       ...(showInstance
-        ? [{ key: "instance", label: "Group by instance", value: (e: Row) => ({ key: instanceKeys(e).join(","), name: e.instances.map((i) => i.name).join(", ") }) }]
+        ? [{ key: "instance", label: "Group by instance", value: (e: Row) => ({ key: instanceKeys(e).join(","), name: instanceSetLabel(e.instances.map((i) => i.name), total) }) }]
         : []),
     ],
     initial: { sort: { key: "name", dir: "asc" }, group: "zone" },

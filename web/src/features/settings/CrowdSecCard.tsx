@@ -37,6 +37,7 @@ import {
 } from "../fleet/FleetForm";
 import { InstanceProvider } from "../fleet/instance";
 import { useFleetInstances, useLiveFleet, type Tagged } from "../fleet/lists";
+import { instanceSetText } from "../fleet/notes";
 import { Table, TBody, TD, TH, THead, TR } from "../../components/ui/table";
 import { afterCopy, autoSource, copyTargets, noCopy, secretSources, secretStateText, type CaptchaRow, type Provider } from "./captchaCopy";
 import {
@@ -606,7 +607,7 @@ export function CrowdSecBody() {
             )}
             {turningOn.length > 0 && (
               <p className="text-[13px] text-muted">
-                Saving checks the Local API with the key before CrowdSec turns on{form.scope.multi ? ` (${turningOn.map((i) => i.name).join(", ")})` : ""}.
+                Saving checks the Local API with the key before CrowdSec turns on{form.scope.multi ? ` (${instanceSetText(turningOn.map((i) => i.name), form.scope.total)})` : ""}.
               </p>
             )}
             <FleetSaveBar

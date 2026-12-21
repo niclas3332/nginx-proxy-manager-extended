@@ -4,6 +4,8 @@ import { Skeleton } from "../../components/ui/skeleton";
 import { useCan } from "../auth/useMe";
 import { qk } from "../../api/keys";
 import { FfNumber, FleetSaveBar, FleetScope, FleetStale, useFleetForm } from "../fleet/FleetForm";
+import { InstanceNotes } from "../fleet/InstanceNotes";
+import { instanceSetText } from "../fleet/notes";
 import { saveBuildSettings, type BuildSettings } from "./api";
 
 type Values = {
@@ -41,6 +43,7 @@ function BuildsSettingsBody() {
     },
   });
   const noSandbox = form.rows.filter((r) => !r.body.sandbox_available);
+  const total = form.scope.total;
   return (
     <QueryState query={form.query} loading={<Skeleton className="h-40" />} isEmpty={() => false}>
       {() => (
@@ -48,11 +51,13 @@ function BuildsSettingsBody() {
           <FleetScope form={form} />
           <FleetStale form={form} what="configuration" />
           {noSandbox.length > 0 && (
-            <p className="rounded-lg border border-line bg-raised/50 px-3.5 py-2.5 text-[13px] text-muted">
-              {form.scope.multi
-                ? `Builds that run install or build commands cannot run on ${noSandbox.map((r) => (r.body.reason ? `${r.name} (${r.body.reason})` : r.name)).join(", ")}.`
-                : `Builds that run install or build commands cannot run on this instance. ${noSandbox[0].body.reason ?? ""}`}
-            </p>
+            <div className="space-y-1.5 rounded-lg border border-line bg-raised/50 px-3.5 py-2.5 text-[13px] text-muted">
+              <p className="font-medium text-ink">
+                Builds that run install or build commands cannot run on{" "}
+                {form.scope.multi ? instanceSetText(noSandbox.map((r) => r.name), total) : "this instance"}.
+              </p>
+              <InstanceNotes notes={noSandbox.map((r) => ({ name: r.name, text: r.body.reason }))} total={total} single />
+            </div>
           )}
           <fieldset disabled={readOnly} className="grid min-w-0 gap-5 sm:grid-cols-2">
             <FfNumber field={form.field("timeout_minutes")} label="Build timeout (minutes)" required min={1} max={180} unit="min" help="A build that runs longer is cancelled. 1 to 180." />

@@ -22,6 +22,7 @@ import { useCan } from "../auth/useMe";
 import { InstanceBanners } from "../fleet/InstanceBanners";
 import { useFleetInstances, useMergedList } from "../fleet/lists";
 import { useReadOnlyInstances } from "../fleet/listUtil";
+import { coversAll, instanceSetText } from "../fleet/notes";
 import { hostsQuery, type Host } from "../hosts/api";
 import { SettingsButton } from "../settings/SettingsDialog";
 import { BansChart } from "./BansChart";
@@ -365,7 +366,7 @@ function CrowdSecContent() {
             className="rounded-lg border border-warn/40 bg-warn-soft px-3.5 py-2.5 text-[13px]"
           >
             History needs analytics storage on{" "}
-            {[...offInstances.values()].join(", ")}. Only the active decisions
+            {instanceSetText([...offInstances.values()], Math.max((an.instances ?? []).length, offInstances.size))}. Only the active decisions
             of{" "}
             {offInstances.size === 1
               ? "that instance are"
@@ -378,7 +379,7 @@ function CrowdSecContent() {
         {merged && merged.sharedLAPIs.length > 0 && (
           <p role="note" className="rounded-lg border border-line bg-raised/50 px-3.5 py-2.5 text-[13px]">
             {merged.sharedLAPIs
-              .map((g) => `${g.instances.join(", ")} pull from one Local API`)
+              .map((g) => `${coversAll(g.instances, (an.query.data ?? []).length) ? "All instances" : g.instances.join(", ")} pull from one Local API`)
               .join("; ")}
             : their decisions are the same, so bans, countries, scenarios, origins and networks count each decision once,
             not once per instance. Refused requests, AppSec blocks and captchas are each instance's own and are added up.

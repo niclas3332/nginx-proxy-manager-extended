@@ -11,6 +11,7 @@ import { useCan } from "../auth/useMe";
 import { useFleet, useFleetShare, useUpdateFleetShare, type FleetShare, type ShareKind, type ShareMode } from "./api";
 import { useInstance } from "./context";
 import { useFleetInstances } from "./lists";
+import { groupNotes, instanceSetLabel } from "./notes";
 
 /** The write scope of each kind (the API needs it on all resources, next to settings:write). */
 const kindScope: Record<ShareKind, string> = {
@@ -107,7 +108,9 @@ const modeOptions: Record<ShareKind, { value: ShareMode; label: string }[]> = {
   ],
 };
 
-const statusLabel: Record<NonNullable<FleetShare["status"]>[number]["status"], { text: string; tone: BadgeTone }> = {
+type ShareState = NonNullable<FleetShare["status"]>[number]["status"];
+
+const statusLabel: Record<ShareState, { text: string; tone: BadgeTone }> = {
   copied: { text: "Copied", tone: "ok" },
   pending: { text: "Waiting for the next sync", tone: "neutral" },
   skipped: { text: "Skipped", tone: "warn" },
@@ -188,20 +191,25 @@ function ShareForm({ share, title }: { share: FleetShare; title?: string }) {
 
         {status.some((s) => s.status !== "not_shared") && (
           <ul className="divide-y divide-line rounded-lg border border-line text-sm">
-            {status
-              .filter((s) => s.status !== "not_shared" || value.instances.includes(s.instance_id))
-              .map((s) => {
-                const st = statusLabel[s.status];
-                const used = s.used_by ?? [];
-                return (
-                  <li key={s.instance_id} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2">
-                    <span className="min-w-0 truncate font-medium">{s.name}</span>
-                    <Badge tone={st.tone}>{st.text}</Badge>
-                    {s.reason && <span className="text-[13px] text-muted">{s.reason}</span>}
-                    {used.length > 0 && <span className="text-[13px] text-muted">Used by {used.join(", ")}</span>}
-                  </li>
-                );
-              })}
+            {/* Instances with the same state, reason and users are one line ("All instances  Copied"). */}
+            {groupNotes(
+              status
+                .filter((s) => s.status !== "not_shared" || value.instances.includes(s.instance_id))
+                .map((s) => ({ name: s.name, text: JSON.stringify([s.status, s.reason ?? "", s.used_by ?? []]) })),
+            ).map((g) => {
+              const [state, reason, used] = JSON.parse(g.text) as [ShareState, string, string[]];
+              const st = statusLabel[state];
+              return (
+                <li key={g.text} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2">
+                  <span className="min-w-0 truncate font-medium" title={g.names.join(", ")}>
+                    {instanceSetLabel(g.names, status.length)}
+                  </span>
+                  <Badge tone={st.tone}>{st.text}</Badge>
+                  {reason && <span className="text-[13px] text-muted">{reason}</span>}
+                  {used.length > 0 && <span className="text-[13px] text-muted">Used by {used.join(", ")}</span>}
+                </li>
+              );
+            })}
           </ul>
         )}
         {status.length > 0 && <p className="text-[13px] text-muted">The state is from the last sync with each instance.</p>}

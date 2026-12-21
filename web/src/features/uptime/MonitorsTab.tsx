@@ -26,11 +26,11 @@ import { StateBadge, stateLabel } from "./StateBadge";
 import { UptimeBars } from "./UptimeBars";
 
 /** The ICMP note of Ruling 9, shown on pages with ping monitors while ping cannot run. on: the instances it names (under All). */
-export function IcmpBanner({ className, on }: { className?: string; on?: string[] }) {
+export function IcmpBanner({ className, on, total }: { className?: string; on?: string[]; total?: number }) {
   return (
     <div role="status" className={cn("flex gap-3 rounded-lg border border-warn/40 bg-warn-soft px-3.5 py-2.5 text-[13px]", className)}>
       <TriangleAlert className="mt-0.5 size-4 shrink-0 text-warn" aria-hidden />
-      <p className="min-w-0 break-words">{on ? icmpNoteFor(on) : icmpNote}</p>
+      <p className="min-w-0 break-words">{on ? icmpNoteFor(on, total) : icmpNote}</p>
     </div>
   );
 }
@@ -60,7 +60,7 @@ function AllIcmpNotice({ pingInstances }: { pingInstances: Set<string> }) {
     enabled: can("uptime:read", "*") && pingInstances.size > 0,
   });
   const names = (live.query.data ?? []).filter((s) => s.icmp_available === false && pingInstances.has(s._instance ?? "local")).map((s) => s._instanceName);
-  return names.length > 0 ? <IcmpBanner on={names} /> : null;
+  return names.length > 0 ? <IcmpBanner on={names} total={(live.query.data ?? []).length} /> : null;
 }
 
 /** State of a monitor for filters and groups: paused also when its host is disabled. */

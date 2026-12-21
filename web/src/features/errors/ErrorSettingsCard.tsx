@@ -5,6 +5,8 @@ import { Skeleton } from "../../components/ui/skeleton";
 import { useCan } from "../auth/useMe";
 import { qk } from "../../api/keys";
 import { FfNumber, FfSwitchRow, FleetSaveBar, FleetScope, FleetStale, useFleetForm } from "../fleet/FleetForm";
+import { InstanceNotes } from "../fleet/InstanceNotes";
+import { instanceSetText } from "../fleet/notes";
 import { saveErrorSettings } from "./api";
 import type { ErrorSettings, ErrorSettingsInput } from "./model";
 
@@ -94,6 +96,7 @@ export function ErrorSettingsBody() {
   });
   const invalid = form.rows.filter((r) => r.body.stored_invalid);
   const unavailable = form.rows.filter((r) => r.body.broken_unavailable);
+  const total = form.scope.total;
   return (
     <QueryState query={form.query} loading={<Skeleton className="h-48" />} isEmpty={() => false}>
       {() => (
@@ -104,7 +107,7 @@ export function ErrorSettingsBody() {
               <TriangleAlert className="mt-0.5 size-4 shrink-0 text-warn" aria-hidden />
               <div>
                 <p className="font-medium">
-                  Stored settings were unreadable{form.scope.multi ? ` on ${invalid.map((r) => r.name).join(", ")}` : ""}. The defaults are used until you save.
+                  Stored settings were unreadable{form.scope.multi ? ` on ${instanceSetText(invalid.map((r) => r.name), form.scope.total)}` : ""}. The defaults are used until you save.
                 </p>
                 <p className="mt-0.5 text-[13px] text-muted">The form shows the defaults. Check them and save.</p>
               </div>
@@ -131,10 +134,16 @@ export function ErrorSettingsBody() {
               help="Finds paths that answered successfully for real visitors and now fail for several of them, for example a page that was removed. Needs analytics storage."
             />
             {unavailable.length > 0 && (
-              <p role="status" className="rounded-lg border border-warn/40 bg-warn-soft px-3.5 py-2.5 text-[13px]">
-                Broken endpoint detection cannot run
-                {form.scope.multi ? `: ${unavailable.map((r) => `${r.name}: ${r.body.broken_unavailable}`).join(" · ")}` : `: ${unavailable[0].body.broken_unavailable}`}
-              </p>
+              <div role="status" className="space-y-1.5 rounded-lg border border-warn/40 bg-warn-soft px-3.5 py-2.5 text-[13px]">
+                {form.scope.multi ? (
+                  <>
+                    <p>Broken endpoint detection cannot run on {instanceSetText(unavailable.map((r) => r.name), total)}:</p>
+                    <InstanceNotes notes={unavailable.map((r) => ({ name: r.name, text: r.body.broken_unavailable ?? "" }))} total={total} single />
+                  </>
+                ) : (
+                  <p>Broken endpoint detection cannot run: {unavailable[0].body.broken_unavailable}</p>
+                )}
+              </div>
             )}
             <div className="grid gap-5 sm:grid-cols-2">
               <FfNumber

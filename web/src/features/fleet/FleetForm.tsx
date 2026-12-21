@@ -15,6 +15,7 @@ import { Textarea } from "../../components/ui/textarea";
 import { cn } from "../../lib/cn";
 import { StaleNote } from "../../lib/useStaleGuard";
 import { beforeText, formatValue, mixedText } from "./formModel";
+import { groupNotes, instanceSetLabel, instanceSetText } from "./notes";
 import { InstanceProvider, type InstanceRef } from "./instance";
 import { OneInstanceProvider, type FieldBinding, type FleetForm, type FormScope, type OwnBinding } from "./useFleetForm";
 
@@ -57,7 +58,10 @@ export function FleetScope<B, V>({ form, children }: { form: FleetForm<B, V>; ch
       </p>
       {s.skipped.length > 0 && (
         <p className="text-muted">
-          Not saved on: {s.skipped.map((x) => `${x.name} (${x.reason})`).join(" · ")}
+          Not saved on:{" "}
+          {groupNotes(s.skipped.map((x) => ({ name: x.name, text: x.reason })))
+            .map((g) => `${instanceSetText(g.names, s.total)} (${g.text})`)
+            .join(" · ")}
         </p>
       )}
       {children}
@@ -404,7 +408,7 @@ export function FleetInfo<B, V>({ form, label, text, children }: { form: FleetFo
 /** "Someone else changed …": the instances whose values changed since the first edit; Load reloads (drops the edits). */
 export function FleetStale<B, V>({ form, what }: { form: FleetForm<B, V>; what: string }) {
   if (form.stale.length === 0) return null;
-  const on = form.scope.multi ? ` on ${form.stale.join(", ")}` : "";
+  const on = form.scope.multi ? ` on ${instanceSetText(form.stale, form.scope.total)}` : "";
   return <StaleNote what={`${what}${on}`} onReload={form.discard} />;
 }
 
@@ -442,12 +446,21 @@ export function FleetSaveBar<B, V>({
         <div role="alert" className="space-y-2 rounded-lg border border-danger/30 bg-danger-soft px-3.5 py-3 text-sm">
           <p className="font-medium">Not saved on {form.failures.length === 1 ? form.failures[0].name : `${form.failures.length} instances`}. Your changes are kept.</p>
           <ul className="space-y-1 text-[13px]">
-            {form.failures.map((f) => (
-              <li key={f.id}>
-                <span className="font-medium">{f.name}:</span> {f.problem?.detail || f.problem?.title || f.problem?.code || "failed"}
-                {f.problem?.hint && <span className="text-muted"> {f.problem.hint}</span>}
-              </li>
-            ))}
+            {/* The same error on several instances is listed once with their names. */}
+            {groupNotes(
+              form.failures.map((f) => ({ name: f.name, text: `${f.problem?.detail || f.problem?.title || f.problem?.code || "failed"}\n${f.problem?.hint ?? ""}` })),
+            ).map((g) => {
+              const [detail, hint] = g.text.split("\n");
+              return (
+                <li key={g.text}>
+                  <span className="font-medium" title={g.names.join(", ")}>
+                    {instanceSetLabel(g.names, form.scope.total)}:
+                  </span>{" "}
+                  {detail}
+                  {hint && <span className="text-muted"> {hint}</span>}
+                </li>
+              );
+            })}
           </ul>
           {!readOnly && (
             <Button variant="secondary" size="sm" pending={form.pending} disabled={!form.valid} onClick={save}>

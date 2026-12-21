@@ -22,6 +22,7 @@ import { InstanceBanners } from "../fleet/InstanceBanners";
 import { InstanceProvider, ikey, invalidateFor, useInstance, useListPath, type InstanceRef } from "../fleet/instance";
 import { selectionRef, useFleetInstances, useLiveFleet, useLivePages, useLoadMore, useMergedList, useSelection, type ListInstance, type Tagged } from "../fleet/lists";
 import { useReadOnlyInstances } from "../fleet/listUtil";
+import { instanceSetText } from "../fleet/notes";
 import { instanceNames, instancesLabel, sumOf } from "../fleet/fleetGroup";
 import { InstancesCell, useFleetGrouping, type FleetEntry } from "../fleet/FleetGrouping";
 import { InstanceChooserButton, useInstanceSkip } from "../fleet/InstanceChooser";
@@ -124,7 +125,7 @@ function TurnOnScanner({ instance, name }: { instance: InstanceRef; name?: strin
   );
 }
 
-function OffBanner({ storedInvalid, off }: { storedInvalid: boolean; off?: { ref: InstanceRef; name: string }[] }) {
+function OffBanner({ storedInvalid, off, total = 0 }: { storedInvalid: boolean; off?: { ref: InstanceRef; name: string }[]; total?: number }) {
   const listPath = useListPath();
   const panel = useInstance();
   if (off) {
@@ -132,7 +133,7 @@ function OffBanner({ storedInvalid, off }: { storedInvalid: boolean; off?: { ref
       <div role="status" className="flex gap-3 rounded-lg border border-warn/40 bg-warn-soft px-3.5 py-3 text-sm">
         <TriangleAlert className="mt-0.5 size-4 shrink-0 text-warn" aria-hidden />
         <div className="min-w-0">
-          <p className="font-medium">Scanner blocker is off on {off.map((i) => i.name).join(", ")}</p>
+          <p className="font-medium">Scanner blocker is off on {instanceSetText(off.map((i) => i.name), total)}</p>
           <p className="mt-0.5 text-[13px] text-muted">No address is blocked automatically there. Blocks you add by hand still work.</p>
           <div className="mt-2 flex flex-wrap gap-2">
             {off.map((i) => (
@@ -1133,7 +1134,7 @@ function BlockedIPs({ all }: { all: boolean }) {
           <ProblemAlert problem={toProblem(statusError)} />
         ) : (
           <>
-            {all ? off.length > 0 && <OffBanner storedInvalid={false} off={off} /> : status.data && !status.data.enabled && <OffBanner storedInvalid={settings.data?.stored_invalid ?? false} />}
+            {all ? off.length > 0 && <OffBanner storedInvalid={false} off={off} total={(statuses ?? []).length} /> : status.data && !status.data.enabled && <OffBanner storedInvalid={settings.data?.stored_invalid ?? false} />}
             <Tiles status={counts} />
           </>
         )}

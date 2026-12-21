@@ -59,13 +59,30 @@ const figureNames: Record<Figure | "rules", string> = {
   rules: "detection by rule",
 };
 
-/** The note of an instance whose addresses are added to the fleet numbers, not matched with the other instances. */
-function unmatchedText(u: Unmatched): string {
-  if (u.reason === "missing") return `${u.name}: its address hashes did not load, so its address numbers are added to the totals, not matched with the other instances.`;
-  if (u.reason === "older") return `${u.name} runs an older npme version: its address numbers are added to the totals, not matched with the other instances, so an address it shares with another instance counts twice.`;
+/**
+ * The note of the instances whose addresses are added to the fleet numbers, not matched with the other instances. One
+ * note per reason (and figures): instances with the same reason are named together.
+ */
+function unmatchedText(u: Unmatched, names: string[]): string {
+  const who = names.join(", ");
+  const many = names.length > 1;
+  if (u.reason === "missing") return `${who}: ${many ? "their" : "its"} address hashes did not load, so ${many ? "their" : "its"} address numbers are added to the totals, not matched with the other instances.`;
+  if (u.reason === "older") return `${who} ${many ? "run" : "runs"} an older npme version: ${many ? "their" : "its"} address numbers are added to the totals, not matched with the other instances, so an address ${many ? "they share" : "it shares"} with another instance counts twice.`;
   const what = [...new Set(u.figures.map((f) => figureNames[f]))];
   const list = what.length > 1 ? `${what.slice(0, -1).join(", ")} and ${what[what.length - 1]}` : what[0];
-  return `${u.name} has more than 10,000 addresses in this range: for ${list}, its addresses beyond the first 10,000 are added, not matched with the other instances.`;
+  return `${who} ${many ? "have" : "has"} more than 10,000 addresses in this range: for ${list}, ${many ? "their" : "its"} addresses beyond the first 10,000 are added, not matched with the other instances.`;
+}
+
+/** The unmatched instances grouped by their note (same reason and figures). */
+function unmatchedGroups(list: Unmatched[]): { u: Unmatched; names: string[] }[] {
+  const out = new Map<string, { u: Unmatched; names: string[] }>();
+  for (const u of list) {
+    const key = u.reason === "cap" ? `cap:${[...new Set(u.figures.map((f) => figureNames[f]))].join(",")}` : u.reason;
+    const g = out.get(key);
+    if (g) g.names.push(u.name);
+    else out.set(key, { u, names: [u.name] });
+  }
+  return [...out.values()];
 }
 
 /** "Only inside the raw retention (7 days)" for the instances whose answer lies beyond their raw retention. */
@@ -482,9 +499,9 @@ function ThreatsContent() {
             </>
           ) : (
             <>
-              {data.unmatched.map((u) => (
-                <p key={u.name} role="note" className="text-xs text-muted">
-                  {unmatchedText(u)}
+              {unmatchedGroups(data.unmatched).map((g) => (
+                <p key={g.names.join("\u0000")} role="note" className="text-xs text-muted">
+                  {unmatchedText(g.u, g.names)}
                 </p>
               ))}
               {data.several && data.noRaw.length > 0 && data.raw && (

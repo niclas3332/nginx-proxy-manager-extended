@@ -33,6 +33,7 @@ import {
 } from "./api";
 import { useFleetInstances, type SelectorInstance } from "./lists";
 import { diskUnknown, healthProblems, stateLabel, stateTone } from "./model";
+import { groupNotes, instanceSetLabel } from "./notes";
 import { SettingsCard } from "./SettingsCard";
 import { ShareCard } from "./ShareCard";
 
@@ -151,18 +152,26 @@ function SharedObjectsCard({ instances }: { instances: FleetInstance[] }) {
         description="Certificates, DNS credentials and access lists copied to each instance. Change what is shared on the object's own page."
       />
       <CardContent className="space-y-2">
-        {instances.map((i) => {
-          const parts = sharedKinds.flatMap((k) => {
-            const n = list.filter((s) => s.kind === k.kind && s.status?.some((st) => st.instance_id === i.id && st.status === "copied")).length;
-            return n > 0 ? [`${n} ${n === 1 ? k.one : k.many}`] : [];
-          });
-          const pending = list.filter((s) => s.status?.some((st) => st.instance_id === i.id && st.status === "pending")).length;
-          const skipped = list.flatMap((s) =>
-            (s.status ?? []).filter((st) => st.instance_id === i.id && st.status === "skipped").map((st) => `${s.name}: ${st.reason ?? "skipped"}`),
-          );
+        {groupNotes(
+          instances.map((i) => {
+            const parts = sharedKinds.flatMap((k) => {
+              const n = list.filter((s) => s.kind === k.kind && s.status?.some((st) => st.instance_id === i.id && st.status === "copied")).length;
+              return n > 0 ? [`${n} ${n === 1 ? k.one : k.many}`] : [];
+            });
+            const pending = list.filter((s) => s.status?.some((st) => st.instance_id === i.id && st.status === "pending")).length;
+            const skipped = list.flatMap((s) =>
+              (s.status ?? []).filter((st) => st.instance_id === i.id && st.status === "skipped").map((st) => `${s.name}: ${st.reason ?? "skipped"}`),
+            );
+            // Instances with the same line are shown once ("All instances: 2 certificates").
+            return { name: i.name, text: JSON.stringify({ parts, pending, skipped }) };
+          }),
+        ).map((g) => {
+          const { parts, pending, skipped } = JSON.parse(g.text) as { parts: string[]; pending: number; skipped: string[] };
           return (
-            <div key={i.id} className="text-sm">
-              <span className="font-medium">{i.name}</span>
+            <div key={g.text} className="text-sm">
+              <span className="font-medium" title={g.names.join(", ")}>
+                {instanceSetLabel(g.names, instances.length)}
+              </span>
               <span className="text-muted">: {parts.length > 0 ? parts.join(", ") : "nothing copied yet"}</span>
               {pending > 0 && <span className="text-muted"> ({pending} waiting for the next sync)</span>}
               {skipped.length > 0 && (

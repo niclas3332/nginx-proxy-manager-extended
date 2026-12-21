@@ -6,6 +6,7 @@ import { Skeleton } from "../../components/ui/skeleton";
 import { cn } from "../../lib/cn";
 import { formatNumber, formatPercent } from "../../lib/format";
 import { InstanceBanners } from "../fleet/InstanceBanners";
+import { groupNotes, instanceSetText } from "../fleet/notes";
 import { InstanceProvider, useInstance } from "../fleet/instance";
 import { selectionRef, useFleetInstances, useLiveFleet, useMergedList, useSelection, type Tagged } from "../fleet/lists";
 import { appsQuery, appsSystemLiveKey, useAppsSystem, type App, type AppsSystem } from "./api";
@@ -142,9 +143,9 @@ function AppsCardBody({ remote, all }: { remote: boolean; all: boolean }) {
           <p className="text-[13px] text-warn">Apps cannot run on this instance: {blocked[0].reason}</p>
         ) : (
           <>
-            {blocked.map((s) => (
-              <p key={s._instance ?? "local"} className="mb-3 text-[13px] text-warn">
-                Apps cannot run on {s._instanceName}: {s.reason}
+            {groupNotes(blocked.map((s) => ({ name: s._instanceName, text: s.reason || "reason unknown" }))).map((g) => (
+              <p key={g.text} className="mb-3 text-[13px] text-warn">
+                Apps cannot run on {instanceSetText(g.names, systems.length)}: {g.text}
               </p>
             ))}
             <QueryState query={apps} loading={<Skeleton className="h-24 w-full" />}>

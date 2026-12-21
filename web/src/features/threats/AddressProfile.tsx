@@ -28,6 +28,7 @@ import { AddressLinks } from "./AddressLinks";
 import { BlockStatePanel } from "./BlockState";
 import { originText } from "./fleetOrigin";
 import { blockReasonLabel, refusedLabel, ruleLabel } from "./labels";
+import { instanceSetLabel } from "../fleet/notes";
 import { mergeProfiles, type MergedProfile, type ThreatProfilePoint } from "./merge";
 import { bucketFormat } from "./RejectionsChart";
 
@@ -56,7 +57,7 @@ function markers(p: MergedProfile, now: number): Marker[] {
     }
   }
   for (const d of p.crowdsec) {
-    const names = p.several ? d.instances.map((i) => i.name).join(", ") : undefined;
+    const names = p.several ? instanceSetLabel(d.instances.map((i) => i.name), p.instanceCount) : undefined;
     if (d.first_seen > 0) out.push({ t: d.first_seen, kind: "crowdsec", text: `CrowdSec ${d.type} (${originLabel(d.origin_class)}${d.scenario ? `, ${scenarioLabel(d.scenario)}` : ""})`, instance: names });
     if (d.ended_at > 0) out.push({ t: d.ended_at, kind: "end", text: `CrowdSec ${d.type} ended`, instance: names });
   }
@@ -257,7 +258,11 @@ function Decisions({ p }: { p: MergedProfile }) {
             <TD className="text-[13px]">
               <Badge tone={d.type === "captcha" ? "warn" : "neutral"}>{d.type}</Badge>
             </TD>
-            {p.several && <TD className="max-w-32 truncate text-[13px]">{d.instances.map((i) => i.name).join(", ")}</TD>}
+            {p.several && (
+              <TD className="max-w-32 truncate text-[13px]" title={d.instances.map((i) => i.name).join(", ")}>
+                {instanceSetLabel(d.instances.map((i) => i.name), p.instanceCount)}
+              </TD>
+            )}
             <TD className="text-[13px]">{originLabel(d.origin_class)}</TD>
             <TD className="hidden max-w-56 truncate text-[13px] md:table-cell" title={d.scenario}>
               {scenarioLabel(d.scenario)}

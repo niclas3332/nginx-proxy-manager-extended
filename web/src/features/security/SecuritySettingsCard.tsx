@@ -5,6 +5,7 @@ import { Skeleton } from "../../components/ui/skeleton";
 import { useCan } from "../auth/useMe";
 import { qk } from "../../api/keys";
 import { FfSelect, FfSwitch, FfSwitchRow, FfTextarea, FieldNote, FleetSaveBar, FleetScope, FleetStale, useFleetForm } from "../fleet/FleetForm";
+import { instanceSetText } from "../fleet/notes";
 import { saveSecuritySettings, type SecuritySettings, type SecuritySettingsInput } from "./api";
 
 type Values = {
@@ -70,7 +71,7 @@ export function SecuritySettingsBody() {
             <div role="alert" className="flex gap-3 rounded-lg border border-warn/40 bg-warn-soft px-3.5 py-3 text-sm">
               <TriangleAlert className="mt-0.5 size-4 shrink-0 text-warn" aria-hidden />
               <div>
-                <p className="font-medium">Stored settings were unreadable{form.scope.multi ? ` on ${invalid.map((r) => r.name).join(", ")}` : ""}. Scanning is off.</p>
+                <p className="font-medium">Stored settings were unreadable{form.scope.multi ? ` on ${instanceSetText(invalid.map((r) => r.name), form.scope.total)}` : ""}. Scanning is off.</p>
                 <p className="mt-0.5 text-[13px] text-muted">The form shows the defaults. Check them and save.</p>
               </div>
             </div>
@@ -85,7 +86,7 @@ export function SecuritySettingsBody() {
                   </label>
                   <p className="mt-0.5 text-[13px] text-muted">
                     {allForced ? "Turned off by NPME_SECURITY_SCAN=off" : "Once a day and after each deploy. Only package names and versions are sent to OSV.dev."}
-                    {!allForced && forced.length > 0 && ` Turned off by NPME_SECURITY_SCAN=off on ${forced.map((r) => r.name).join(", ")}.`}
+                    {!allForced && forced.length > 0 && ` Turned off by NPME_SECURITY_SCAN=off on ${instanceSetText(forced.map((r) => r.name), form.scope.total)}.`}
                   </p>
                 </div>
                 <FfSwitch field={enabled} label="Scan sites and apps" id="security-enabled" disabled={allForced} className="mt-0.5" />

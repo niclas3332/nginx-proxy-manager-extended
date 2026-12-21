@@ -4,7 +4,9 @@
 //   const g = useFleetGrouping(query.data, (r) => `${r.ip}|${r.reason}`, instances);
 //   const table = useDataTable(g.entries, { search: (e) => [e.row.ip, ...instanceNames(e)], filters: [g.instanceFilter], … });
 //   …<TD><InstancesCell entry={e} total={g.total} /></TD>
+import { ChevronDown } from "lucide-react";
 import { Link } from "react-router";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "../../components/ui/dropdown-menu";
 import type { FilterDef, GroupDef } from "../../lib/dataTable";
 import { answeredInstances, groupByFleet, instanceKeys, instancesLabel, instanceTotal, type FleetEntry } from "./fleetGroup";
 import type { InstanceRef } from "./context";
@@ -52,13 +54,33 @@ export function useFleetGrouping<T>(rows: readonly Tagged<T>[] | undefined, same
 }
 
 /**
- * Instance cell of a fleet-grouped row: the instance's name, "All instances", or "2 of 4" with the names below.
- * href = link of one instance's copy (its detail page): the names become links, so each copy can be opened and edited.
+ * Instance cell of a fleet-grouped row: the instance's name, "All instances" (the names only in the title: listing every
+ * instance wastes space), or "2 of 4" with the names below. href = link of one instance's copy (its detail page): the
+ * names below become links, and "All instances" opens a small menu with one link per instance.
  */
 export function InstancesCell({ entry, total, href }: { entry: Pick<FleetEntry<unknown>, "instances" | "all">; total: number; href?: (ref: InstanceRef) => string }) {
   const label = instancesLabel(entry, total);
   const names = entry.instances.map((i) => i.name).join(", ");
-  if (entry.instances.length === 1) {
+  if (entry.all && entry.instances.length > 1 && href) {
+    // "All instances" with a small menu that opens one instance's copy (no list of every name in the row).
+    return (
+      <DropdownMenu>
+        <DropdownMenuTrigger className="relative z-10 inline-flex items-center gap-1 text-[13px] hover:text-accent" title={names}>
+          {label}
+          <ChevronDown className="size-3.5 text-muted" aria-hidden />
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="start">
+          <DropdownMenuLabel>Open the copy on</DropdownMenuLabel>
+          {entry.instances.map((i) => (
+            <DropdownMenuItem key={i.ref ?? "local"} asChild>
+              <Link to={href(i.ref)}>{i.name}</Link>
+            </DropdownMenuItem>
+          ))}
+        </DropdownMenuContent>
+      </DropdownMenu>
+    );
+  }
+  if (entry.instances.length === 1 || entry.all) {
     return (
       <span className="block truncate text-[13px]" title={names}>
         {label}
