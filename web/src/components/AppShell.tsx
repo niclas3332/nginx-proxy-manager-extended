@@ -30,6 +30,7 @@ import {
   UserRound,
   UsersRound,
   Waypoints,
+  Gauge,
   type LucideIcon,
 } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
@@ -124,6 +125,7 @@ const nav: { group: string; items: NavItem[] }[] = [
       { to: "/audit", label: "Audit log", icon: ScrollText },
       { to: "/notifications", label: "Notifications", icon: Bell },
       { to: "/fleet", label: "Fleet", icon: Waypoints },
+      { to: "/system", label: "System", icon: Gauge },
       { to: "/backups", label: "Backups", icon: ArchiveRestore },
       { to: "/config", label: "Export / import", icon: FileCode },
       { to: "/import", label: "Import", icon: Import },

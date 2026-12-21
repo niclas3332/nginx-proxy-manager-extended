@@ -66,6 +66,7 @@ const detailRoutes: RouteObject[] = [
   { path: "certificates/:id", lazy: page(() => import("./features/certificates/CertificateDetailPage"), (m) => m.CertificateDetailPage) },
   { path: "uptime/monitors/new", lazy: page(() => import("./features/uptime/MonitorEditPage"), (m) => m.MonitorEditPage) },
   { path: "uptime/monitors/:id", lazy: page(() => import("./features/uptime/MonitorDetailPage"), (m) => m.MonitorDetailPage) },
+  { path: "system", lazy: page(() => import("./features/system/SystemPage"), (m) => m.SystemPage) },
   { path: "uptime/monitors/:id/edit", lazy: page(() => import("./features/uptime/MonitorEditPage"), (m) => m.MonitorEditPage) },
 ];
 

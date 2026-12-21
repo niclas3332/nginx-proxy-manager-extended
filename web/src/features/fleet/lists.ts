@@ -72,6 +72,8 @@ const livePaths = {
   "get-uptime-settings": "/api/v1/settings/uptime",
   "list-backups": "/api/v1/backups",
   "list-proxy-profile-suggestions": "/api/v1/proxy-profiles/suggestions",
+  "get-system-status": "/api/v1/system/status",
+  "get-system-history": "/api/v1/system/history",
 } as const;
 
 export type LiveOpId = keyof typeof livePaths;
