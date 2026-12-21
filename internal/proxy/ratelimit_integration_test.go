@@ -123,8 +123,13 @@ func TestRateLimits(t *testing.T) {
 
 	// upstream concurrency 1 with a slow upstream: a second concurrent request answers 503 and logs blk "conn"
 	release := make(chan struct{})
+	arrived := make(chan struct{}, 1) // the first /slow request reached the upstream
 	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/slow" {
+			select {
+			case arrived <- struct{}{}:
+			default:
+			}
 			select {
 			case <-release:
 			case <-time.After(10 * time.Second):
@@ -150,7 +155,11 @@ func TestRateLimits(t *testing.T) {
 	n.expectAnswer(t, "http", "conn.example.test", "/", nil, answer{status: http.StatusOK, body: "slow upstream"})
 	first := make(chan answer, 1)
 	go func() { first <- n.do(t, "http", "conn.example.test", "/slow", nil) }()
-	time.Sleep(500 * time.Millisecond) // the first request waits at the upstream
+	select { // the first request waits at the upstream
+	case <-arrived:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the first request did not reach the upstream within 10 s")
+	}
 	if a := n.do(t, "http", "conn.example.test", "/", nil); a.status != http.StatusServiceUnavailable {
 		t.Fatalf("second request while one waits at the upstream: %d, want 503", a.status)
 	}
