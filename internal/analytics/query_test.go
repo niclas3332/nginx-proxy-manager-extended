@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"strings"
 	"testing"
 	"time"
 
@@ -285,6 +286,208 @@ func TestTimeseriesGroupByDomain(t *testing.T) {
 			if total != 3 {
 				t.Fatalf("raw %v: total %d, want 3", f.NeedsRaw(), total)
 			}
+		}
+	})
+}
+
+func TestConditionFilters(t *testing.T) {
+	storetest.ForEachDSN(t, func(t *testing.T, driver config.DBDriver, dsn string) {
+		d := openTestDB(t, driver, dsn)
+		ctx := context.Background()
+		w := NewWriter(d, metrics.New(), nil)
+		startWriter(t, w)
+		now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+		clock := func() time.Time { return now }
+
+		type spec struct {
+			path, method, domain string
+			status               int
+			c                    Client
+			ua, country          string
+			asn                  uint32
+			ip                   string
+			ipState              int
+			referrer             string
+		}
+		chrome := Client{Browser: "Chrome", OS: "Windows", Device: "desktop"}
+		firefox := Client{Browser: "Firefox", OS: "Linux", Device: "desktop"}
+		safari := Client{Browser: "Safari", OS: "iOS", Device: "mobile"}
+		curl := Client{Browser: "curl", Device: "bot", Bot: true}
+		specs := []spec{
+			{"/api/users", "GET", "a.example.com", 200, chrome, "Mozilla/5.0 (X11, Linux) Chrome/1", "DE", 64500, "203.0.113.9", 0, ""},
+			{"/api/items", "POST", "a.example.com", 404, firefox, "ua-firefox", "US", 64501, "203.0.113.0/24", 1, ""},
+			{"/api/x", "GET", "a.example.com", 451, chrome, "ua-chrome", "DE", 0, "198.51.100.1", 0, ""},
+			{"/index.html", "GET", "other.test", 200, firefox, "ua-firefox", "FR", 64500, "", 2, ""},
+			{"/API/upper", "GET", "a.example.com", 500, curl, "curl/8", "DE", 64500, "2001:db8::5", 0, ""},
+			{"/static/app.js", "HEAD", "other.test", 304, safari, "ua-safari", "US", 64502, "203.0.113.200", 0, ""},
+			{"/api_v2", "GET", "a.example.com", 418, chrome, "ua-chrome", "DE", 64500, "192.0.2.1", 0, ""},
+			{"/apiXv2", "GET", "a.example.com", 400, chrome, "ua-chrome", "GB", 64500, "192.0.2.2", 0, ""},
+			{"/login", "PUT", "other.test", 401, chrome, "ua-chrome", "GB", 64501, "192.0.2.3", 0, ""},
+			{"/api/z", "DELETE", "a.example.com", 499, chrome, "ua-chrome", "DE", 64500, "192.0.2.4", 0, "www.example.test"},
+			{"/api/users", "GET", "a.example.com", 200, chrome, "ua-chrome", "DE", 64500, "192.0.2.5", 0, ""},
+		}
+		for i, s := range specs {
+			r := Row{Request: Request{TS: now.Add(-time.Duration(50-i) * time.Minute).UnixMilli(), HostID: "h1", Domain: s.domain,
+				Method: s.method, Path: s.path, Status: s.status, UA: s.ua, BytesOut: 10, RequestMS: 5},
+				IP: s.ip, IPState: s.ipState, Geo: Geo{Country: s.country, ASN: s.asn}, Client: s.c, Visitor: int64(i + 1)}
+			if s.referrer != "" {
+				r.Referrer, r.ReferrerDomain = "https://"+s.referrer+"/", s.referrer
+			}
+			w.Enqueue(r)
+		}
+		yesterday := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
+		for _, domain := range []string{"shop.example.com", "shop.example.com", "other.test"} {
+			w.Enqueue(Row{Request: Request{TS: yesterday.UnixMilli(), HostID: "h1", Domain: domain, Method: "GET", Path: "/", Status: 200}, IPState: 2})
+		}
+		syncWriter(t, w)
+		j := NewJobs(d, w, clock, nil, nil)
+		if err := j.Rollup(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if err := j.CloseDays(ctx); err != nil {
+			t.Fatal(err)
+		}
+		q := NewQuery(d, clock, nil)
+		hour := Filter{From: now.Add(-time.Hour), To: now}
+		conds := func(t *testing.T, ss ...string) []Cond {
+			t.Helper()
+			cs, err := ParseConds(ss)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return cs
+		}
+		requests := func(t *testing.T, f Filter) int64 {
+			t.Helper()
+			s, err := q.Summary(ctx, f, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ts, err := q.Timeseries(ctx, f, "none")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var sum int64
+			for _, p := range ts.Series[0].Points {
+				sum += p.Requests
+			}
+			if sum != s.Requests {
+				t.Fatalf("%+v: timeseries %d, summary %d", f.Conds, sum, s.Requests)
+			}
+			return s.Requests
+		}
+
+		for _, c := range []struct {
+			conds []string
+			raw   RawFilter
+			want  int64
+		}{
+			{[]string{"path:prefix:/api", "status:between:400,499"}, RawFilter{}, 5},
+			{[]string{"path:prefix:/api_"}, RawFilter{}, 1}, // _ is no wildcard
+			{[]string{"ip:is:203.0.113.0/24"}, RawFilter{}, 3},
+			{[]string{"ip:not:203.0.113.0/24"}, RawFilter{}, 8}, // keeps the row without IP
+			{[]string{"ip:is:2001:db8::/32,198.51.100.1"}, RawFilter{}, 2},
+			{[]string{"country:is:DE"}, RawFilter{Path: "/api/x"}, 1}, // old single filter and condition: AND
+			{[]string{"country:is:US"}, RawFilter{Path: "/api/x"}, 0},
+			{[]string{"path:is:/api/users", "path:is:/login"}, RawFilter{}, 0}, // conditions: AND
+			{[]string{"path:is:/api/users,/login"}, RawFilter{}, 3},            // values: OR
+		} {
+			f := hour
+			f.Conds, f.Raw = conds(t, c.conds...), c.raw
+			if got := requests(t, f); got != c.want {
+				t.Fatalf("%v %+v: %d requests, want %d", c.conds, c.raw, got, c.want)
+			}
+		}
+
+		// Match agrees with the SQL on every row
+		all, err := q.Requests(ctx, hour, "", 0)
+		if err != nil || len(all.Items) != len(specs) {
+			t.Fatalf("all rows: %d, err %v", len(all.Items), err)
+		}
+		for _, s := range []string{"path:prefix:/api", "ip:is:203.0.113.0/24", "ip:not:203.0.113.0/24", `user_agent:contains:x11\, linux`,
+			"status:between:400,499", "bot:is:true", "method:not:GET", "country:not:DE,US", "domain:contains:OTHER", "referrer_domain:is:www.example.test",
+			"device:is:mobile", "asn:is:64500", "status_class:is:4", "browser:not:Chrome", "os:contains:in", "path:contains:API"} {
+			f := hour
+			f.Conds = conds(t, s)
+			page, err := q.Requests(ctx, f, "", 0)
+			if err != nil {
+				t.Fatalf("%s: %v", s, err)
+			}
+			got := map[int64]bool{}
+			for _, r := range page.Items {
+				got[r.ID] = true
+			}
+			n := 0
+			for _, r := range all.Items {
+				if f.Match(r) != got[r.ID] {
+					t.Fatalf("%s: Match(%s %s) = %v, SQL %v", s, r.Path, r.IP, f.Match(r), got[r.ID])
+				}
+				if got[r.ID] {
+					n++
+				}
+			}
+			if n == 0 || n == len(all.Items) {
+				t.Fatalf("%s: %d of %d rows match: the condition tests nothing", s, n, len(all.Items))
+			}
+		}
+
+		// domain conditions read the day rollups: a 30-day range of closed days is source daily
+		today := now.Truncate(24 * time.Hour)
+		month := Filter{From: today.Add(-30 * 24 * time.Hour), To: today, Conds: conds(t, "domain:contains:exam")}
+		top, err := q.Top(ctx, month, "domains", 0)
+		if err != nil || top.Source != "daily" || len(top.Items) != 1 || top.Items[0].Key != "shop.example.com" || top.Items[0].Requests != 2 {
+			t.Fatalf("daily domains with domain:contains:exam = %+v, err %v", top, err)
+		}
+		if s, err := q.Summary(ctx, month, false); err != nil || s.Requests != 2 || s.Visitors == nil {
+			t.Fatalf("daily summary with domain:contains:exam = %+v, err %v", s.Totals, err)
+		}
+		month.Conds = conds(t, "country:not:DE")
+		if top, err := q.Top(ctx, month, "countries", 0); err != nil || top.Source != "daily" {
+			t.Fatalf("daily countries with country:not:DE = %+v, err %v", top, err)
+		}
+
+		// a raw-only condition before the raw retention is an error, never a daily answer
+		old := Filter{From: now.Add(-60 * 24 * time.Hour), To: now, Conds: conds(t, "browser:not:Chrome")}
+		if _, err := q.Summary(ctx, old, false); !errors.Is(err, ErrOutsideRawRetention) {
+			t.Fatalf("old summary: err %v", err)
+		}
+		if _, err := q.Timeseries(ctx, old, "none"); !errors.Is(err, ErrOutsideRawRetention) {
+			t.Fatalf("old timeseries: err %v", err)
+		}
+		if _, err := q.Top(ctx, old, "domains", 0); !errors.Is(err, ErrOutsideRawRetention) {
+			t.Fatalf("old top: err %v", err)
+		}
+
+		// value suggestions: matching keys only, by requests
+		vals, err := q.Values(ctx, hour, "paths", "AP", 0)
+		if err != nil || vals.Source != "raw" || len(vals.Items) != 8 || vals.Items[0].Key != "/api/users" || vals.Items[0].Requests != 2 {
+			t.Fatalf("values paths ap = %+v, err %v", vals, err)
+		}
+		for _, it := range vals.Items {
+			if !strings.Contains(strings.ToLower(it.Key), "ap") {
+				t.Fatalf("values paths ap: %q", it.Key)
+			}
+		}
+		if vals, err := q.Values(ctx, hour, "paths", "_", 0); err != nil || len(vals.Items) != 1 || vals.Items[0].Key != "/api_v2" {
+			t.Fatalf("values paths _ = %+v, err %v", vals, err)
+		}
+		if vals, err := q.Values(ctx, hour, "methods", "e", 2); err != nil || len(vals.Items) != 2 || vals.Items[0].Key != "GET" {
+			t.Fatalf("values methods e = %+v, err %v", vals, err)
+		}
+		// month still has country:not:DE (the rows of yesterday have no country)
+		if vals, err := q.Values(ctx, month, "domains", "SHOP", 0); err != nil || vals.Source != "daily" || len(vals.Items) != 1 ||
+			vals.Items[0].Key != "shop.example.com" {
+			t.Fatalf("values domains shop = %+v, err %v", vals, err)
+		}
+		if vals, err := q.Values(ctx, Filter{From: now.Add(-60 * 24 * time.Hour), To: now}, "user_agents", "", 0); err != nil ||
+			vals.Source != "none" || len(vals.Items) != 0 {
+			t.Fatalf("values user_agents before the raw retention = %+v, err %v", vals, err)
+		}
+		if _, err := q.Values(ctx, hour, "slowest_paths", "", 0); err == nil {
+			t.Fatal("values slowest_paths: no error")
+		}
+		if _, err := q.Top(ctx, hour, "methods", 0); err == nil {
+			t.Fatal("top methods: no error")
 		}
 	})
 }

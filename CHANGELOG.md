@@ -70,6 +70,12 @@ Only in the image `:fleet-test` (branch `fleet-test`); see [Fleet](README.md#fle
 - Remove CrowdSec blocks from npme: **Remove** on the CrowdSec tab of Blocked IPs and in **Check an address** deletes the decision at the Local API with the machine login (new operation `delete-crowdsec-decision` `DELETE /api/v1/crowdsec/decisions/{id}`, `scanner:write`, MCP tool `delete_crowdsec_decision`, audit `crowdsec.decision_deleted`), so every bouncer of that Local API lets the address through again; npme drops its own block at once. Without the machine login 409 `crowdsec_machine_required`; a Local API error is 502 `crowdsec_unreachable`.
 - **Unblock** (`unblock-ip`) now also deletes the CrowdSec decisions whose value is exactly the unblocked address or range (with the machine login) and drops a queued alert push of it. The answer carries `crowdsec {deleted, error}`, the toast says how many CrowdSec blocks were removed or why CrowdSec may still block the address, and the audit entry `scanner.ip_unblocked` gets `crowdsec_deleted`.
 
+### Analytics filters
+
+- Filter conditions on every analytics query, the CSV exports and the live stream: repeated parameter `filter=field:op:values` (at most 20, each with at most 20 values, ORed; conditions are ANDed with each other and with the old single filters, which keep working). Fields `domain`, `path`, `referrer_domain`, `browser`, `os`, `method`, `user_agent` (is, not, contains, prefix; contains and prefix ignore case), `status`, `asn` (is, not, between), `country`, `device`, `bot`, `status_class`, `ip` (is, not; an IP condition with a CIDR also matches truncated IPs inside it, `not` keeps rows without IP). `domain` conditions and `country`, `status_class`, `bot` conditions work on daily data; every other condition needs a range inside the raw retention (422 `range_outside_raw_retention`, never a silent daily answer).
+- New operation `get-analytics-values` (`GET /api/v1/analytics/values/{dimension}?q=`, MCP `get_analytics_values`, fleet live): the values of a dimension that contain a text, by requests, for filter suggestions; `methods` and `user_agents` are new raw-only dimensions there.
+- Fleet: an instance of another npme version gets no query with filter conditions (live entries `instance_outdated`, the fleet CSV leaves it out and names it).
+
 ## [1.2.0] - 2026-12-19
 
 ### Analytics

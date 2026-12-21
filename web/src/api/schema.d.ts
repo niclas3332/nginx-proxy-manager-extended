@@ -59,7 +59,7 @@ export interface paths {
         };
         /**
          * Stream requests live
-         * @description Server-sent events with every request that is stored from now on and matches the filters (from and to are ignored). The privacy level applies as for stored rows; hosts at level off, and dropped bot requests, send nothing. Tokens see only the hosts they have analytics:read for. The stream starts with "retry: 5000". Each request is an event "request" whose data is a request object as in the request list (id is 0). Every 15 seconds the server sends the comment ": ping" and, when rows were dropped because the client read too slowly (256 rows buffered), an event "dropped" with data {"count":n}. The stream ends after 10 minutes; EventSource reconnects. At most 8 streams run at the same time, at most 3 per user or root token: tokens created by a token share the 3 slots of the token at the top of the chain (429 too_many_live_streams). Every 15 seconds the server checks the credentials again and ends the stream when the session or token is no longer valid.
+         * @description Server-sent events with every request that is stored from now on and matches the filters (from and to are ignored). The server applies every filter, also the filter conditions (contains and prefix ignore case as in the queries), before a row enters the stream's buffer. The privacy level applies as for stored rows; hosts at level off, and dropped bot requests, send nothing. Tokens see only the hosts they have analytics:read for. The stream starts with "retry: 5000". Each request is an event "request" whose data is a request object as in the request list (id is 0). Every 15 seconds the server sends the comment ": ping" and, when rows were dropped because the client read too slowly (256 rows buffered), an event "dropped" with data {"count":n}. The stream ends after 10 minutes; EventSource reconnects. At most 8 streams run at the same time, at most 3 per user or root token: tokens created by a token share the 3 slots of the token at the top of the chain (429 too_many_live_streams). Every 15 seconds the server checks the credentials again and ends the stream when the session or token is no longer valid.
          */
         get: operations["stream-analytics-live"];
         put?: never;
@@ -119,7 +119,7 @@ export interface paths {
         };
         /**
          * Get analytics totals
-         * @description Requests, traffic, visitors, error rate and average response time of a range, read from the minute, hour or day rollups (see the timeseries step). The range starts at the start of the bucket that contains from, so that bucket is counted whole. Tokens see only the hosts they have analytics:read for. With a raw-only filter (path, referrer_domain, browser, os, device, asn, ip, status) the totals come from raw rows: 422 range_outside_raw_retention when from is before the raw retention; with compare=previous, previous is left out when the previous range starts before it.
+         * @description Requests, traffic, visitors, error rate and average response time of a range, read from the minute, hour or day rollups (see the timeseries step). The range starts at the start of the bucket that contains from, so that bucket is counted whole. Tokens see only the hosts they have analytics:read for. With a raw-only filter (path, referrer_domain, browser, os, device, asn, ip, status, or a filter condition on another field than domain, country, status_class and bot) the totals come from raw rows: 422 range_outside_raw_retention when from is before the raw retention; with compare=previous, previous is left out when the previous range starts before it.
          */
         get: operations["get-analytics-summary"];
         put?: never;
@@ -139,7 +139,7 @@ export interface paths {
         };
         /**
          * Get analytics over time
-         * @description Requests, traffic, 5xx errors and average response time per bucket, optionally one series per host, domain, country or status class. With a raw-only filter (path, referrer_domain, browser, os, device, asn, ip, status) the buckets are built from raw rows (422 range_outside_raw_retention when from is before the raw retention).
+         * @description Requests, traffic, 5xx errors and average response time per bucket, optionally one series per host, domain, country or status class. With a raw-only filter (path, referrer_domain, browser, os, device, asn, ip, status, or a filter condition on another field than domain, country, status_class and bot) the buckets are built from raw rows (422 range_outside_raw_retention when from is before the raw retention).
          */
         get: operations["get-analytics-timeseries"];
         put?: never;
@@ -162,6 +162,26 @@ export interface paths {
          * @description Ordered by requests (slowest_paths: by average response time). Whole closed UTC days in the range come from daily data, the rest from raw rows (source raw, daily or mixed): domains, countries and status classes from the day rollups; paths, referrers, browsers, os, devices and asns from the daily top lists, which keep the 100 largest keys per day, host and domain, so their sums are approximate. ips, slowest_paths and bots, paths, referrers, browsers, os, devices and asns with the country, status_class or bots filter, and every dimension with a raw-only filter, read raw rows for the whole range (422 range_outside_raw_retention when it starts before the raw retention). Keys are cut to 512 characters.
          */
         get: operations["get-analytics-top"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/analytics/values/{dimension}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Suggest values for a filter condition
+         * @description The keys of a dimension that contain q, ordered by requests within the range and filters: the top list of the dimension (see get-analytics-top) with the keys filtered, also in the daily part. When the answer needs raw rows and the range starts before the raw retention, source is none and items is empty (no error). Tokens see only the hosts they have analytics:read for.
+         */
+        get: operations["get-analytics-values"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1731,7 +1751,7 @@ export interface paths {
         };
         /**
          * Export raw requests of every instance as CSV
-         * @description The raw request rows of the range and filters of this instance and the selected instances of the fleet as one CSV file, merged newest first (same time: this instance first, then by priority), at most 100 000 rows over all instances together. The columns are those of export-analytics-requests plus a last column instance (the instance name). Every instance's first page is read before the answer starts: an instance that fails (offline, timeout, a range that starts before its raw retention, …) is left out and named in the header X-NPME-Fleet-Skipped (names URL-escaped, comma-separated); when every instance fails the answer is the first problem. A failure after the answer started aborts the download, so a file is never silently short. Text cells are always in double quotes, and those that start with =, +, -, @, TAB or CR get a leading '. Controller only (409 fleet_wrong_role); needs analytics:read on all resources. A host filter names a host of one instance: it needs instance.
+         * @description The raw request rows of the range and filters of this instance and the selected instances of the fleet as one CSV file, merged newest first (same time: this instance first, then by priority), at most 100 000 rows over all instances together. The columns are those of export-analytics-requests plus a last column instance (the instance name). Every instance's first page is read before the answer starts: an instance that fails (offline, timeout, a range that starts before its raw retention, …) is left out and named in the header X-NPME-Fleet-Skipped (names URL-escaped, comma-separated); when every instance fails the answer is the first problem. With filter conditions (filter) an instance of another npme version is left out the same way (instance_outdated). A failure after the answer started aborts the download, so a file is never silently short. Text cells are always in double quotes, and those that start with =, +, -, @, TAB or CR get a leading '. Controller only (409 fleet_wrong_role); needs analytics:read on all resources. A host filter names a host of one instance: it needs instance.
          */
         get: operations["export-fleet-analytics-requests"];
         put?: never;
@@ -1877,7 +1897,7 @@ export interface paths {
         };
         /**
          * Ask every instance now
-         * @description Runs a live read operation (get-analytics-summary, get-analytics-timeseries, get-analytics-top, list-analytics-requests, list-audit, list-errors, list-error-groups, get-error-timeseries, list-notification-events, list-security-findings, list-uptime-incidents, get-uptime-overview, get-scanner-status, list-scanner-blocks, check-ip-block, list-crowdsec-decisions, get-crowdsec-status, get-crowdsec-analytics, list-crowdsec-history, list-scanner-allow-list, list-tokens, list-builds, list-error-incidents, get-apps-system, list-runtimes, get-sites-settings, get-uptime-settings, list-backups, list-proxy-profile-suggestions, get-system-status, get-system-history) on this instance and, on a controller, on every selected online instance in parallel (5 s per instance, analytics 15 s; errors instance_offline, instance_timeout, response_too_large). Every query parameter except instance, cursors and dimension is passed to the operation. Remote instances run it with the caller's scopes on all resources.
+         * @description Runs a live read operation (get-analytics-summary, get-analytics-timeseries, get-analytics-top, get-analytics-values, list-analytics-requests, list-audit, list-errors, list-error-groups, get-error-timeseries, list-notification-events, list-security-findings, list-uptime-incidents, get-uptime-overview, get-scanner-status, list-scanner-blocks, check-ip-block, list-crowdsec-decisions, get-crowdsec-status, get-crowdsec-analytics, list-crowdsec-history, list-scanner-allow-list, list-tokens, list-builds, list-error-incidents, get-apps-system, list-runtimes, get-sites-settings, get-uptime-settings, list-backups, list-proxy-profile-suggestions, get-system-status, get-system-history) on this instance and, on a controller, on every selected online instance in parallel (5 s per instance, analytics 15 s; errors instance_offline, instance_timeout, response_too_large). Every query parameter except instance, cursors and dimension is passed to the operation. Remote instances run it with the caller's scopes on all resources. An instance of another npme version is not asked when the query has filter conditions (filter): its entry has error instance_outdated.
          */
         get: operations["get-fleet-live"];
         put?: never;
@@ -4984,6 +5004,27 @@ export interface components {
              */
             visitors: number | null;
         };
+        AnalyticsValueItemBody: {
+            /** @description The value to put into a filter condition */
+            key: string;
+            /** @description Display name: the ASN organization for asns, else the key */
+            label: string;
+            /** Format: int64 */
+            requests: number;
+        };
+        AnalyticsValuesBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/AnalyticsValuesBody.json
+             */
+            readonly $schema?: string;
+            dimension: string;
+            /** @description Ordered by requests */
+            items: components["schemas"]["AnalyticsValueItemBody"][] | null;
+            /** @description raw, daily or mixed as for get-analytics-top; none when the answer needs raw rows and the range starts before the raw retention (items is then empty) */
+            source: string;
+        };
         AppBody: {
             /** @description The live version; null when none is live */
             active_version: components["schemas"]["AppVersionBody"] | null;
@@ -7494,7 +7535,7 @@ export interface components {
         FleetEntryBody: {
             /** @description The operation's answer on this instance */
             body?: unknown;
-            /** @description Why the body is missing or old: missing_scope (the caller lacks the read scope on all resources), not_fetched, instance_missing_scope (the instance does not give this controller the right), list_too_large, instance_unreachable, instance_offline, instance_timeout, response_too_large, invalid_answer or the instance's problem code */
+            /** @description Why the body is missing or old: missing_scope (the caller lacks the read scope on all resources), not_fetched, instance_missing_scope (the instance does not give this controller the right), list_too_large, instance_unreachable, instance_offline, instance_timeout, response_too_large, invalid_answer, instance_outdated (another npme version and the query has filter conditions) or the instance's problem code */
             error?: string;
             /**
              * Format: date-time
@@ -13232,6 +13273,8 @@ export interface operations {
                 ip?: string;
                 /** @description Only this status code (100..599). Raw-only filter: needs a range inside the raw retention. */
                 status?: string;
+                /** @description Filter conditions field:op:values, repeat the parameter for more (at most 20, each at most 4096 characters). All conditions and the single filters above must match (AND); the values of one condition are alternatives (OR), separated by commas (\, is a comma and \\ a backslash inside a value; at most 20 values). Fields and operators: domain, path, referrer_domain, browser, os, method, user_agent: is, not, contains, prefix (contains and prefix ignore case); status, asn: is, not, between (two values low,high); country, device, bot (true or false), status_class (1..5), ip (an address or a CIDR; a CIDR also matches truncated IPs inside it; not keeps rows without IP): is, not. not means none of the values. domain conditions and country, status_class and bot conditions also work on daily data; every other condition is raw-only and needs a range inside the raw retention. */
+                filter?: string[] | null;
             };
             header?: never;
             path?: never;
@@ -13292,6 +13335,8 @@ export interface operations {
                 ip?: string;
                 /** @description Only this status code (100..599). Raw-only filter: needs a range inside the raw retention. */
                 status?: string;
+                /** @description Filter conditions field:op:values, repeat the parameter for more (at most 20, each at most 4096 characters). All conditions and the single filters above must match (AND); the values of one condition are alternatives (OR), separated by commas (\, is a comma and \\ a backslash inside a value; at most 20 values). Fields and operators: domain, path, referrer_domain, browser, os, method, user_agent: is, not, contains, prefix (contains and prefix ignore case); status, asn: is, not, between (two values low,high); country, device, bot (true or false), status_class (1..5), ip (an address or a CIDR; a CIDR also matches truncated IPs inside it; not keeps rows without IP): is, not. not means none of the values. domain conditions and country, status_class and bot conditions also work on daily data; every other condition is raw-only and needs a range inside the raw retention. */
+                filter?: string[] | null;
                 /** @description next_cursor of the previous page */
                 cursor?: string;
                 /** @description 1..500, default 100 */
@@ -13356,6 +13401,8 @@ export interface operations {
                 ip?: string;
                 /** @description Only this status code (100..599). Raw-only filter: needs a range inside the raw retention. */
                 status?: string;
+                /** @description Filter conditions field:op:values, repeat the parameter for more (at most 20, each at most 4096 characters). All conditions and the single filters above must match (AND); the values of one condition are alternatives (OR), separated by commas (\, is a comma and \\ a backslash inside a value; at most 20 values). Fields and operators: domain, path, referrer_domain, browser, os, method, user_agent: is, not, contains, prefix (contains and prefix ignore case); status, asn: is, not, between (two values low,high); country, device, bot (true or false), status_class (1..5), ip (an address or a CIDR; a CIDR also matches truncated IPs inside it; not keeps rows without IP): is, not. not means none of the values. domain conditions and country, status_class and bot conditions also work on daily data; every other condition is raw-only and needs a range inside the raw retention. */
+                filter?: string[] | null;
             };
             header?: never;
             path?: never;
@@ -13416,6 +13463,8 @@ export interface operations {
                 ip?: string;
                 /** @description Only this status code (100..599). Raw-only filter: needs a range inside the raw retention. */
                 status?: string;
+                /** @description Filter conditions field:op:values, repeat the parameter for more (at most 20, each at most 4096 characters). All conditions and the single filters above must match (AND); the values of one condition are alternatives (OR), separated by commas (\, is a comma and \\ a backslash inside a value; at most 20 values). Fields and operators: domain, path, referrer_domain, browser, os, method, user_agent: is, not, contains, prefix (contains and prefix ignore case); status, asn: is, not, between (two values low,high); country, device, bot (true or false), status_class (1..5), ip (an address or a CIDR; a CIDR also matches truncated IPs inside it; not keeps rows without IP): is, not. not means none of the values. domain conditions and country, status_class and bot conditions also work on daily data; every other condition is raw-only and needs a range inside the raw retention. */
+                filter?: string[] | null;
                 /** @description previous: also return the totals of the previous range of the same length */
                 compare?: string;
             };
@@ -13478,6 +13527,8 @@ export interface operations {
                 ip?: string;
                 /** @description Only this status code (100..599). Raw-only filter: needs a range inside the raw retention. */
                 status?: string;
+                /** @description Filter conditions field:op:values, repeat the parameter for more (at most 20, each at most 4096 characters). All conditions and the single filters above must match (AND); the values of one condition are alternatives (OR), separated by commas (\, is a comma and \\ a backslash inside a value; at most 20 values). Fields and operators: domain, path, referrer_domain, browser, os, method, user_agent: is, not, contains, prefix (contains and prefix ignore case); status, asn: is, not, between (two values low,high); country, device, bot (true or false), status_class (1..5), ip (an address or a CIDR; a CIDR also matches truncated IPs inside it; not keeps rows without IP): is, not. not means none of the values. domain conditions and country, status_class and bot conditions also work on daily data; every other condition is raw-only and needs a range inside the raw retention. */
+                filter?: string[] | null;
                 /** @description none (default), host, domain, country or status_class */
                 group_by?: string;
             };
@@ -13540,6 +13591,8 @@ export interface operations {
                 ip?: string;
                 /** @description Only this status code (100..599). Raw-only filter: needs a range inside the raw retention. */
                 status?: string;
+                /** @description Filter conditions field:op:values, repeat the parameter for more (at most 20, each at most 4096 characters). All conditions and the single filters above must match (AND); the values of one condition are alternatives (OR), separated by commas (\, is a comma and \\ a backslash inside a value; at most 20 values). Fields and operators: domain, path, referrer_domain, browser, os, method, user_agent: is, not, contains, prefix (contains and prefix ignore case); status, asn: is, not, between (two values low,high); country, device, bot (true or false), status_class (1..5), ip (an address or a CIDR; a CIDR also matches truncated IPs inside it; not keeps rows without IP): is, not. not means none of the values. domain conditions and country, status_class and bot conditions also work on daily data; every other condition is raw-only and needs a range inside the raw retention. */
+                filter?: string[] | null;
                 /** @description 1..100, default 10 */
                 limit?: string;
             };
@@ -13559,6 +13612,75 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AnalyticsTopBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "get-analytics-values": {
+        parameters: {
+            query?: {
+                /** @description Start of the range (inclusive): unix ms or RFC 3339. Default: to minus 24 h. */
+                from?: string;
+                /** @description End of the range (exclusive): unix ms or RFC 3339. Default: now. */
+                to?: string;
+                /** @description Only this host ID; _ is the default server (requests for unknown domains). Tokens need analytics:read on the host. */
+                host?: string;
+                /** @description Only this domain; _ is the default server */
+                domain?: string;
+                /** @description Only this ISO 3166-1 alpha-2 country code */
+                country?: string;
+                /** @description Only this status class: 1..5 (1xx..5xx); 0 or omitted: any */
+                status_class?: string;
+                /** @description include (default), exclude or only */
+                bots?: string;
+                /** @description Only this path (exact match, without query string). Raw-only filter: needs a range inside the raw retention. */
+                path?: string;
+                /** @description Only requests with a referrer from this domain. Raw-only filter: needs a range inside the raw retention. */
+                referrer_domain?: string;
+                /** @description Only this browser name. Raw-only filter: needs a range inside the raw retention. */
+                browser?: string;
+                /** @description Only this operating system name. Raw-only filter: needs a range inside the raw retention. */
+                os?: string;
+                /** @description Only this device type: desktop, mobile, tablet, bot or other. Raw-only filter: needs a range inside the raw retention. */
+                device?: string;
+                /** @description Only this autonomous system number (decimal, 1 or more). Raw-only filter: needs a range inside the raw retention. */
+                asn?: string;
+                /** @description Only this client IP, or the CIDR of a truncated IP as shown in the request list; never matches rows without a stored IP. Raw-only filter: needs a range inside the raw retention. */
+                ip?: string;
+                /** @description Only this status code (100..599). Raw-only filter: needs a range inside the raw retention. */
+                status?: string;
+                /** @description Filter conditions field:op:values, repeat the parameter for more (at most 20, each at most 4096 characters). All conditions and the single filters above must match (AND); the values of one condition are alternatives (OR), separated by commas (\, is a comma and \\ a backslash inside a value; at most 20 values). Fields and operators: domain, path, referrer_domain, browser, os, method, user_agent: is, not, contains, prefix (contains and prefix ignore case); status, asn: is, not, between (two values low,high); country, device, bot (true or false), status_class (1..5), ip (an address or a CIDR; a CIDR also matches truncated IPs inside it; not keeps rows without IP): is, not. not means none of the values. domain conditions and country, status_class and bot conditions also work on daily data; every other condition is raw-only and needs a range inside the raw retention. */
+                filter?: string[] | null;
+                /** @description Only keys that contain this text (case-insensitive); empty: every key */
+                q?: string;
+                /** @description 1..50, default 20 */
+                limit?: string;
+            };
+            header?: never;
+            path: {
+                /** @description domains, paths, referrers, browsers, os, devices, countries, asns, status, ips, methods or user_agents. ips, methods and user_agents need raw rows. */
+                dimension: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AnalyticsValuesBody"];
                 };
             };
             /** @description Error */
@@ -16788,6 +16910,8 @@ export interface operations {
                 ip?: string;
                 /** @description Only this status code (100..599). Raw-only filter: needs a range inside the raw retention. */
                 status?: string;
+                /** @description Filter conditions field:op:values, repeat the parameter for more (at most 20, each at most 4096 characters). All conditions and the single filters above must match (AND); the values of one condition are alternatives (OR), separated by commas (\, is a comma and \\ a backslash inside a value; at most 20 values). Fields and operators: domain, path, referrer_domain, browser, os, method, user_agent: is, not, contains, prefix (contains and prefix ignore case); status, asn: is, not, between (two values low,high); country, device, bot (true or false), status_class (1..5), ip (an address or a CIDR; a CIDR also matches truncated IPs inside it; not keeps rows without IP): is, not. not means none of the values. domain conditions and country, status_class and bot conditions also work on daily data; every other condition is raw-only and needs a range inside the raw retention. */
+                filter?: string[] | null;
                 /** @description all (default), local, or the ID or name of an instance */
                 instance?: string;
             };
@@ -17134,7 +17258,7 @@ export interface operations {
             query?: {
                 /** @description all (default), local or an instance ID */
                 instance?: string;
-                /** @description The {dimension} path parameter of get-analytics-top */
+                /** @description The {dimension} path parameter of get-analytics-top and get-analytics-values */
                 dimension?: string;
                 /** @description Paging: a JSON object of instance ID (or local) to cursor; only the instances it names are asked */
                 cursors?: string;

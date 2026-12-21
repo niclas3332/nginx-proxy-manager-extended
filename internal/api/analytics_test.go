@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -198,5 +199,61 @@ func TestAnalyticsAPIHostGrant(t *testing.T) {
 		if rec.Code != 422 || decode(t, rec)["code"] != c.code {
 			t.Fatalf("%s: %d %s", c.query, rec.Code, rec.Body)
 		}
+	}
+}
+
+func TestAnalyticsFilterConditionsAPI(t *testing.T) {
+	f := newFixture(t)
+	ts := time.Now().Add(-time.Hour).UnixMilli()
+	analyticsHosts(t, f, func(ids []string) []analytics.Row {
+		var rows []analytics.Row
+		for i, path := range []string{"/a", "/b", "/b", "/c"} {
+			rows = append(rows, analytics.Row{Request: analytics.Request{TS: ts + int64(i), HostID: ids[0], Domain: "a.example.com",
+				Method: "GET", Path: path, Status: 200}, IPState: 2})
+		}
+		return rows
+	})
+	cookie := f.sessionCookie(t)
+	requests := func(query string) float64 {
+		t.Helper()
+		rec := f.do("GET", "/api/v1/analytics/summary?"+query, "", nil, cookie)
+		if rec.Code != 200 {
+			t.Fatalf("%s: %d %s", query, rec.Code, rec.Body)
+		}
+		return decode(t, rec)["requests"].(float64)
+	}
+	if n := requests("filter=path:is:/a&filter=path:is:/b"); n != 0 {
+		t.Fatalf("two conditions (AND): %v requests", n)
+	}
+	if n := requests("filter=path:is:/a,/b"); n != 3 {
+		t.Fatalf("two values (OR): %v requests", n)
+	}
+	if n := requests("path=/b&filter=path:is:/a,/b"); n != 2 {
+		t.Fatalf("old filter and condition: %v requests", n)
+	}
+
+	rec := f.do("GET", "/api/v1/analytics/values/paths?q=B", "", nil, cookie)
+	body := decode(t, rec)
+	if items, _ := body["items"].([]any); rec.Code != 200 || body["source"] != "raw" || len(items) != 1 ||
+		items[0].(map[string]any)["key"] != "/b" || items[0].(map[string]any)["requests"] != 2.0 {
+		t.Fatalf("values: %d %s", rec.Code, rec.Body)
+	}
+
+	old := strconv.FormatInt(time.Now().Add(-60*24*time.Hour).UnixMilli(), 10)
+	for _, c := range []struct{ query, code, detail string }{
+		{"filter=country:contains:DE", "invalid_input", "filter[0]: "},
+		{"filter=path:is:/&filter=status:between:500,400", "invalid_input", "filter[1]: "},
+		{"filter=path:is:/a%00", "invalid_input", ""}, // refused before the handler
+		{"filter=" + strings.Repeat("x", 4097), "invalid_input", "filter[0]: "},
+		{"filter=browser:not:Chrome&from=" + old, "range_outside_raw_retention", ""},
+	} {
+		rec := f.do("GET", "/api/v1/analytics/summary?"+c.query, "", nil, cookie)
+		body := decode(t, rec)
+		if detail, _ := body["detail"].(string); rec.Code != 422 || body["code"] != c.code || !strings.HasPrefix(detail, c.detail) {
+			t.Fatalf("%s: %d %s", c.query, rec.Code, rec.Body)
+		}
+	}
+	if rec := f.do("GET", "/api/v1/analytics/values/methods?from="+old, "", nil, cookie); rec.Code != 200 || decode(t, rec)["source"] != "none" {
+		t.Fatalf("values before the raw retention: %d %s", rec.Code, rec.Body)
 	}
 }

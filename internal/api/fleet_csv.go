@@ -73,6 +73,7 @@ func registerFleetCSV(h huma.API, d Deps) {
 			"The columns are those of export-analytics-requests plus a last column instance (the instance name). " +
 			"Every instance's first page is read before the answer starts: an instance that fails (offline, timeout, a range that starts before its raw retention, …) " +
 			"is left out and named in the header " + fleetSkippedHeader + " (names URL-escaped, comma-separated); when every instance fails the answer is the first problem. " +
+			"With filter conditions (filter) an instance of another npme version is left out the same way (instance_outdated). " +
 			"A failure after the answer started aborts the download, so a file is never silently short. " +
 			"Text cells are always in double quotes, and those that start with =, +, -, @, TAB or CR get a leading '. " +
 			"Controller only (409 fleet_wrong_role); needs analytics:read on all resources. A host filter names a host of one instance: it needs instance.",
@@ -127,7 +128,11 @@ func registerFleetCSV(h huma.API, d Deps) {
 			caller := fleet.Caller{Actor: p.Label, Scopes: authz.GlobalScopes(p)}
 			for _, i := range d.Fleet.Instances() {
 				if sel == "all" || sel == i.ID {
-					sources = append(sources, remoteCSVSource(d, i.ID, i.Name, caller, in.AnalyticsFilterParams, f, explicit))
+					s := remoteCSVSource(d, i.ID, i.Name, caller, in.AnalyticsFilterParams, f, explicit)
+					if len(in.Filter) > 0 && !i.Compatible {
+						s.err = outdatedProblem(i.Name)
+					}
+					sources = append(sources, s)
 				}
 			}
 		}
@@ -257,17 +262,36 @@ func remoteCSVSource(d Deps, id, name string, caller fleet.Caller, in AnalyticsF
 }
 
 // filterQuery returns the filter parameters of in that are set, under their query names (the query tags of
-// AnalyticsFilterParams, so a new filter is forwarded without a change here).
+// AnalyticsFilterParams, so a new filter is forwarded without a change here). A slice field (filter) is forwarded as
+// the repeated parameter.
 func filterQuery(in AnalyticsFilterParams) url.Values {
 	q := url.Values{}
 	v := reflect.ValueOf(in)
 	for i := range v.NumField() {
-		name := v.Type().Field(i).Tag.Get("query")
-		if s := v.Field(i).String(); name != "" && s != "" {
-			q.Set(name, s)
+		name, _, _ := strings.Cut(v.Type().Field(i).Tag.Get("query"), ",")
+		if name == "" {
+			continue
+		}
+		switch fv := v.Field(i); fv.Kind() {
+		case reflect.Slice:
+			if fv.Len() > 0 {
+				q[name] = append([]string(nil), fv.Interface().([]string)...)
+			}
+		default:
+			if s := fv.String(); s != "" {
+				q.Set(name, s)
+			}
 		}
 	}
 	return q
+}
+
+// outdatedProblem: an instance of another npme version gets no query with filter conditions (it may not know them
+// and would ignore the parameter: a wrong answer instead of an error).
+func outdatedProblem(name string) *remoteProblem {
+	return &remoteProblem{status: http.StatusConflict, code: "instance_outdated",
+		detail: "It runs another npme version and gets no filter conditions.",
+		hint:   "Update " + name + " to the version of this controller, or remove the filter conditions."}
 }
 
 // fleetGetJSON runs a GET of target (path and query below /api/v1/) on the instance id and decodes its JSON answer

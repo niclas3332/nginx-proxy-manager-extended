@@ -40,7 +40,7 @@ type fleetEntryBody struct {
 	Name      string     `json:"name"`
 	State     string     `json:"state" enum:"online,offline,stale,version_mismatch" doc:"stale: connected, but the cached list is older than 150 s or its last fetch failed"`
 	FetchedAt *time.Time `json:"fetched_at,omitempty" doc:"When the answer was fetched (lists only)"`
-	Error     string     `json:"error,omitempty" doc:"Why the body is missing or old: missing_scope (the caller lacks the read scope on all resources), not_fetched, instance_missing_scope (the instance does not give this controller the right), list_too_large, instance_unreachable, instance_offline, instance_timeout, response_too_large, invalid_answer or the instance's problem code"`
+	Error     string     `json:"error,omitempty" doc:"Why the body is missing or old: missing_scope (the caller lacks the read scope on all resources), not_fetched, instance_missing_scope (the instance does not give this controller the right), list_too_large, instance_unreachable, instance_offline, instance_timeout, response_too_large, invalid_answer, instance_outdated (another npme version and the query has filter conditions) or the instance's problem code"`
 	Body      fleetJSON  `json:"body,omitempty" doc:"The operation's answer on this instance"`
 }
 
@@ -92,7 +92,7 @@ type fleetLiveInput struct {
 	query     url.Values
 	Operation string `path:"operation" maxLength:"64" doc:"A live operation, for example get-analytics-summary"`
 	Instance  string `query:"instance" maxLength:"100" doc:"all (default), local or an instance ID"`
-	Dimension string `query:"dimension" maxLength:"64" pattern:"^[a-z_]+$" doc:"The {dimension} path parameter of get-analytics-top"`
+	Dimension string `query:"dimension" maxLength:"64" pattern:"^[a-z_]+$" doc:"The {dimension} path parameter of get-analytics-top and get-analytics-values"`
 	Cursors   string `query:"cursors" maxLength:"8192" doc:"Paging: a JSON object of instance ID (or local) to cursor; only the instances it names are asked"`
 }
 
@@ -255,13 +255,14 @@ func registerFleetLists(h huma.API, d Deps, root *rootHandler) {
 	Register(h, huma.Operation{
 		OperationID: "get-fleet-live", Method: http.MethodGet, Path: "/api/v1/fleet/live/{operation}",
 		Summary: "Ask every instance now", Tags: []string{"fleet"},
-		Description: "Runs a live read operation (get-analytics-summary, get-analytics-timeseries, get-analytics-top, list-analytics-requests, " +
+		Description: "Runs a live read operation (get-analytics-summary, get-analytics-timeseries, get-analytics-top, get-analytics-values, list-analytics-requests, " +
 			"list-audit, list-errors, list-error-groups, get-error-timeseries, list-notification-events, list-security-findings, " +
 			"list-uptime-incidents, get-uptime-overview, get-scanner-status, list-scanner-blocks, check-ip-block, list-crowdsec-decisions, get-crowdsec-status, get-crowdsec-analytics, list-crowdsec-history, " +
 			"list-scanner-allow-list, list-tokens, list-builds, list-error-incidents, get-apps-system, list-runtimes, get-sites-settings, " +
 			"get-uptime-settings, list-backups, list-proxy-profile-suggestions, get-system-status, get-system-history) on this instance and, on a controller, on every selected online instance in parallel " +
 			"(5 s per instance, analytics 15 s; errors instance_offline, instance_timeout, response_too_large). Every query parameter " +
-			"except instance, cursors and dimension is passed to the operation. Remote instances run it with the caller's scopes on all resources.",
+			"except instance, cursors and dimension is passed to the operation. Remote instances run it with the caller's scopes on all resources. " +
+			"An instance of another npme version is not asked when the query has filter conditions (filter): its entry has error instance_outdated.",
 	}, OpMeta{}, func(ctx context.Context, in *fleetLiveInput) (*fleetEntriesOutput, error) {
 		p, err := fleetCaller(ctx)
 		if err != nil {

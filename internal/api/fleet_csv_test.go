@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"path/filepath"
 	"reflect"
 	"strconv"
 	"strings"
@@ -16,7 +17,12 @@ import (
 	"time"
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/analytics"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/auth"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/config"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/fleet"
+	fleetstore "github.com/niclas3332/nginx-proxy-manager-extended/internal/fleet/store"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
 )
 
 // csvStub is the analytics API of another instance: its request rows (newest first, cursor = index) and raw retention.
@@ -231,23 +237,181 @@ func TestFleetRequestsCSVRole(t *testing.T) {
 	wantProblem(t, "not a controller", f.do("GET", "/api/v1/fleet/analytics/requests.csv", "", nil, f.sessionCookie(t)), 409, "fleet_wrong_role")
 }
 
-// TestFilterQueryForwardsEveryFilter: every field of AnalyticsFilterParams reaches the other instances.
+// TestFilterQueryForwardsEveryFilter: every field of AnalyticsFilterParams reaches the other instances; a slice field
+// (filter) as the repeated parameter.
 func TestFilterQueryForwardsEveryFilter(t *testing.T) {
 	var in AnalyticsFilterParams
 	v := reflect.ValueOf(&in).Elem()
 	for i := range v.NumField() {
-		if v.Field(i).Kind() != reflect.String || v.Type().Field(i).Tag.Get("query") == "" {
-			t.Fatalf("field %s: filterQuery handles string query parameters only", v.Type().Field(i).Name)
+		if v.Type().Field(i).Tag.Get("query") == "" {
+			t.Fatalf("field %s: filterQuery handles query parameters only", v.Type().Field(i).Name)
 		}
-		v.Field(i).SetString("v" + strconv.Itoa(i))
+		switch v.Field(i).Kind() {
+		case reflect.String:
+			v.Field(i).SetString("v" + strconv.Itoa(i))
+		case reflect.Slice:
+			v.Field(i).Set(reflect.ValueOf([]string{"v" + strconv.Itoa(i), "w" + strconv.Itoa(i)}))
+		default:
+			t.Fatalf("field %s: filterQuery handles string and []string query parameters only", v.Type().Field(i).Name)
+		}
 	}
 	q := filterQuery(in)
 	for i := range v.NumField() {
-		if name := v.Type().Field(i).Tag.Get("query"); q.Get(name) != "v"+strconv.Itoa(i) {
+		name, _, _ := strings.Cut(v.Type().Field(i).Tag.Get("query"), ",")
+		want := []string{"v" + strconv.Itoa(i)}
+		if v.Field(i).Kind() == reflect.Slice {
+			want = append(want, "w"+strconv.Itoa(i))
+		}
+		if strings.Join(q[name], "|") != strings.Join(want, "|") {
 			t.Fatalf("filter %s is not forwarded: %v", name, q)
 		}
 	}
 	if len(q) != v.NumField() {
 		t.Fatalf("forwarded %d parameters, want %d", len(q), v.NumField())
+	}
+}
+
+// startVersionedInstance is startStoppableInstance with the npme versions of the controller and the instance.
+func startVersionedInstance(ctx context.Context, t *testing.T, f *fixture, api http.Handler, ctrlVersion, memberVersion string) string {
+	t.Helper()
+	tmp := httptest.NewTLSServer(http.NotFoundHandler())
+	client := tmp.Client()
+	tmp.Close()
+	ms, err := store.Open(ctx, config.DriverSQLite, "file:"+filepath.Join(t.TempDir(), "member.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ms.Close() })
+	if err := fleetstore.Migrate(ctx, ms.DB, ms.Dialect); err != nil {
+		t.Fatal(err)
+	}
+	mrepo, mkey := fleetstore.NewRepo(ms, nil), fixtureKey(t)
+	m := fleet.NewMember(fleet.MemberOptions{Repo: mrepo, Identity: mkey, Tokens: authz.NewTokens(ms, time.Now),
+		API: api, WithPrincipal: authz.WithPrincipal, HTTPClient: client, Version: memberVersion})
+	srv := httptest.NewTLSServer(fleet.NewSocket(fleet.SocketOptions{Repo: mrepo, Identity: mkey,
+		Limiter: auth.NewLoginLimiter(time.Now), Pair: m.Pair, Member: m}).Handler())
+	t.Cleanup(srv.Close)
+	mctx, mstop := context.WithCancel(ctx)
+	mran := make(chan struct{})
+	go func() { m.Run(mctx); close(mran) }()
+	t.Cleanup(func() { mstop(); <-mran })
+
+	crepo := fleetstore.NewRepo(f.deps.Store, nil)
+	if err := crepo.SetRole(ctx, fleet.RoleController); err != nil {
+		t.Fatal(err)
+	}
+	ckey := fixtureKey(t)
+	ctrl := fleet.NewController(fleet.ControllerOptions{Repo: crepo, Identity: ckey, HTTPClient: client, TouchEvery: time.Hour, Version: ctrlVersion})
+	cctx, cstop := context.WithCancel(ctx)
+	cran := make(chan struct{})
+	go func() { ctrl.Run(cctx); close(cran) }()
+	t.Cleanup(func() { cstop(); <-cran })
+	secret, _, err := fleet.NewPairing(ctx, mrepo, time.Now(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	inst, err := ctrl.Add(ctx, authz.SessionPrincipal(f.userID, "admin"),
+		fleet.ConnText{URL: srv.URL + "/api/fleet/connect", HostKeyFP: fleet.Fingerprint(mkey.PublicKey()), Secret: secret}.Encode(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "instance connected", func() bool { _, _, ok, _ := ctrl.Lookup(inst.ID); return ok })
+	f.deps.Fleet = fleet.NewService(fleet.ServiceOptions{Repo: crepo, Identity: ckey, Controller: ctrl})
+	f.handler, _ = New(f.deps)
+	return inst.ID
+}
+
+// TestFleetCSVFilterConditions: filter conditions reach the other instances as repeated parameters; an instance of
+// another version gets no query with conditions (CSV: left out and named; live: instance_outdated), but still the
+// queries without them.
+func TestFleetCSVFilterConditions(t *testing.T) {
+	for _, mismatch := range []bool{false, true} {
+		t.Run(map[bool]string{false: "same version", true: "other version"}[mismatch], func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			f := newFixture(t)
+			base := time.Now().Add(-time.Hour).UnixMilli()
+			analyticsHosts(t, f, func(ids []string) []analytics.Row {
+				var rows []analytics.Row
+				for i, path := range []string{"/local0", "/x,y", "/other"} {
+					rows = append(rows, analytics.Row{Request: analytics.Request{TS: base - int64(i)*1000, HostID: ids[0], Domain: "a.example.com",
+						Method: "GET", Path: path, Status: 200}})
+				}
+				return rows
+			})
+			stub := &csvStub{days: 30, rows: []analyticsRequestBody{{ID: 1, TS: base - 500, HostID: "h1", Domain: "b.example.com", Method: "GET", Path: "/remote", Status: 200}}}
+			var mu sync.Mutex
+			var asked int
+			var got []string
+			h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/v1/analytics/requests" || r.URL.Path == "/api/v1/analytics/summary" {
+					mu.Lock()
+					asked++
+					got = r.URL.Query()["filter"]
+					mu.Unlock()
+				}
+				stub.ServeHTTP(w, r)
+			})
+			ctrlV, memberV := "", ""
+			if mismatch {
+				ctrlV, memberV = "1.2.0", "1.1.0"
+			}
+			startVersionedInstance(ctx, t, f, h, ctrlV, memberV)
+			if mismatch {
+				waitFor(t, "version mismatch", func() bool { return !f.deps.Fleet.Instances()[0].Compatible })
+			}
+			cookie := f.sessionCookie(t)
+			remote := f.deps.Fleet.Instances()[0].Name
+
+			filters := []string{`path:is:/local0,/x\,y`, "status:is:200"}
+			extra := "&filter=" + url.QueryEscape(filters[0]) + "&filter=" + url.QueryEscape(filters[1])
+			rec := f.do("GET", fleetCSVQuery(base, extra), "", nil, cookie)
+			if rec.Code != 200 {
+				t.Fatalf("export: %d %s", rec.Code, rec.Body)
+			}
+			col := map[string]int{}
+			records := parseCSV(t, rec.Body.String())
+			for i, name := range records[0] {
+				col[name] = i
+			}
+			var paths []string
+			for _, r := range records[1:] {
+				paths = append(paths, r[col["path"]])
+			}
+			mu.Lock()
+			gotFilters, gotAsked := got, asked
+			mu.Unlock()
+			if !mismatch {
+				if rec.Header().Get(fleetSkippedHeader) != "" || strings.Join(paths, " ") != "/local0 /remote /x,y" ||
+					strings.Join(gotFilters, "|") != strings.Join(filters, "|") {
+					t.Fatalf("same version: skipped %q, paths %v, remote filter %q", rec.Header().Get(fleetSkippedHeader), paths, gotFilters)
+				}
+				return
+			}
+			if rec.Header().Get(fleetSkippedHeader) != url.PathEscape(remote) || strings.Join(paths, " ") != "/local0 /x,y" || gotAsked != 0 {
+				t.Fatalf("other version: skipped %q, paths %v, asked %d", rec.Header().Get(fleetSkippedHeader), paths, gotAsked)
+			}
+			// without conditions the instance is still read
+			if rec := f.do("GET", fleetCSVQuery(base, ""), "", nil, cookie); rec.Code != 200 || rec.Header().Get(fleetSkippedHeader) != "" {
+				t.Fatalf("other version without conditions: %d %v", rec.Code, rec.Header())
+			}
+			// live: the instance is not asked with conditions
+			mu.Lock()
+			asked = 0
+			mu.Unlock()
+			rec = f.do("GET", "/api/v1/fleet/live/get-analytics-summary?filter="+url.QueryEscape(filters[1]), "", nil, cookie)
+			var out struct {
+				Instances []struct{ ID, State, Error string }
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil || rec.Code != 200 || len(out.Instances) != 2 ||
+				out.Instances[1].State != "version_mismatch" || out.Instances[1].Error != "instance_outdated" || out.Instances[0].Error != "" {
+				t.Fatalf("live: %d %s", rec.Code, rec.Body)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if asked != 0 {
+				t.Fatalf("live: the instance was asked %d times", asked)
+			}
+		})
 	}
 }

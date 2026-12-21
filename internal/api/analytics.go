@@ -117,6 +117,8 @@ type AnalyticsFilterParams struct {
 	ASN            string `query:"asn" example:"64500" doc:"Only this autonomous system number (decimal, 1 or more). Raw-only filter: needs a range inside the raw retention."`
 	IP             string `query:"ip" maxLength:"512" example:"203.0.113.5" doc:"Only this client IP, or the CIDR of a truncated IP as shown in the request list; never matches rows without a stored IP. Raw-only filter: needs a range inside the raw retention."`
 	Status         string `query:"status" example:"404" doc:"Only this status code (100..599). Raw-only filter: needs a range inside the raw retention."`
+
+	Filter []string `query:"filter,explode" maxItems:"20" example:"path:prefix:/api" doc:"Filter conditions field:op:values, repeat the parameter for more (at most 20, each at most 4096 characters). All conditions and the single filters above must match (AND); the values of one condition are alternatives (OR), separated by commas (\\, is a comma and \\\\ a backslash inside a value; at most 20 values). Fields and operators: domain, path, referrer_domain, browser, os, method, user_agent: is, not, contains, prefix (contains and prefix ignore case); status, asn: is, not, between (two values low,high); country, device, bot (true or false), status_class (1..5), ip (an address or a CIDR; a CIDR also matches truncated IPs inside it; not keeps rows without IP): is, not. not means none of the values. domain conditions and country, status_class and bot conditions also work on daily data; every other condition is raw-only and needs a range inside the raw retention."`
 }
 
 type AnalyticsTotalsBody struct {
@@ -194,6 +196,27 @@ type analyticsTopInput struct {
 }
 
 type analyticsTopOutput struct{ Body analyticsTopBody }
+
+type analyticsValueItemBody struct {
+	Key      string `json:"key" doc:"The value to put into a filter condition"`
+	Label    string `json:"label" doc:"Display name: the ASN organization for asns, else the key"`
+	Requests int64  `json:"requests"`
+}
+
+type analyticsValuesBody struct {
+	Dimension string                   `json:"dimension"`
+	Source    string                   `json:"source" doc:"raw, daily or mixed as for get-analytics-top; none when the answer needs raw rows and the range starts before the raw retention (items is then empty)"`
+	Items     []analyticsValueItemBody `json:"items" doc:"Ordered by requests"`
+}
+
+type analyticsValuesInput struct {
+	AnalyticsFilterParams
+	Dimension string `path:"dimension" example:"paths" doc:"domains, paths, referrers, browsers, os, devices, countries, asns, status, ips, methods or user_agents. ips, methods and user_agents need raw rows."`
+	Q         string `query:"q" maxLength:"512" example:"api" doc:"Only keys that contain this text (case-insensitive); empty: every key"`
+	Limit     string `query:"limit" example:"20" doc:"1..50, default 20"`
+}
+
+type analyticsValuesOutput struct{ Body analyticsValuesBody }
 
 type analyticsRequestBody struct {
 	ID             int64  `json:"id"`
@@ -292,6 +315,9 @@ func parseAnalyticsTime(field, v string) (time.Time, error) {
 	return t.UTC(), nil
 }
 
+// maxFilterParam is the length limit of one filter parameter (the wire form of a condition).
+const maxFilterParam = 4096
+
 // analyticsFilter builds the filter for the principal: tokens without
 // analytics:read on all hosts see only their granted hosts and the hosts of
 // their granted sites (never the default server); a host filter outside the
@@ -357,6 +383,20 @@ func analyticsFilter(ctx context.Context, d Deps, in AnalyticsFilterParams) (ana
 			return analytics.Filter{}, invalidAnalyticsInput("ip", "must be an IP address or a CIDR")
 		}
 	}
+	for i, c := range in.Filter {
+		if utf8.RuneCountInString(c) > maxFilterParam {
+			return analytics.Filter{}, invalidAnalyticsInput(fmt.Sprintf("filter[%d]", i), fmt.Sprintf("must be at most %d characters", maxFilterParam))
+		}
+	}
+	conds, err := analytics.ParseConds(in.Filter)
+	if err != nil {
+		var verr *hosts.ValidationError
+		if errors.As(err, &verr) {
+			return analytics.Filter{}, invalidAnalyticsInput(verr.Field, verr.Reason)
+		}
+		return analytics.Filter{}, err
+	}
+	f.Conds = conds
 	p, _ := authz.FromContext(ctx)
 	if p.Can(authz.ScopeAnalyticsRead, authz.KindHost, "*") {
 		return f, nil
@@ -404,7 +444,7 @@ func analyticsQueryError(ctx context.Context, d Deps, f analytics.Filter, err er
 		days := d.Analytics.Settings().RawRetentionDays
 		removeFilters := ""
 		if f.NeedsRaw() {
-			removeFilters = ", or remove the path, referrer_domain, browser, os, device, asn, ip and status filters"
+			removeFilters = ", or remove the path, referrer_domain, browser, os, device, asn, ip and status filters and the filter conditions on other fields than domain, country, status_class and bot"
 		}
 		return Err(http.StatusUnprocessableEntity, "range_outside_raw_retention", err.Error(),
 			fmt.Sprintf("Raw request rows are kept %d days (raw_retention_days). Choose a range that starts within the last %d days%s; "+
@@ -433,7 +473,7 @@ func registerAnalyticsQueries(h huma.API, d Deps) {
 		Summary: "Get analytics totals", Tags: []string{"analytics"},
 		Description: "Requests, traffic, visitors, error rate and average response time of a range, read from the minute, hour or day rollups (see the timeseries step). " +
 			"The range starts at the start of the bucket that contains from, so that bucket is counted whole. Tokens see only the hosts they have analytics:read for. " +
-			"With a raw-only filter (path, referrer_domain, browser, os, device, asn, ip, status) the totals come from raw rows: 422 range_outside_raw_retention when from is before the raw retention; with compare=previous, previous is left out when the previous range starts before it.",
+			"With a raw-only filter (path, referrer_domain, browser, os, device, asn, ip, status, or a filter condition on another field than domain, country, status_class and bot) the totals come from raw rows: 422 range_outside_raw_retention when from is before the raw retention; with compare=previous, previous is left out when the previous range starts before it.",
 	}, OpMeta{Scope: authz.ScopeAnalyticsRead}, func(ctx context.Context, in *analyticsSummaryInput) (*analyticsSummaryOutput, error) {
 		q, f, err := analyticsQuery(ctx, d, in.AnalyticsFilterParams)
 		if err != nil {
@@ -458,7 +498,7 @@ func registerAnalyticsQueries(h huma.API, d Deps) {
 		OperationID: "get-analytics-timeseries", Method: http.MethodGet, Path: "/api/v1/analytics/timeseries",
 		Summary: "Get analytics over time", Tags: []string{"analytics"},
 		Description: "Requests, traffic, 5xx errors and average response time per bucket, optionally one series per host, domain, country or status class. " +
-			"With a raw-only filter (path, referrer_domain, browser, os, device, asn, ip, status) the buckets are built from raw rows (422 range_outside_raw_retention when from is before the raw retention).",
+			"With a raw-only filter (path, referrer_domain, browser, os, device, asn, ip, status, or a filter condition on another field than domain, country, status_class and bot) the buckets are built from raw rows (422 range_outside_raw_retention when from is before the raw retention).",
 	}, OpMeta{Scope: authz.ScopeAnalyticsRead}, func(ctx context.Context, in *analyticsTimeseriesInput) (*analyticsTimeseriesOutput, error) {
 		q, f, err := analyticsQuery(ctx, d, in.AnalyticsFilterParams)
 		if err != nil {
@@ -509,6 +549,36 @@ func registerAnalyticsQueries(h huma.API, d Deps) {
 		}}
 		for i, it := range top.Items {
 			out.Body.Items[i] = analyticsTopItemBody(it)
+		}
+		return out, nil
+	})
+
+	Register(h, huma.Operation{
+		OperationID: "get-analytics-values", Method: http.MethodGet, Path: "/api/v1/analytics/values/{dimension}",
+		Summary: "Suggest values for a filter condition", Tags: []string{"analytics"},
+		Description: "The keys of a dimension that contain q, ordered by requests within the range and filters: the top list of the dimension " +
+			"(see get-analytics-top) with the keys filtered, also in the daily part. When the answer needs raw rows and the range starts before the raw retention, " +
+			"source is none and items is empty (no error). Tokens see only the hosts they have analytics:read for.",
+	}, OpMeta{Scope: authz.ScopeAnalyticsRead}, func(ctx context.Context, in *analyticsValuesInput) (*analyticsValuesOutput, error) {
+		q, f, err := analyticsQuery(ctx, d, in.AnalyticsFilterParams)
+		if err != nil {
+			return nil, err
+		}
+		if err := checkText("q", in.Q); err != nil {
+			return nil, err
+		}
+		limit, err := parseAnalyticsLimit(in.Limit)
+		if err != nil {
+			return nil, err
+		}
+		top, err := q.Values(ctx, f, in.Dimension, in.Q, limit)
+		if err != nil {
+			return nil, analyticsQueryError(ctx, d, f, err)
+		}
+		out := &analyticsValuesOutput{Body: analyticsValuesBody{Dimension: top.Dimension, Source: top.Source,
+			Items: make([]analyticsValueItemBody, len(top.Items))}}
+		for i, it := range top.Items {
+			out.Body.Items[i] = analyticsValueItemBody{Key: it.Key, Label: it.Label, Requests: it.Requests}
 		}
 		return out, nil
 	})

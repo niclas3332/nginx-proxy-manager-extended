@@ -33,6 +33,7 @@ func registerAnalyticsLive(h huma.API, d Deps) {
 		OperationID: "stream-analytics-live", Method: http.MethodGet, Path: "/api/v1/analytics/live",
 		Summary: "Stream requests live", Tags: []string{"analytics"},
 		Description: "Server-sent events with every request that is stored from now on and matches the filters (from and to are ignored). " +
+			"The server applies every filter, also the filter conditions (contains and prefix ignore case as in the queries), before a row enters the stream's buffer. " +
 			"The privacy level applies as for stored rows; hosts at level off, and dropped bot requests, send nothing. Tokens see only the hosts they have analytics:read for. " +
 			"The stream starts with \"retry: 5000\". Each request is an event \"request\" whose data is a request object as in the request list (id is 0). " +
 			"Every 15 seconds the server sends the comment \": ping\" and, when rows were dropped because the client read too slowly (256 rows buffered), " +

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/config"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
 )
 
@@ -47,6 +48,9 @@ type Filter struct {
 	StatusClass int
 	Bots        string // include (default) | exclude | only
 	Raw         RawFilter
+	// Conds are ANDed with each other and with the filters above. domain conditions and country, status_class
+	// and bot conditions apply to daily data too; every other condition needs raw rows.
+	Conds []Cond
 }
 
 // RawFilter holds the filters only raw rows can apply ("" and 0 = any). A
@@ -59,10 +63,13 @@ type RawFilter struct {
 }
 
 // NeedsRaw reports whether f has a filter only raw rows can apply.
-func (f Filter) NeedsRaw() bool { return f.Raw != RawFilter{} }
+func (f Filter) NeedsRaw() bool {
+	return f.Raw != RawFilter{} || slices.ContainsFunc(f.Conds, Cond.rawOnly)
+}
 
 // errRawFilters is returned when a raw-only filter is used outside the raw retention.
-var errRawFilters = fmt.Errorf("%w: the path, referrer_domain, browser, os, device, asn, ip and status filters need raw rows", ErrOutsideRawRetention)
+var errRawFilters = fmt.Errorf("%w: the path, referrer_domain, browser, os, device, asn, ip and status filters and conditions on "+
+	"other fields than domain, country, status_class and bot need raw rows", ErrOutsideRawRetention)
 
 func (f Filter) validate() error {
 	if !f.From.Before(f.To) {
@@ -81,6 +88,14 @@ func (f Filter) validate() error {
 	}
 	if f.Raw.Status != 0 && (f.Raw.Status < 100 || f.Raw.Status > 599) {
 		return &hosts.ValidationError{Field: "status", Reason: "must be between 100 and 599"}
+	}
+	if len(f.Conds) > MaxConds {
+		return &hosts.ValidationError{Field: "filter", Reason: fmt.Sprintf("at most %d conditions", MaxConds)}
+	}
+	for i, c := range f.Conds {
+		if err := c.Validate(); err != nil {
+			return indexCondErr(i, err)
+		}
 	}
 	return nil
 }
@@ -108,6 +123,11 @@ func (f Filter) Match(r RequestRow) bool {
 		rf.Status != 0 && rf.Status != r.Status:
 		return false
 	}
+	for _, c := range f.Conds {
+		if !c.match(r) {
+			return false
+		}
+	}
 	return true
 }
 
@@ -115,7 +135,8 @@ func (f Filter) Match(r RequestRow) bool {
 // raw-only filter: the daily visitors and top lists can only filter by host
 // and domain.
 func (f Filter) onlyHostFilters() bool {
-	return f.Country == "" && f.StatusClass == 0 && (f.Bots == "" || f.Bots == "include") && !f.NeedsRaw()
+	return f.Country == "" && f.StatusClass == 0 && (f.Bots == "" || f.Bots == "include") && !f.NeedsRaw() &&
+		!slices.ContainsFunc(f.Conds, func(c Cond) bool { return c.Field != "domain" })
 }
 
 // Query answers analytics queries on the reader pool. Every call has a 15 s
@@ -343,7 +364,11 @@ func alignDown(ms, size int64) int64 {
 type where struct {
 	parts []string
 	args  []any
+	pg    bool // Postgres: the ip condition uses inet instead of npme_ip_in
 }
+
+// newWhere returns an empty where for the dialect of the database.
+func (q *Query) newWhere() where { return where{pg: q.db.Dialect == config.DriverPostgres} }
 
 func (w *where) add(cond string, args ...any) {
 	w.parts = append(w.parts, cond)
@@ -373,6 +398,12 @@ func scope(w *where, f Filter, p, timeCol string, from, to int64) {
 	if f.Domain != "" {
 		w.add(p+"domain_id IN (SELECT id FROM an_domains WHERE name = ?)", f.Domain)
 	}
+	for _, c := range f.Conds {
+		if c.Field == "domain" {
+			e, args := c.sqlExpr(p, "", w.pg)
+			w.add(e, args...)
+		}
+	}
 }
 
 // dims adds the country, status class and bot filters. statusClass is the
@@ -389,6 +420,13 @@ func dims(w *where, f Filter, p, statusClass string) {
 		w.add(p + "bot = 0")
 	case "only":
 		w.add(p + "bot = 1")
+	}
+	for _, c := range f.Conds {
+		switch c.Field {
+		case "country", "status_class", "bot":
+			e, args := c.sqlExpr(p, statusClass, w.pg)
+			w.add(e, args...)
+		}
 	}
 }
 
@@ -425,6 +463,12 @@ func rawScope(w *where, f Filter, p string, from, to int64) {
 	}
 	if rf.Status != 0 {
 		w.add(p+"status = ?", rf.Status)
+	}
+	for _, c := range f.Conds {
+		if c.rawOnly() {
+			e, args := c.sqlExpr(p, rawStatusClass(p), w.pg)
+			w.add(e, args...)
+		}
 	}
 }
 
@@ -506,7 +550,7 @@ func (q *Query) Summary(ctx context.Context, f Filter, compare bool) (Summary, e
 
 // totals sums table over the buckets in [from, to); the raw visitors use the same bounds.
 func (q *Query) totals(ctx context.Context, f Filter, table string, from, to int64) (Totals, error) {
-	var w where
+	w := q.newWhere()
 	scope(&w, f, "", "bucket", from, to)
 	dims(&w, f, "", "status_class")
 	var t Totals
@@ -533,7 +577,7 @@ FROM `+table+` WHERE `+w.String()), w.args...).Scan(&t.Requests, &t.BytesOut, &t
 // rawTotals sums the raw rows of [from, to); visitors are the distinct
 // visitor hashes of the non-bot rows.
 func (q *Query) rawTotals(ctx context.Context, f Filter, from, to int64) (Totals, error) {
-	var w where
+	w := q.newWhere()
 	rawScope(&w, f, "", from, to)
 	var t Totals
 	var timeSum, timed, errs, visitors int64
@@ -570,7 +614,7 @@ func (q *Query) visitors(ctx context.Context, f Filter, from, to int64) (*int64,
 			return nil, fmt.Errorf("visitors: %w", err)
 		}
 		if !days.empty() {
-			var w where
+			w := q.newWhere()
 			scope(&w, f, "", "day", days.from, days.to)
 			if err := q.db.R.QueryRowContext(ctx, q.db.Rebind("SELECT COALESCE(SUM(visitors), 0) FROM an_visitors_day WHERE "+w.String()),
 				w.args...).Scan(&n); err != nil {
@@ -581,7 +625,7 @@ func (q *Query) visitors(ctx context.Context, f Filter, from, to int64) (*int64,
 		return nil, nil
 	}
 	for _, p := range raw {
-		var w where
+		w := q.newWhere()
 		rawScope(&w, f, "", p.from, p.to)
 		w.add("bot = 0")
 		var c int64
@@ -635,7 +679,7 @@ func (q *Query) Timeseries(ctx context.Context, f Filter, groupBy string) (Times
 	if n > maxBuckets {
 		return Timeseries{}, fmt.Errorf("%w: %d %s buckets, at most %d", ErrRangeTooLong, n, name, maxBuckets)
 	}
-	var w where
+	w := q.newWhere()
 	query := `SELECT r.bucket, ` + key + `, SUM(r.requests), SUM(r.bytes_out),
 	SUM(CASE WHEN r.status_class = 5 THEN r.requests ELSE 0 END), SUM(r.time_sum_ms), SUM(r.requests - r.long_lived)
 FROM ` + table + ` r`
@@ -754,7 +798,19 @@ var rawTopDims = map[string]struct{ join, key, extra string }{
 	"ips":           {"", "r.ip", "r.ip_state < 2"},
 	"bots": {"JOIN an_agents x ON x.id = r.agent_id",
 		"CASE WHEN x.browser <> '' THEN x.browser WHEN x.ua <> '' THEN SUBSTR(x.ua, 1, 512) ELSE '(no user agent)' END", "r.bot = 1"},
+	// only for Values (not in TopDimensions): raw rows only
+	"methods":     {"", "r.method", ""},
+	"user_agents": {"JOIN an_agents x ON x.id = r.agent_id", "SUBSTR(x.ua, 1, 512)", ""},
 }
+
+// ValueDimensions are the dimensions of Values.
+var ValueDimensions = []string{"domains", "paths", "referrers", "browsers", "os", "devices", "countries", "asns", "status", "ips",
+	"methods", "user_agents"}
+
+const (
+	valuesDefault = 20
+	valuesMax     = 50
+)
 
 // dailyTopKinds maps dimensions to their an_top_day kind.
 var dailyTopKinds = map[string]string{
@@ -775,7 +831,7 @@ func (q *Query) Top(ctx context.Context, f Filter, dim string, limit int) (Top, 
 	if err := f.validate(); err != nil {
 		return Top{}, err
 	}
-	if _, ok := rawTopDims[dim]; !ok {
+	if !slices.Contains(TopDimensions, dim) {
 		return Top{}, &hosts.ValidationError{Field: "dimension", Reason: "must be one of " + strings.Join(TopDimensions, ", ")}
 	}
 	if limit == 0 {
@@ -784,6 +840,40 @@ func (q *Query) Top(ctx context.Context, f Filter, dim string, limit int) (Top, 
 	if limit < 1 || limit > topMax {
 		return Top{}, &hosts.ValidationError{Field: "limit", Reason: fmt.Sprintf("must be between 1 and %d", topMax)}
 	}
+	return q.top(ctx, f, dim, limit, "")
+}
+
+// Values returns the keys of a dimension that contain search (case-insensitive; "" = every key), ordered by
+// requests, for the value suggestions of a filter condition: the top list of the dimension (see Top) with the key
+// filtered in SQL, in the raw and the daily parts. methods and user_agents read raw rows only. An answer that needs
+// raw rows for a range that starts before the raw retention is Source "none" without items, never an error. limit
+// is 1..50, 0 = 20.
+func (q *Query) Values(ctx context.Context, f Filter, dim, search string, limit int) (Top, error) {
+	if err := f.validate(); err != nil {
+		return Top{}, err
+	}
+	if !slices.Contains(ValueDimensions, dim) {
+		return Top{}, &hosts.ValidationError{Field: "dimension", Reason: "must be one of " + strings.Join(ValueDimensions, ", ")}
+	}
+	if limit == 0 {
+		limit = valuesDefault
+	}
+	if limit < 1 || limit > valuesMax {
+		return Top{}, &hosts.ValidationError{Field: "limit", Reason: fmt.Sprintf("must be between 1 and %d", valuesMax)}
+	}
+	like := ""
+	if search != "" {
+		like = likePattern(OpContains, search)
+	}
+	top, err := q.top(ctx, f, dim, limit, like)
+	if errors.Is(err, ErrOutsideRawRetention) {
+		return Top{Dimension: dim, Source: "none", Items: []TopItem{}}, nil
+	}
+	return top, err
+}
+
+// top is Top without the input checks; like ("" = none) is a LIKE pattern the keys must match, case-insensitive.
+func (q *Query) top(ctx context.Context, f Filter, dim string, limit int, like string) (Top, error) {
 	top := Top{Dimension: dim, Source: "raw", Items: []TopItem{}}
 	err := q.run(ctx, func(ctx context.Context) error {
 		daily := !f.NeedsRaw() && (dailyTopKinds[dim] != "" && f.onlyHostFilters() || dim == "domains" || dim == "countries" || dim == "status")
@@ -807,13 +897,13 @@ func (q *Query) Top(ctx context.Context, f Filter, dim string, limit int) (Top, 
 			}
 		}
 		if days.empty() {
-			top.Items, err = q.rawTop(ctx, f, dim, limit)
+			top.Items, err = q.rawTop(ctx, f, dim, limit, like)
 		} else {
 			top.Source = "daily"
 			if len(raw) > 0 {
 				top.Source = "mixed"
 			}
-			top.Items, err = q.mergedTop(ctx, f, dim, limit, days, raw)
+			top.Items, err = q.mergedTop(ctx, f, dim, limit, like, days, raw)
 		}
 		if err == nil && dim == "asns" {
 			err = q.asnLabels(ctx, top.Items)
@@ -826,14 +916,15 @@ func (q *Query) Top(ctx context.Context, f Filter, dim string, limit int) (Top, 
 	return top, nil
 }
 
-func (q *Query) rawTop(ctx context.Context, f Filter, dim string, limit int) ([]TopItem, error) {
+func (q *Query) rawTop(ctx context.Context, f Filter, dim string, limit int, like string) ([]TopItem, error) {
 	d := rawTopDims[dim]
-	var w where
+	w := q.newWhere()
 	rawScope(&w, f, "r.", f.From.UnixMilli(), f.To.UnixMilli())
 	if d.extra != "" {
 		w.add(d.extra)
 	}
 	w.add(d.key + " <> ''")
+	keyLike(&w, d.key, like)
 	order := "2 DESC, 1"
 	if dim == "slowest_paths" {
 		// long-lived requests have no response time: the slowest paths are ranked by their timed requests only
@@ -867,6 +958,13 @@ FROM an_requests r `+d.join+` WHERE `+w.String()+` GROUP BY 1 ORDER BY `+order+`
 	return items, nil
 }
 
+// keyLike adds the key filter of Values: key matches the LIKE pattern like, case-insensitive ("" = no filter).
+func keyLike(w *where, key, like string) {
+	if like != "" {
+		w.add("LOWER("+key+") LIKE LOWER(?) ESCAPE '\\'", like)
+	}
+}
+
 // mergeKeys is the number of keys each part of a merged top list contributes.
 const mergeKeys = 1000
 
@@ -878,7 +976,7 @@ const mergeKeys = 1000
 // the 100 largest keys per day, host and domain: their sums are approximate
 // and have no average response time. Each part contributes at most mergeKeys
 // keys.
-func (q *Query) mergedTop(ctx context.Context, f Filter, dim string, limit int, days span, raw []span) ([]TopItem, error) {
+func (q *Query) mergedTop(ctx context.Context, f Filter, dim string, limit int, like string, days span, raw []span) ([]TopItem, error) {
 	type acc struct{ req, vis, time, timed int64 }
 	sums := map[string]*acc{}
 	add := func(key string, req, vis, time, timed int64) {
@@ -892,7 +990,7 @@ func (q *Query) mergedTop(ctx context.Context, f Filter, dim string, limit int, 
 	rollup := dailyTopKinds[dim] == ""
 	withVisitors := !rollup || dim == "domains" && f.onlyHostFilters()
 
-	var w where
+	w := q.newWhere()
 	if rollup {
 		key, join := "r.country", ""
 		switch dim {
@@ -904,6 +1002,7 @@ func (q *Query) mergedTop(ctx context.Context, f Filter, dim string, limit int, 
 		scope(&w, f, "r.", "bucket", days.from, days.to)
 		dims(&w, f, "r.", "r.status_class")
 		w.add(key + " <> ''")
+		keyLike(&w, key, like)
 		err := q.each(ctx, `SELECT `+key+`, SUM(r.requests), SUM(r.time_sum_ms), SUM(r.requests - r.long_lived) FROM an_rollup_day r `+join+`
 WHERE `+w.String()+` GROUP BY 1`, w.args, func(rs *sql.Rows) error {
 			var k string
@@ -918,7 +1017,7 @@ WHERE `+w.String()+` GROUP BY 1`, w.args, func(rs *sql.Rows) error {
 			return nil, fmt.Errorf("top %s: %w", dim, err)
 		}
 		if withVisitors {
-			w = where{}
+			w = q.newWhere()
 			scope(&w, f, "v.", "day", days.from, days.to)
 			err = q.each(ctx, `SELECT x.name, SUM(v.visitors) FROM an_visitors_day v JOIN an_domains x ON x.id = v.domain_id
 WHERE `+w.String()+` GROUP BY x.name`, w.args, func(rs *sql.Rows) error {
@@ -939,6 +1038,7 @@ WHERE `+w.String()+` GROUP BY x.name`, w.args, func(rs *sql.Rows) error {
 	} else {
 		scope(&w, f, "", "day", days.from, days.to)
 		w.add("kind = ?", dailyTopKinds[dim])
+		keyLike(&w, "key", like)
 		err := q.each(ctx, `SELECT key, SUM(requests), SUM(visitors) FROM an_top_day WHERE `+w.String()+`
 GROUP BY key ORDER BY 2 DESC, 1 LIMIT `+strconv.Itoa(mergeKeys), w.args, func(rs *sql.Rows) error {
 			var k string
@@ -960,9 +1060,10 @@ GROUP BY key ORDER BY 2 DESC, 1 LIMIT `+strconv.Itoa(mergeKeys), w.args, func(rs
 		key = "CAST(" + rawStatusClass("r.") + " AS TEXT)"
 	}
 	for _, p := range raw {
-		var w where
+		w := q.newWhere()
 		rawScope(&w, f, "r.", p.from, p.to)
 		w.add(key + " <> ''")
+		keyLike(&w, key, like)
 		err := q.each(ctx, `SELECT `+key+`, COUNT(*), COUNT(DISTINCT CASE WHEN r.bot = 0 THEN r.visitor END),
 	COALESCE(SUM(`+timedMS("r.")+`), 0), COALESCE(SUM(`+timedOne("r.")+`), 0)
 FROM an_requests r `+d.join+` WHERE `+w.String()+` GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT `+strconv.Itoa(mergeKeys), w.args,
@@ -1060,7 +1161,7 @@ func (q *Query) Requests(ctx context.Context, f Filter, cursor string, limit int
 	if limit < 1 || limit > requestsMax {
 		return Page{}, &hosts.ValidationError{Field: "limit", Reason: fmt.Sprintf("must be between 1 and %d", requestsMax)}
 	}
-	var w where
+	w := q.newWhere()
 	rawScope(&w, f, "r.", f.From.UnixMilli(), f.To.UnixMilli())
 	if cursor != "" {
 		tsText, idText, ok := strings.Cut(cursor, ".")

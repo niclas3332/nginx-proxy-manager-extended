@@ -18,7 +18,7 @@ const (
 )
 
 // LiveOp is a read operation the controller asks every selected instance at request time (no cache): Path is the
-// instance path (with {dimension} for get-analytics-top), Timeout the wait per instance.
+// instance path (with {dimension} for get-analytics-top and get-analytics-values), Timeout the wait per instance.
 type LiveOp struct {
 	ID, Path string
 	Timeout  time.Duration
@@ -29,6 +29,7 @@ var LiveOps = []LiveOp{
 	{"get-analytics-summary", "/api/v1/analytics/summary", liveAnalyticsTimeout},
 	{"get-analytics-timeseries", "/api/v1/analytics/timeseries", liveAnalyticsTimeout},
 	{"get-analytics-top", "/api/v1/analytics/top/{dimension}", liveAnalyticsTimeout},
+	{"get-analytics-values", "/api/v1/analytics/values/{dimension}", liveAnalyticsTimeout},
 	{"list-analytics-requests", "/api/v1/analytics/requests", liveAnalyticsTimeout},
 	{"list-audit", "/api/v1/audit", liveTimeout},
 	{"list-errors", "/api/v1/errors", liveTimeout},
@@ -71,8 +72,9 @@ func LiveOpByID(id string) (LiveOp, bool) {
 }
 
 // LiveEntry is the answer of one instance to a live operation. Body is the instance's JSON answer (checked to be
-// valid JSON, at most 8 MiB); Error is instance_offline, instance_timeout, response_too_large, invalid_answer or
-// the problem code of the instance's error answer.
+// valid JSON, at most 8 MiB); Error is instance_offline, instance_timeout, response_too_large, invalid_answer,
+// instance_outdated (another version and the query has filter conditions: not asked) or the problem code of the
+// instance's error answer.
 type LiveEntry struct {
 	ID, Name, State, Error string
 	Body                   json.RawMessage
@@ -112,6 +114,11 @@ func (s *Service) Live(ctx context.Context, op LiveOp, sel string, path string, 
 		e.State = ListOnline
 		if !compatible {
 			e.State = ListVersionMismatch // reads still work
+			if len(query["filter"]) > 0 {
+				// another version may not know filter conditions and would answer without them
+				e.Error = "instance_outdated"
+				continue
+			}
 		}
 		q := url.Values{}
 		for k, v := range query {

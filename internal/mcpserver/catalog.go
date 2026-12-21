@@ -104,6 +104,7 @@ var catalog = []catalogEntry{
 	{op: "get-analytics-summary"},
 	{op: "get-analytics-timeseries"},
 	{op: "get-analytics-top"},
+	{op: "get-analytics-values"},
 	{op: "list-analytics-requests", notes: []string{noteRows}},
 	{op: "get-analytics-settings"},
 	{op: "update-analytics-settings"},

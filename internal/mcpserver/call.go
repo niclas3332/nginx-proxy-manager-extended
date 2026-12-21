@@ -186,8 +186,15 @@ func buildRequest(t Tool, args json.RawMessage) (target string, body []byte, msg
 				return "", nil, n + ": must be a string, number or boolean"
 			}
 			q.Set(n, s)
-		case v[0] == '[' || v[0] == '{':
-			return "", nil, n + ": must be a string, number or boolean"
+		case v[0] == '[':
+			// a repeated query parameter (analytics filter conditions)
+			var list []string
+			if err := json.Unmarshal(v, &list); err != nil {
+				return "", nil, n + ": must be a string, number, boolean or a list of strings"
+			}
+			q[n] = list
+		case v[0] == '{':
+			return "", nil, n + ": must be a string, number, boolean or a list of strings"
 		default:
 			q.Set(n, string(v))
 		}
