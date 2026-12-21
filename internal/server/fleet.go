@@ -98,6 +98,8 @@ func newFleet(ctx context.Context, d fleetDeps) *fleet.Service {
 		Shares: fleet.NewShareSource(fleet.ShareSourceOptions{
 			Notify: d.notify, Certs: d.certs, Proxy: d.proxy, Uptime: d.uptime, Repo: repo,
 			HostKeys: fleet.HostKeysFunc(d.proxy), Identity: d.identity, Log: d.log,
+			// the controller's own blocking rules (its stored settings without the allow fields)
+			Rules: func() scanner.Rules { set, _ := d.scanner.Settings(); return set.Rules() },
 		}),
 	})
 	// The fleet allow list (controller) or its copy (managed instance) joins the scanner's never-block set. The server
@@ -116,7 +118,11 @@ func newFleet(ctx context.Context, d fleetDeps) *fleet.Service {
 			d.scanner.SetSharedHosts(names)
 			auto.SetShared(addrs)
 		},
-		Probes: probeTarget, Log: d.log,
+		// The blocking rules copy replaces the rule fields of the local settings (the start applied the stored copy
+		// with fleet.RulesAtStart); the fleet reset drops it and the rule overrides.
+		Rules:              d.scanner.SetFleetRulesFrom,
+		ClearRuleOverrides: d.scanner.ClearRuleOverrides,
+		Probes:             probeTarget, Log: d.log,
 	})
 	notices := fleet.NewNotices(0)
 	member := fleet.NewMember(fleet.MemberOptions{
@@ -141,6 +147,9 @@ func newFleet(ctx context.Context, d fleetDeps) *fleet.Service {
 		OnAllowHostsChanged: d.scanner.SetSharedHosts, MergeAllowHosts: mergeAllowHosts, Log: d.log,
 	})
 	d.notify.SetOnChange(svc.SharesChanged)
+	// a change of the controller's scanner settings (the blocking rules) reconciles the instances; on other roles
+	// SharesChanged does nothing
+	d.scanner.AddOnSettingsSaved(svc.SharesChanged)
 	d.notify.SetManagedCheck(svc.IsManaged)
 	// second hooks next to the F2 change notices (fleetChangeHooks), which they do not replace
 	d.certs.SetOnShareChange(svc.SharesChanged)

@@ -19,6 +19,7 @@ const kindScope: Record<ShareKind, string> = {
   access_list: "hosts:write",
   notify_channel: "notifications:write",
   allow_list: "settings:write",
+  rules: "settings:write",
 };
 
 const kindText: Record<ShareKind, string> = {
@@ -27,6 +28,7 @@ const kindText: Record<ShareKind, string> = {
   access_list: "access list",
   notify_channel: "channel",
   allow_list: "allow list",
+  rules: "blocking rules",
 };
 
 /** Whether the share card shows: local controller object, at least one instance, and the rights the API asks for. */
@@ -87,6 +89,11 @@ const modeOptions: Record<ShareKind, { value: ShareMode; label: string }[]> = {
     { value: "none", label: "None" },
   ],
   allow_list: [
+    { value: "all", label: "All instances" },
+    { value: "selected", label: "Selected instances" },
+    { value: "none", label: "None" },
+  ],
+  rules: [
     { value: "all", label: "All instances" },
     { value: "selected", label: "Selected instances" },
     { value: "none", label: "None" },

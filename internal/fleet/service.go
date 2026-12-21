@@ -209,6 +209,9 @@ func (s *Service) SetRole(ctx context.Context, actor authz.Principal, role strin
 		if err == nil {
 			s.resetDelay()
 			s.allowReset(cur)
+			if s.o.Shares != nil {
+				s.o.Shares.resetRules(ctx) // the own rules apply again; the overrides are deleted
+			}
 		}
 	} else {
 		// The fleet tables exist only while the role is not off.

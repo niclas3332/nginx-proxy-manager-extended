@@ -5616,7 +5616,7 @@ components:
       additionalProperties: false
       properties:
         id:
-          description: Object ID; always allow_list for the scanner allow list
+          description: Object ID; always allow_list for the scanner allow list and rules for the blocking rules
           type: string
         instances:
           description: Instance IDs; only with mode selected
@@ -5632,9 +5632,10 @@ components:
             - access_list
             - notify_channel
             - allow_list
+            - rules
           type: string
         mode:
-          description: "none: shared with no instance; all: with every instance (also instances added later); selected: with the instances listed. Notification channels and the scanner allow list default to all, the others to none."
+          description: "none: shared with no instance; all: with every instance (also instances added later); selected: with the instances listed. Notification channels, the scanner allow list and the blocking rules default to all, the others to none."
           enum:
             - none
             - all
@@ -21207,7 +21208,7 @@ paths:
         - fleet
   /api/v1/fleet/shares:
     get:
-      description: Every certificate, DNS credential, access list and notification channel of this controller and its scanner allow list (kind allow_list, ID allow_list) with its share choice and its state on every instance (state of the last sync). Kinds whose read scope the caller lacks are left out. Controller only (409 fleet_wrong_role).
+      description: Every certificate, DNS credential, access list and notification channel of this controller, its scanner allow list (kind allow_list, ID allow_list) and its blocking rules (kind rules, ID rules) with its share choice and its state on every instance (state of the last sync). Kinds whose read scope the caller lacks are left out. Controller only (409 fleet_wrong_role).
       operationId: list-fleet-shares
       responses:
         "200":
@@ -21230,7 +21231,7 @@ paths:
         - fleet
   /api/v1/fleet/shares/{kind}/{id}:
     get:
-      description: Needs the read scope of the kind too (certs:read, hosts:read for access lists, notifications:read, logs:read for the allow list). Controller only.
+      description: Needs the read scope of the kind too (certs:read, hosts:read for access lists, notifications:read, logs:read for the allow list and the blocking rules). Controller only.
       operationId: get-fleet-share
       parameters:
         - in: path
@@ -21243,6 +21244,7 @@ paths:
               - access_list
               - notify_channel
               - allow_list
+              - rules
             type: string
         - in: path
           name: id
@@ -21269,7 +21271,7 @@ paths:
       tags:
         - fleet
     put:
-      description: Shares the object with no instance, every instance or the selected ones; instances run their copies read-only. Needs the write scope of the kind too (certs:write, hosts:write for access lists, notifications:write; the allow list needs only settings:write). The scanner allow list (kind allow_list, ID allow_list) is the fleet allow list; it always applies on the controller, the choice picks the instances. Only uploaded or DNS-01 certificates can be shared (else 422 invalid_input). Removing an instance whose copy a host there uses is 409 in_use (the instance is asked when it is online, else its last reported state counts). Controller only. Recorded in the audit log as fleet.share_updated.
+      description: Shares the object with no instance, every instance or the selected ones; instances run their copies read-only. Needs the write scope of the kind too (certs:write, hosts:write for access lists, notifications:write; the allow list and the blocking rules need only settings:write). The scanner allow list (kind allow_list, ID allow_list) is the fleet allow list; it always applies on the controller, the choice picks the instances. The blocking rules (kind rules, ID rules) are the controller's scanner rules; an instance uses them instead of its own while its fleet token holds settings:write on all resources and may turn single rules off (update-scanner-rule-overrides). Only uploaded or DNS-01 certificates can be shared (else 422 invalid_input). Removing an instance whose copy a host there uses is 409 in_use (the instance is asked when it is online, else its last reported state counts). Controller only. Recorded in the audit log as fleet.share_updated.
       operationId: update-fleet-share
       parameters:
         - in: path
@@ -21282,6 +21284,7 @@ paths:
               - access_list
               - notify_channel
               - allow_list
+              - rules
             type: string
         - in: path
           name: id

@@ -33,6 +33,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/nginx"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/notify"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/proxy"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/scanner"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/uptime"
 )
 
@@ -46,6 +47,7 @@ const (
 	KindDNSCredential = fleetapply.KindDNSCredential
 	KindAccessList    = fleetapply.KindAccessList
 	KindAllowList     = fleetapply.KindAllowList
+	KindRules         = fleetapply.KindRules
 )
 
 // Share modes (fleet_shares.mode).
@@ -55,12 +57,12 @@ const (
 	ShareSelected = "selected"
 )
 
-// SharedWith reports whether the object of kind is shared with the instance. Without a row notification channels
-// and the scanner allow list are shared with every instance and everything else with none; none shares with nobody,
-// all with every instance, selected with the listed ones.
+// SharedWith reports whether the object of kind is shared with the instance. Without a row notification channels,
+// the scanner allow list and the blocking rules are shared with every instance and everything else with none; none
+// shares with nobody, all with every instance, selected with the listed ones.
 func SharedWith(s *fleetstore.Share, kind, instanceID string) bool {
 	if s == nil {
-		return kind == KindChannel || kind == KindAllowList
+		return kind == KindChannel || kind == KindAllowList || kind == KindRules
 	}
 	switch s.Mode {
 	case ShareAll:
@@ -159,9 +161,9 @@ type SharedACL struct {
 
 // ShareSet is what the controller shares. It holds secrets (channel secrets, push keys, private keys, DNS values,
 // password hashes) and travels only inside the fleet SSH connection. VAPIDPrivate is the controller's VAPID private
-// key (base64url raw); webpush channel copies sign with it. Allow is the fleet allow list of the scanner (nil = not
-// shared with this instance, or unchanged in an update). Probes are the monitors the instance checks for the
-// controller (with their secrets; see probes.go).
+// key (base64url raw); webpush channel copies sign with it. Allow is the fleet allow list of the scanner and
+// ScannerRules the controller's blocking rules (nil = not shared with this instance, or unchanged in an update). Probes
+// are the monitors the instance checks for the controller (with their secrets; see probes.go).
 type ShareSet struct {
 	Channels     []SharedChannel `json:"channels"`
 	Rules        []SharedRule    `json:"rules"`
@@ -171,7 +173,9 @@ type ShareSet struct {
 	Certs        []SharedCert    `json:"certs"`
 	ACLs         []SharedACL     `json:"acls"`
 	Allow        *SharedAllow    `json:"allow,omitempty"`
-	Probes       []SharedProbe   `json:"probes,omitempty"`
+	// ScannerRules: the JSON key "rules" is taken by the notification rules (Rules).
+	ScannerRules *SharedRules  `json:"scanner_rules,omitempty"`
+	Probes       []SharedProbe `json:"probes,omitempty"`
 }
 
 // CopyState is one copy an instance holds: kind, controller ID and the hash of the copied content. UsedBy lists the
@@ -412,7 +416,9 @@ type ShareSourceOptions struct {
 	// HostKeys turns host IDs into host keys (see HostKeysFunc); required.
 	HostKeys func(ctx context.Context, ids []string) ([]string, error)
 	Identity ssh.Signer // required: the item hashes are keyed with a key derived from it
-	Log      *slog.Logger
+	// Rules returns the controller's own blocking rules (scanner Settings().Rules()); nil = the rules are not shared.
+	Rules func() scanner.Rules
+	Log   *slog.Logger
 }
 
 type shareSource struct {
@@ -420,6 +426,7 @@ type shareSource struct {
 	certs  *certs.Service
 	proxy  *proxy.Service
 	uptime *uptime.Service
+	rules  func() scanner.Rules
 	log    *slog.Logger
 
 	mu          sync.Mutex
@@ -435,7 +442,7 @@ func NewShareSource(o ShareSourceOptions) ShareSource {
 	if o.Log == nil {
 		o.Log = slog.Default()
 	}
-	return &shareSource{notify: n, certs: o.Certs, proxy: o.Proxy, uptime: o.Uptime, log: o.Log, unshareable: map[string]bool{}}
+	return &shareSource{notify: n, certs: o.Certs, proxy: o.Proxy, uptime: o.Uptime, rules: o.Rules, log: o.Log, unshareable: map[string]bool{}}
 }
 
 // CertShareable reports whether the certificate may be shared: uploaded (custom), or ACME with the DNS-01 challenge.
@@ -469,6 +476,7 @@ func (s *shareSource) Snapshot(ctx context.Context, instanceID string) (ShareSet
 	if set.Allow, err = s.allow(ctx, instanceID, rows[KindAllowList]); err != nil {
 		return ShareSet{}, err
 	}
+	set.ScannerRules = s.scannerRules(instanceID, rows[KindRules])
 	if set.Probes, err = s.probes(ctx, instanceID); err != nil {
 		return ShareSet{}, err
 	}
@@ -689,6 +697,9 @@ func diffShares(set ShareSet, state []CopyState) (ShareSet, []CopyRef) {
 	if set.Allow != nil && differs(KindAllowList, AllowListObject, set.Allow.Hash) {
 		out.Allow = set.Allow
 	}
+	if set.ScannerRules != nil && differs(KindRules, RulesObject, set.ScannerRules.Hash) {
+		out.ScannerRules = set.ScannerRules
+	}
 	for _, p := range set.Probes {
 		if differs(KindProbe, p.OriginID, p.Hash) {
 			out.Probes = append(out.Probes, p)
@@ -766,7 +777,7 @@ func (c *Controller) Reconcile(ctx context.Context, instanceID string) error {
 	}
 	changed, del := diffShares(set, state.Copies)
 	if len(changed.Channels)+len(changed.Subs)+len(changed.Rules)+len(changed.DNS)+len(changed.Certs)+len(changed.ACLs)+
-		len(changed.Probes)+len(del) > 0 || changed.Allow != nil {
+		len(changed.Probes)+len(del) > 0 || changed.Allow != nil || changed.ScannerRules != nil {
 		body, err := json.Marshal(sharesUpdate{Set: changed, Delete: del})
 		if err != nil {
 			return err
@@ -860,6 +871,12 @@ type ShareApplierOptions struct {
 	// the copy is gone); the server sets scanner.SetSharedAllow, SetSharedHosts and SetFleetAuto (with the controller
 	// address). nil = none.
 	Allow func(cidrs, hosts, auto []string)
+	// Rules gets the blocking rules copy (validated) and the name of the controller that shares it after every change
+	// (nil, "" when the copy is gone); the server sets scanner.SetFleetRulesFrom. nil = none.
+	Rules func(r *scanner.Rules, controller string)
+	// ClearRuleOverrides deletes this instance's rule overrides when the fleet ends (scanner.ClearRuleOverrides).
+	// nil = none.
+	ClearRuleOverrides func(ctx context.Context) error
 	// Probes gets the monitor definitions the instance checks for the controller (the uptime remote runner); nil = the
 	// instance checks nothing for the controller.
 	Probes ProbeTarget
@@ -887,6 +904,9 @@ type ShareApplier struct {
 	canAllow  func(ctx context.Context) (bool, error)
 	// the last decision of canAllow (kept while the rights cannot be read)
 	allowOK, allowKnown bool
+
+	rulesMu   sync.Mutex
+	rulesCopy *rulesCopyDoc // the blocking rules copy in memory (Member.Load reads it); nil = none
 
 	probeMu  sync.Mutex
 	probes   map[string]probeCopy // monitor ID → the probe definition (memory only: it holds secrets)
@@ -1153,6 +1173,11 @@ func (a *ShareApplier) State(ctx context.Context) ([]CopyState, []string, error)
 		return nil, nil, err
 	} else if ok {
 		out = append(out, CopyState{Kind: KindAllowList, OriginID: AllowListObject, Hash: cp.Hash})
+	}
+	if cp, ok, err := a.readRulesCopy(ctx); err != nil {
+		return nil, nil, err
+	} else if ok {
+		out = append(out, CopyState{Kind: KindRules, OriginID: RulesObject, Hash: cp.Hash})
 	}
 	out = append(out, a.probeStates()...)
 	sort.Slice(out, func(i, j int) bool {
@@ -1700,7 +1725,8 @@ func (r *applyRun) deleteOther(ctx context.Context, ref CopyRef, cp fleetstore.C
 // once more after the deletes. An item the instance cannot take (validation, name conflict, nginx rejecting it, rule
 // hosts or channels missing) is skipped and listed by State. A retry after an error converges: committed items are
 // not sent again. The allow list copy has no fleet_copies row: it is stored in kv fleet.allow_list_copy (an invalid
-// list is skipped and the old copy stays) and handed to ShareApplierOptions.Allow.
+// list is skipped and the old copy stays) and handed to ShareApplierOptions.Allow. The blocking rules copy likewise
+// lives in kv fleet.rules_copy and goes to ShareApplierOptions.Rules.
 func (a *ShareApplier) Apply(ctx context.Context, set ShareSet, del []CopyRef) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -1723,6 +1749,11 @@ func (a *ShareApplier) Apply(ctx context.Context, set ShareSet, del []CopyRef) e
 				return fmt.Errorf("delete the allow list copy: %w", err)
 			}
 		}
+		if ref.Kind == KindRules {
+			if err := a.deleteRules(ctx); err != nil {
+				return fmt.Errorf("delete the blocking rules copy: %w", err)
+			}
+		}
 	}
 	for _, kind := range []string{KindRule, KindSubscription, KindChannel, KindAccessList, KindCertificate, KindDNSCredential} {
 		for _, ref := range del {
@@ -1743,6 +1774,15 @@ func (a *ShareApplier) Apply(ctx context.Context, set ShareSet, del []CopyRef) e
 		skip, err := a.applyAllow(ctx, *set.Allow)
 		if err != nil {
 			return fmt.Errorf("store the allow list copy: %w", err)
+		}
+		if skip != "" {
+			r.skipped = append(r.skipped, skip)
+		}
+	}
+	if set.ScannerRules != nil {
+		skip, err := a.applyRules(ctx, *set.ScannerRules)
+		if err != nil {
+			return fmt.Errorf("store the blocking rules copy: %w", err)
 		}
 		if skip != "" {
 			r.skipped = append(r.skipped, skip)

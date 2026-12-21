@@ -12,6 +12,7 @@ import (
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
 )
 
 // Rule IDs (API, overrides, counters and block reasons rule:<id>).
@@ -489,12 +490,20 @@ func (s *Service) ClearRuleOverrides(ctx context.Context) error {
 	}
 	s.cfgMu.Lock()
 	defer s.cfgMu.Unlock()
-	if _, err := s.o.Store.DB.ExecContext(ctx, s.o.Store.Rebind("DELETE FROM kv WHERE key = ?"), overridesKey); err != nil {
-		return fmt.Errorf("delete scanner rule overrides: %w", err)
+	if err := DeleteRuleOverrides(ctx, s.o.Store); err != nil {
+		return err
 	}
 	s.off = []string{}
 	c := s.cfg.Load()
 	s.storeLocked(s.buildLocked(c.set, c.invalid))
+	return nil
+}
+
+// DeleteRuleOverrides deletes the stored overrides without a running service (npme fleet-reset).
+func DeleteRuleOverrides(ctx context.Context, st *store.Store) error {
+	if _, err := st.DB.ExecContext(ctx, st.Rebind("DELETE FROM kv WHERE key = ?"), overridesKey); err != nil {
+		return fmt.Errorf("delete scanner rule overrides: %w", err)
+	}
 	return nil
 }
 

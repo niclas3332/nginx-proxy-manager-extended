@@ -26,7 +26,9 @@ import (
 // npme runs (a second process, like reset-admin) and while it is stopped. While npme runs it keeps the SSH identity
 // (fleet.identity, held in memory by the running npme) and asks for a restart; when stopped it deletes the identity
 // too (the next start of a fleet build creates a new one). The fleet allow list (controller) or its copy (managed
-// instance) moves into the local scanner allow list first (up to 100 entries, the rest is dropped and listed).
+// instance) moves into the local scanner allow list first (up to 100 entries, the rest is dropped and listed). The
+// blocking rules copy (a fleet.* key) goes with the reset and the scanner rule overrides are deleted: the local
+// settings were never changed, so nothing is merged.
 func fleetReset(ctx context.Context, getenv func(string) string, args []string, out io.Writer) error {
 	if len(args) > 0 {
 		return fmt.Errorf("unknown argument %q (usage: npme fleet-reset)", args[0])
@@ -78,6 +80,7 @@ func fleetReset(ctx context.Context, getenv func(string) string, args []string, 
 	if err := repo.Reset(ctx, running); err != nil {
 		return fmt.Errorf("reset the fleet (%d fleet token(s) were revoked): %w", revoked, err)
 	}
+	overridesErr := scanner.DeleteRuleOverrides(ctx, st)
 
 	lines := []string{fmt.Sprintf("Fleet role was %s; it is off now.", role)}
 	if len(tables) > 0 {
@@ -109,6 +112,10 @@ func fleetReset(ctx context.Context, getenv func(string) string, args []string, 
 		if running && res.added > 0 {
 			lines = append(lines, "Do not change the scanner allow list or settings before the restart: the running npme would overwrite the kept entries.")
 		}
+	}
+	if overridesErr != nil {
+		lines = append(lines, fmt.Sprintf("The scanner rule overrides could not be deleted (%v); they apply only while shared blocking rules are held.",
+			overridesErr))
 	}
 	switch role {
 	case "controller":

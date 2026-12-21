@@ -9,4 +9,6 @@ const (
 	KindAccessList    = "access_list"
 	// KindAllowList is the scanner allow list of the controller (one object, ID "allow_list"; no fleet_copies row).
 	KindAllowList = "allow_list"
+	// KindRules are the scanner blocking rules of the controller (one object, ID "rules"; no fleet_copies row).
+	KindRules = "rules"
 )

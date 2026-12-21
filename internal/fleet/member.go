@@ -297,6 +297,9 @@ func (m *Member) Load(ctx context.Context) error {
 		if err := m.o.Shares.loadAllow(ctx); err != nil {
 			return err
 		}
+		if err := m.o.Shares.loadRules(ctx); err != nil {
+			return err
+		}
 	}
 	m.mu.Lock()
 	if ok {
@@ -309,6 +312,7 @@ func (m *Member) Load(ctx context.Context) error {
 	m.mu.Unlock()
 	if ok && m.o.Shares != nil {
 		m.o.Shares.recheckAllow(ctx) // the start applied the stored copy; the fleet token may have lost settings:write
+		m.o.Shares.recheckRules(ctx) // the same for the blocking rules copy
 	}
 	m.signal()
 	return nil
@@ -611,6 +615,7 @@ func (m *Member) removeController(ctx context.Context, actor authz.Principal) ([
 	}
 	if m.o.Shares != nil {
 		m.o.Shares.setAllowMem(nil) // the copy is gone: the scanner drops its entries (they are local now)
+		m.o.Shares.resetRules(ctx)  // the own rules apply again; the overrides are deleted
 	}
 	m.SetOfflineDelay(DefaultOfflineDelay) // the settings are gone
 	details := map[string]any{"controller": mem.ControllerName}
@@ -1173,6 +1178,7 @@ func (m *Member) SetPreset(ctx context.Context, actor authz.Principal, preset st
 	if m.o.Shares != nil {
 		m.o.Shares.recheckProbes(ctx) // the new rights may not include uptime:write
 		m.o.Shares.recheckAllow(ctx)  // nor settings:write (a preset with it gets the list at the next reconcile)
+		m.o.Shares.recheckRules(ctx)  // the blocking rules need settings:write too
 	}
 	m.audit(ctx, actor, "fleet.controller_rights_updated", map[string]any{"controller": mem.ControllerName, "from": oldPreset, "preset": preset})
 	return nil

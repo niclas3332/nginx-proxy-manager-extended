@@ -466,6 +466,12 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	if auto := fleet.AutoAtStart(ctx, fleetstore.NewRepo(st, now)); len(auto) > 0 {
 		scan.SetFleetAuto(auto)
 	}
+	// the blocking rules copy of a managed instance replaces the rule fields of its own settings from the start
+	if rules, controller, err := fleet.RulesAtStart(ctx, fleetstore.NewRepo(st, now)); err != nil {
+		log.Error("fleet: the shared blocking rules cannot be read; this instance uses its own rules until the next sync", "error", err)
+	} else if rules != nil {
+		scan.SetFleetRulesFrom(rules, controller)
+	}
 	if uaFile != nil {
 		scan.SetOnUserAgents(uaFile.Set) // Load and every later change hand the effective patterns to the file
 	}

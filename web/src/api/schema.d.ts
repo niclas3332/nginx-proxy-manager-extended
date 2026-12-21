@@ -1957,7 +1957,7 @@ export interface paths {
         };
         /**
          * List the share choices
-         * @description Every certificate, DNS credential, access list and notification channel of this controller and its scanner allow list (kind allow_list, ID allow_list) with its share choice and its state on every instance (state of the last sync). Kinds whose read scope the caller lacks are left out. Controller only (409 fleet_wrong_role).
+         * @description Every certificate, DNS credential, access list and notification channel of this controller, its scanner allow list (kind allow_list, ID allow_list) and its blocking rules (kind rules, ID rules) with its share choice and its state on every instance (state of the last sync). Kinds whose read scope the caller lacks are left out. Controller only (409 fleet_wrong_role).
          */
         get: operations["list-fleet-shares"];
         put?: never;
@@ -1977,12 +1977,12 @@ export interface paths {
         };
         /**
          * Get the share choice of an object
-         * @description Needs the read scope of the kind too (certs:read, hosts:read for access lists, notifications:read, logs:read for the allow list). Controller only.
+         * @description Needs the read scope of the kind too (certs:read, hosts:read for access lists, notifications:read, logs:read for the allow list and the blocking rules). Controller only.
          */
         get: operations["get-fleet-share"];
         /**
          * Change the share choice of an object
-         * @description Shares the object with no instance, every instance or the selected ones; instances run their copies read-only. Needs the write scope of the kind too (certs:write, hosts:write for access lists, notifications:write; the allow list needs only settings:write). The scanner allow list (kind allow_list, ID allow_list) is the fleet allow list; it always applies on the controller, the choice picks the instances. Only uploaded or DNS-01 certificates can be shared (else 422 invalid_input). Removing an instance whose copy a host there uses is 409 in_use (the instance is asked when it is online, else its last reported state counts). Controller only. Recorded in the audit log as fleet.share_updated.
+         * @description Shares the object with no instance, every instance or the selected ones; instances run their copies read-only. Needs the write scope of the kind too (certs:write, hosts:write for access lists, notifications:write; the allow list and the blocking rules need only settings:write). The scanner allow list (kind allow_list, ID allow_list) is the fleet allow list; it always applies on the controller, the choice picks the instances. The blocking rules (kind rules, ID rules) are the controller's scanner rules; an instance uses them instead of its own while its fleet token holds settings:write on all resources and may turn single rules off (update-scanner-rule-overrides). Only uploaded or DNS-01 certificates can be shared (else 422 invalid_input). Removing an instance whose copy a host there uses is 409 in_use (the instance is asked when it is online, else its last reported state counts). Controller only. Recorded in the audit log as fleet.share_updated.
          */
         put: operations["update-fleet-share"];
         post?: never;
@@ -7740,14 +7740,14 @@ export interface components {
             settings: components["schemas"]["FleetSettingsBody"];
         };
         FleetShareBody: {
-            /** @description Object ID; always allow_list for the scanner allow list */
+            /** @description Object ID; always allow_list for the scanner allow list and rules for the blocking rules */
             id: string;
             /** @description Instance IDs; only with mode selected */
             instances: string[] | null;
             /** @enum {string} */
-            kind: "certificate" | "dns_credential" | "access_list" | "notify_channel" | "allow_list";
+            kind: "certificate" | "dns_credential" | "access_list" | "notify_channel" | "allow_list" | "rules";
             /**
-             * @description none: shared with no instance; all: with every instance (also instances added later); selected: with the instances listed. Notification channels and the scanner allow list default to all, the others to none.
+             * @description none: shared with no instance; all: with every instance (also instances added later); selected: with the instances listed. Notification channels, the scanner allow list and the blocking rules default to all, the others to none.
              * @enum {string}
              */
             mode: "none" | "all" | "selected";
@@ -17473,7 +17473,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                kind: "certificate" | "dns_credential" | "access_list" | "notify_channel" | "allow_list";
+                kind: "certificate" | "dns_credential" | "access_list" | "notify_channel" | "allow_list" | "rules";
                 id: string;
             };
             cookie?: never;
@@ -17508,7 +17508,7 @@ export interface operations {
             };
             header?: never;
             path: {
-                kind: "certificate" | "dns_credential" | "access_list" | "notify_channel" | "allow_list";
+                kind: "certificate" | "dns_credential" | "access_list" | "notify_channel" | "allow_list" | "rules";
                 id: string;
             };
             cookie?: never;
