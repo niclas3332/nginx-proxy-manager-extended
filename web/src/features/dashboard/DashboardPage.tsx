@@ -324,7 +324,7 @@ function TrafficCard() {
         description="All hosts, compared with the 24 hours before."
         actions={
           <Button asChild variant="secondary" size="sm">
-            <Link to={listPath(sel.value === "all" ? null : sel.value, "/analytics")}>Open analytics</Link>
+            <Link to={listPath(sel.value === "all" ? undefined : sel.value, "/analytics")}>Open analytics</Link>
           </Button>
         }
       />
@@ -619,7 +619,7 @@ function HostsCard({ canWrite }: { canWrite: boolean }) {
     pick: (b) => (b as { hosts?: Host[] | null }).hosts ?? [],
   });
   // The list pages keep the instance of the selector.
-  const to = (path: string) => listPath(sel.value === "all" ? null : sel.value, path);
+  const to = (path: string) => listPath(sel.value === "all" ? undefined : sel.value, path);
   return (
     <Card>
       <CardHeader
@@ -793,7 +793,7 @@ function TopDomainsCard() {
                 {items.map((i) => (
                   <li key={i.key}>
                     <Link
-                      to={listPath(sel.value === "all" ? null : sel.value, `/analytics?domain=${encodeURIComponent(i.key)}`)}
+                      to={listPath(sel.value === "all" ? undefined : sel.value, `/analytics?domain=${encodeURIComponent(i.key)}`)}
                       className="block rounded-md px-2 py-2 hover:bg-raised"
                       title={i.key === "_" ? "Requests for domains that no host answers (nginx default server)" : undefined}
                     >

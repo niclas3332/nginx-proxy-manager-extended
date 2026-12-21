@@ -81,7 +81,7 @@ export function UABadge({ match, link = true, instance }: { match?: UAMatch; lin
   const fleet = useFleetInstances();
   const sel = useSelection();
   if (!match) return null;
-  const on = instance === undefined ? (sel.value === "all" ? null : sel.value) : (instance ?? (fleet.isController ? "local" : null));
+  const on = instance === undefined ? (sel.value === "all" ? undefined : sel.value) : (instance ?? (fleet.isController ? "local" : null));
   const tip = `Matches the blocked user agent “${match.pattern}”${match.builtin ? " (built in)" : ""}${match.ban ? "; bans the address at once" : ""}.`;
   const badge = (
     <Badge tone="danger" className="px-1.5 font-sans">

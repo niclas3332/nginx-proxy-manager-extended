@@ -5,13 +5,14 @@ import type { Client } from "openapi-fetch";
 import { useCallback, type ReactNode } from "react";
 import { Outlet, useParams } from "react-router";
 import { clientFor, instanceBase } from "../../api/client";
+import { qk } from "../../api/keys";
 import { queryClient } from "../../api/queryClient";
 import type { paths } from "../../api/schema";
 import { NotFoundPage } from "../../components/RouteError";
 import { Badge } from "../../components/ui/badge";
 import { Skeleton } from "../../components/ui/skeleton";
 import { InstanceContext, useInstance, type InstanceRef } from "./context";
-import { useFleetInstances, type SelectorInstance } from "./lists";
+import { useFleetInstances, useSelection, type SelectorInstance } from "./lists";
 import { stateLabel, stateTone } from "./model";
 
 export { selectionRef, useSelection, type Selection } from "./lists";
@@ -55,17 +56,34 @@ export function useInstancePath(): (path: string) => string {
   return useCallback((path: string) => instancePath(instance, path), [instance]);
 }
 
-/** Link to a list page of an instance: this instance keeps the path, another one gets ?instance=<id> (before a #hash). */
-export function listPath(instance: InstanceRef, path: string): string {
-  if (instance === null) return path;
-  const [base, hash] = path.split("#");
-  return `${base}${base.includes("?") ? "&" : "?"}instance=${encodeURIComponent(instance)}${hash === undefined ? "" : `#${hash}`}`;
+/** Whether this instance is a controller with instances (the cached list-fleet-instances answer, as useFleetInstances). */
+function onController(): boolean {
+  const d = queryClient.getQueryData<{ role?: string; instances?: unknown[] | null }>(qk.fleetInstances);
+  return d?.role === "controller" && (d.instances?.length ?? 0) > 0;
 }
 
-/** listPath on the current instance. */
+/**
+ * Link to a list page of an instance (?instance=<id> before a #hash). undefined = All (the plain path); null = this
+ * instance: on a controller ?instance=local, so a row of the controller opens the controller and not All; without a
+ * fleet the plain path.
+ */
+export function listPath(instance: InstanceRef | undefined, path: string): string {
+  if (instance === undefined) return path;
+  const id = instance ?? (onController() ? "local" : null);
+  if (id === null) return path;
+  const [base, hash] = path.split("#");
+  return `${base}${base.includes("?") ? "&" : "?"}instance=${encodeURIComponent(id)}${hash === undefined ? "" : `#${hash}`}`;
+}
+
+/**
+ * listPath on the current instance. A page of this instance with All selected (no provider of another instance)
+ * links to All, so a generic link keeps the selection.
+ */
 export function useListPath(): (path: string) => string {
   const instance = useInstance();
-  return useCallback((path: string) => listPath(instance, path), [instance]);
+  const all = useSelection().value === "all";
+  const target = instance === null && all ? undefined : instance;
+  return useCallback((path: string) => listPath(target, path), [target]);
 }
 
 /** URL of an API path on an instance, for requests outside the client (EventSource, downloads). */

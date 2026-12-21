@@ -385,7 +385,7 @@ function ThreatsContent() {
   const hrefOne = (c: Cond) => href([c]);
   const hrefIn = (conds: Cond[], ref: InstanceRef) => requestsHref(state, range, { conds }, instSel(ref));
   const hrefHost = (host: string, ref: InstanceRef, conds: Cond[]) => requestsHref(state, range, { conds, host }, instSel(ref));
-  const one = pageSel && pageSel !== "all" ? (pageSel === "local" ? null : pageSel) : null;
+  const one = pageSel && pageSel !== "all" ? (pageSel === "local" ? null : pageSel) : undefined;
   const blockedHref = listPath(one, "/blocked-ips");
   const all = fleet.isController && sel.value === "all";
   const addresses = useThreatAddresses(state, all);

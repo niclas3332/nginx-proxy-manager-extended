@@ -14,7 +14,7 @@ import { formatBytes } from "../../lib/format";
 import { toProblem } from "../../lib/problem";
 import { StaleNote, useStaleGuard } from "../../lib/useStaleGuard";
 import { useCan } from "../auth/useMe";
-import { listPath, useInstance } from "../fleet/instance";
+import { useInstance, useListPath } from "../fleet/instance";
 import { updateSite, useDeleteSite, type Site } from "./api";
 import { keepRules, nameRules, placeSiteErrors, type SiteValues } from "./NewSiteDialog";
 
@@ -25,6 +25,7 @@ export function SiteSettingsTab({ site }: { site: Site }) {
   const can = useCan();
   const navigate = useNavigate();
   const inst = useInstance();
+  const listPath = useListPath();
   const write = can("sites:write", "site", site.id);
   const form = useForm<SiteValues>({ defaultValues: toValues(site) });
   const [problem, setProblem] = useState<Problem | null>(null);
@@ -111,7 +112,7 @@ export function SiteSettingsTab({ site }: { site: Site }) {
                 await del.mutateAsync(site.id);
                 toast({ title: "Site deleted", description: site.name });
                 // replace: Back must not open the deleted site.
-                navigate(listPath(inst, "/sites"), { replace: true });
+                navigate(listPath("/sites"), { replace: true });
               }}
             />
           </CardContent>

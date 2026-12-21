@@ -67,7 +67,7 @@ export function SecurityCard() {
           <ul className="space-y-1.5 text-sm">
             {worst.map(({ t, s }) => (
               <li key={`${t._instance ?? "local"}:${t.kind}:${t.id}`} className="flex items-center justify-between gap-3">
-                <Link to={listPath(selection.value === "all" ? null : selection.value, `/security?target=${encodeURIComponent(targetParam(t._instance, t.kind, t.id, showInstance))}`)} className="min-w-0 truncate hover:underline">
+                <Link to={listPath(selection.value === "all" ? undefined : selection.value, `/security?target=${encodeURIComponent(targetParam(t._instance, t.kind, t.id, showInstance))}`)} className="min-w-0 truncate hover:underline">
                   {t.name}
                   {showInstance && <span className="ml-1.5 text-xs text-muted">{t._instanceName}</span>}
                 </Link>

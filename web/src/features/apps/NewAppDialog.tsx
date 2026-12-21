@@ -11,7 +11,7 @@ import { Select } from "../../components/ui/select";
 import { SkeletonRows } from "../../components/ui/skeleton";
 import { toast } from "../../components/ui/toast";
 import { fieldErrors, toProblem } from "../../lib/problem";
-import { instancePath, listPath, useInstance } from "../fleet/instance";
+import { instancePath, useInstance, useListPath } from "../fleet/instance";
 import { RunsOnBody } from "../fleet/listUtil";
 import { nameRules } from "../sites/NewSiteDialog";
 import { createApp, useRuntimes, type AppInput } from "./api";
@@ -52,6 +52,7 @@ function place(p: Problem): Placed {
 function NewAppForm({ onDone }: { onDone: () => void }) {
   const navigate = useNavigate();
   const inst = useInstance();
+  const listPath = useListPath();
   const runtimes = useRuntimes();
   const installed = useMemo(() => (runtimes.data?.installed ?? []).filter((r) => r.status === "installed"), [runtimes.data]);
   const form = useForm<Values>({ defaultValues: { name: "", runtime: "", startCommand: "npm start", buildCommand: "", healthPath: "/" } });
@@ -86,7 +87,7 @@ function NewAppForm({ onDone }: { onDone: () => void }) {
             <Button variant="secondary">Cancel</Button>
           </DialogClose>
           <Button asChild onClick={onDone}>
-            <Link to={listPath(inst, "/apps/runtimes")}>Open runtimes</Link>
+            <Link to={listPath("/apps/runtimes")}>Open runtimes</Link>
           </Button>
         </DialogFooter>
       </div>
