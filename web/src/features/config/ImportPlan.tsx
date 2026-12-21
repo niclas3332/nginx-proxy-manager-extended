@@ -4,6 +4,7 @@ import { CodeBlock } from "../../components/CodeBlock";
 import { DiffView } from "../../components/DiffView";
 import { Badge, type BadgeTone } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
+import { DataTableRows, DataTableToolbar, NoMatch, SortTH, useDataTable } from "../../components/ui/data-table";
 import { Table, TBody, TD, TH, THead, TR } from "../../components/ui/table";
 import { cn } from "../../lib/cn";
 import type { ConfigImportResult, ConfigItem, ConfigMessage } from "./api";
@@ -32,6 +33,16 @@ export function ImportPlan({ plan }: { plan: ConfigImportResult }) {
   const [showDiff, setShowDiff] = useState(false);
   const items = plan.items ?? [];
   const c = plan.counts;
+  const table = useDataTable(items, {
+    search: (i) => [i.name, kindLabel[i.kind], (i.messages ?? []).map((m) => m.text)],
+    filters: [
+      { key: "status", label: "Status", value: (i) => i.status, kind: "chips" },
+      { key: "kind", label: "Kind", value: (i) => i.kind, labelOf: (k) => kindLabel[k as ConfigItem["kind"]] ?? k },
+      { key: "messages", label: "Messages", value: (i) => [...new Set((i.messages ?? []).map((m) => m.severity))], options: [{ value: "blocking", label: "Blocking" }, { value: "warning", label: "Warning" }, { value: "info", label: "Info" }] },
+    ],
+    sorts: { kind: (i) => kindLabel[i.kind], name: (i) => i.name, status: (i) => i.status },
+    groups: [{ key: "kind", label: "Group by kind", value: (i) => kindLabel[i.kind] }],
+  });
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap gap-2">
@@ -46,20 +57,25 @@ export function ImportPlan({ plan }: { plan: ConfigImportResult }) {
           {c.blocked} blocked
         </Badge>
       </div>
-      {items.length > 0 && (
+      {items.length > 0 && <DataTableToolbar table={table} label="Search the import plan" placeholder="Search name, kind or message" />}
+      {items.length > 0 && table.empty && <NoMatch table={table} what="objects" />}
+      {items.length > 0 && !table.empty && (
         <div className="overflow-x-auto">
           <Table>
             <THead>
               <TR>
-                <TH>Kind</TH>
-                <TH>Name</TH>
-                <TH>Status</TH>
+                <SortTH table={table} sortKey="kind">Kind</SortTH>
+                <SortTH table={table} sortKey="name">Name</SortTH>
+                <SortTH table={table} sortKey="status">Status</SortTH>
                 <TH>Messages</TH>
               </TR>
             </THead>
             <TBody>
-              {items.map((i, n) => (
-                <TR key={`${i.kind}:${i.name}:${n}`}>
+              <DataTableRows
+                table={table}
+                colSpan={4}
+                row={(i) => (
+                <TR key={`${i.kind}:${i.name}:${items.indexOf(i)}`}>
                   <TD className="whitespace-nowrap">{kindLabel[i.kind]}</TD>
                   <TD className="break-all">{i.name}</TD>
                   <TD>
@@ -75,7 +91,8 @@ export function ImportPlan({ plan }: { plan: ConfigImportResult }) {
                     </ul>
                   </TD>
                 </TR>
-              ))}
+                )}
+              />
             </TBody>
           </Table>
         </div>

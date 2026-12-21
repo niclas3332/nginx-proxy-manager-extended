@@ -9,6 +9,7 @@ import { Button } from "../../components/ui/button";
 import { Card, CardContent, CardHeader } from "../../components/ui/card";
 import { Input } from "../../components/ui/input";
 import { Select } from "../../components/ui/select";
+import { DataTableRows, DataTableToolbar, NoMatch, SortTH, useDataTable } from "../../components/ui/data-table";
 import { Table, TBody, TD, TH, THead, TR } from "../../components/ui/table";
 import { toast } from "../../components/ui/toast";
 import { formatDateTime, formatNumber } from "../../lib/format";
@@ -82,6 +83,18 @@ function MappingStep({ session }: { session: AccesslogSession }) {
   const [map, setMap] = useState<Record<string, string>>(() =>
     Object.fromEntries((session.hosts ?? []).map((h) => [h.host || h.server_name, h.suggested_host_id || skip])),
   );
+  const keyOf = (h: { host: string; server_name: string }) => h.host || h.server_name;
+  const table = useDataTable(session.hosts ?? [], {
+    search: (h) => [h.host, h.server_name],
+    filters: [{ key: "mapped", label: "Mapping", value: (h) => (map[keyOf(h)] === skip ? "skip" : "mapped"), options: [{ value: "mapped", label: "Imported" }, { value: "skip", label: "Skipped" }], kind: "chips" }],
+    sorts: {
+      host: (h) => h.host,
+      server: (h) => h.server_name,
+      requests: { value: (h) => h.requests, desc: true },
+      first: { value: (h) => Date.parse(h.first_seen), desc: true },
+      last: { value: (h) => Date.parse(h.last_seen), desc: true },
+    },
+  });
   const firstDay = day(session.from);
   const lastDay = dayBefore(session.to);
   const [from, setFrom] = useState(firstDay);
@@ -119,20 +132,25 @@ function MappingStep({ session }: { session: AccesslogSession }) {
           description={`Source: ${session.source}. Choose the npme host that receives the requests of each collector host. The session ends ${formatDateTime(session.expires_at)}.`}
         />
         <CardContent className="space-y-4">
+          {(session.hosts ?? []).length > 5 && <DataTableToolbar table={table} label="Search collector hosts" placeholder="Search host or server name" />}
+          {table.empty ? <NoMatch table={table} what="collector hosts" /> : (
           <div className="overflow-x-auto">
             <Table>
               <THead>
                 <TR>
-                  <TH>Collector host</TH>
-                  <TH>Server name</TH>
-                  <TH className="text-right">Requests</TH>
-                  <TH>First seen</TH>
-                  <TH>Last seen</TH>
+                  <SortTH table={table} sortKey="host">Collector host</SortTH>
+                  <SortTH table={table} sortKey="server">Server name</SortTH>
+                  <SortTH table={table} sortKey="requests" className="text-right">Requests</SortTH>
+                  <SortTH table={table} sortKey="first">First seen</SortTH>
+                  <SortTH table={table} sortKey="last">Last seen</SortTH>
                   <TH>npme host</TH>
                 </TR>
               </THead>
               <TBody>
-                {(session.hosts ?? []).map((h) => (
+                <DataTableRows
+                  table={table}
+                  colSpan={6}
+                  row={(h) => (
                   <TR key={h.host || h.server_name}>
                     <TD className="font-mono text-[13px] break-all">{h.host || "(none)"}</TD>
                     <TD className="break-all">{h.server_name}</TD>
@@ -148,10 +166,12 @@ function MappingStep({ session }: { session: AccesslogSession }) {
                       />
                     </TD>
                   </TR>
-                ))}
+                  )}
+                />
               </TBody>
             </Table>
           </div>
+          )}
           <p className="text-[13px] text-muted">
             Collector hosts set to Skip are not imported, and their requests on the imported days cannot be imported later: npme never imports a day
             twice.

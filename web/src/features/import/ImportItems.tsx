@@ -2,6 +2,7 @@ import { ChevronRight, CircleX, Info, TriangleAlert } from "lucide-react";
 import { Fragment, useState } from "react";
 import { Badge, type BadgeTone } from "../../components/ui/badge";
 import { Checkbox } from "../../components/ui/checkbox";
+import { DataTableRows, DataTableToolbar, NoMatch, SortTH, useDataTable } from "../../components/ui/data-table";
 import { Table, TBody, TD, TH, THead, TR } from "../../components/ui/table";
 import { cn } from "../../lib/cn";
 import type { ImportIssue, ImportItem } from "./api";
@@ -106,13 +107,30 @@ export function ImportItems({
   onSelect: (keys: string[], on: boolean) => void;
 }) {
   const [open, setOpen] = useState<string | null>(null);
+  const table = useDataTable(items, {
+    search: (i) => [i.name, i.summary, i.key, (i.issues ?? []).map((x) => x.message)],
+    filters: [
+      { key: "status", label: "Status", value: (i) => i.status, labelOf: (s) => statusOf(s).label, kind: "chips" },
+      { key: "issues", label: "Issues", value: (i) => [...new Set((i.issues ?? []).map((x) => x.severity))], options: [{ value: "blocking", label: "Blocking" }, { value: "warning", label: "Warning" }, { value: "info", label: "Info" }] },
+    ],
+    sorts: {
+      name: (i) => i.name,
+      status: (i) => statusOf(i.status).label,
+      enabled: (i) => (i.enabled ? 0 : 1),
+      issues: { value: (i) => i.issues?.length ?? 0, desc: true },
+    },
+  });
   if (items.length === 0) return <p className="rounded-xl border border-dashed border-line px-3 py-6 text-center text-sm text-muted">No items.</p>;
 
-  const selectable = items.filter((i) => i.status === "new").map((i) => i.key);
+  // "Select all" acts on the new items the search and filters show.
+  const selectable = table.rows.filter((i) => i.status === "new").map((i) => i.key);
   const chosen = selectable.filter((k) => selected.has(k)).length;
   const all = chosen > 0 && chosen === selectable.length ? true : chosen > 0 ? "indeterminate" : false;
 
   return (
+    <>
+    {items.length > 5 && <DataTableToolbar table={table} label="Search the items" placeholder="Search name, summary or issue" />}
+    {table.empty ? <NoMatch table={table} what="items" /> : (
     <Table>
       <THead>
         <tr>
@@ -124,15 +142,18 @@ export function ImportItems({
               aria-label="Select all new items in this list"
             />
           </TH>
-          <TH>Name</TH>
+          <SortTH table={table} sortKey="name">Name</SortTH>
           <TH className="hidden md:table-cell">Summary</TH>
-          <TH>Status</TH>
-          <TH className="hidden lg:table-cell">In NPM</TH>
-          <TH className="hidden sm:table-cell">Issues</TH>
+          <SortTH table={table} sortKey="status">Status</SortTH>
+          <SortTH table={table} sortKey="enabled" className="hidden lg:table-cell">In NPM</SortTH>
+          <SortTH table={table} sortKey="issues" className="hidden sm:table-cell">Issues</SortTH>
         </tr>
       </THead>
       <TBody>
-        {items.map((it) => {
+        <DataTableRows
+          table={table}
+          colSpan={6}
+          row={(it) => {
           const expanded = open === it.key;
           const st = statusOf(it.status);
           const id = `import-item-${it.key.replace(/[^\w-]/g, "-")}`;
@@ -187,8 +208,11 @@ export function ImportItems({
               )}
             </Fragment>
           );
-        })}
+          }}
+        />
       </TBody>
     </Table>
+    )}
+    </>
   );
 }

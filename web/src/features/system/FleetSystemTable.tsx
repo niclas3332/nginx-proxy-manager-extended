@@ -2,6 +2,7 @@ import { useNavigate } from "react-router";
 import { QueryState } from "../../components/QueryState";
 import { Badge } from "../../components/ui/badge";
 import { Card } from "../../components/ui/card";
+import { DataTableRows, DataTableToolbar, NoMatch, SortTH, useDataTable } from "../../components/ui/data-table";
 import { Table, TBody, TD, TH, THead, TR } from "../../components/ui/table";
 import { cn } from "../../lib/cn";
 import { formatRelative } from "../../lib/format";
@@ -39,29 +40,53 @@ export function FleetSystemTable() {
   const byRef = new Map((status.query.data ?? []).map((x) => [x._instance, x]));
   const histByRef = new Map((history.query.data ?? []).map((x) => [x._instance, x]));
   const own = byRef.get(null)?.version;
+  const stateOf = (i: (typeof instances)[number]) => {
+    const online = i.state === "online" || i.state === "stale" || i.state === "pending" || i.state === "version_mismatch";
+    return online || i.ref === null ? "Online" : stateLabel(fleet.find(i.id)?.state ?? "offline");
+  };
+  const cur = (i: (typeof instances)[number]) => byRef.get(i.ref)?.current;
+  const table = useDataTable(instances, {
+    search: (i) => [i.name, byRef.get(i.ref)?.version],
+    filters: [{ key: "state", label: "State", value: stateOf, kind: "chips" }],
+    sorts: {
+      name: (i) => i.name,
+      version: (i) => byRef.get(i.ref)?.version ?? null,
+      state: stateOf,
+      cpu: { value: (i) => cur(i)?.cpu_percent ?? null, desc: true },
+      ram: { value: (i) => { const c = cur(i); return c ? ramPercent(c.mem_working_set, c.mem_limit, c.host_mem_total) : null; }, desc: true },
+      disk: { value: (i) => { const c = cur(i); return c ? percentOf(c.disk_used, c.disk_used + c.disk_free) : null; }, desc: true },
+      rps: { value: (i) => { const c = cur(i); return c && c.nginx_req_per_sec >= 0 ? c.nginx_req_per_sec : null; }, desc: true },
+    },
+    url: true,
+  });
   return (
     <QueryState query={status.query} isEmpty={() => instances.length === 0} empty={<p className="text-sm text-muted">No instances.</p>}>
       {() => (
+        <>
+        {instances.length > 3 && <DataTableToolbar table={table} label="Search instances" placeholder="Search name or version" />}
+        {table.empty ? <NoMatch table={table} what="instances" /> : (
         <Card className="overflow-x-auto">
           <Table>
             <THead>
               <TR>
-                <TH>Instance</TH>
-                <TH>Version</TH>
-                <TH>State</TH>
-                <TH>CPU</TH>
+                <SortTH table={table} sortKey="name">Instance</SortTH>
+                <SortTH table={table} sortKey="version">Version</SortTH>
+                <SortTH table={table} sortKey="state">State</SortTH>
+                <SortTH table={table} sortKey="cpu">CPU</SortTH>
                 <TH>CPU, 1 h</TH>
-                <TH>RAM</TH>
-                <TH>Disk</TH>
-                <TH>Requests/s</TH>
+                <SortTH table={table} sortKey="ram">RAM</SortTH>
+                <SortTH table={table} sortKey="disk">Disk</SortTH>
+                <SortTH table={table} sortKey="rps">Requests/s</SortTH>
                 <TH>Last seen</TH>
               </TR>
             </THead>
             <TBody>
-              {instances.map((i) => {
+              <DataTableRows
+                table={table}
+                colSpan={9}
+                row={(i) => {
                 const item = byRef.get(i.ref);
                 const c = item?.current;
-                const online = i.state === "online" || i.state === "stale" || i.state === "pending" || i.state === "version_mismatch";
                 const lastSeen = i.ref === null ? null : fleet.find(i.id)?.last_seen_at;
                 const spark = (histByRef.get(i.ref)?.samples ?? []).map((x) => x.cpu_percent);
                 const go = () => navigate(i.ref === null ? "/system?instance=local" : `/i/${encodeURIComponent(i.ref)}/system`);
@@ -82,7 +107,7 @@ export function FleetSystemTable() {
                     </TD>
                     <TD>
                       <Badge tone={stateTone(i.ref === null ? "online" : (fleet.find(i.id)?.state ?? "offline"))} dot>
-                        {online || i.ref === null ? "Online" : stateLabel(fleet.find(i.id)?.state ?? "offline")}
+                        {stateOf(i)}
                       </Badge>
                     </TD>
                     <TD>{c ? <Pct value={c.cpu_percent} /> : "—"}</TD>
@@ -95,10 +120,13 @@ export function FleetSystemTable() {
                     <TD className="text-muted">{c ? "now" : lastSeen ? formatRelative(lastSeen) : (i.error ?? "—")}</TD>
                   </TR>
                 );
-              })}
+                }}
+              />
             </TBody>
           </Table>
         </Card>
+        )}
+        </>
       )}
     </QueryState>
   );

@@ -6,6 +6,7 @@ import { ProblemAlert } from "../../components/ProblemAlert";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { SkeletonRows } from "../../components/ui/skeleton";
+import { SortTH, useDataTable } from "../../components/ui/data-table";
 import { Table, TBody, TD, TH, THead, TR } from "../../components/ui/table";
 import { cn } from "../../lib/cn";
 import { formatBytes, formatDateTime, formatNumber } from "../../lib/format";
@@ -88,19 +89,35 @@ function Rows({
   showInstance: boolean;
   blocks: BlockIndex;
 }) {
+  // The filters above ask the server; the column headers sort the loaded requests (newest first by default).
+  const table = useDataTable(rows, {
+    sorts: {
+      time: { value: (r) => r.ts, desc: true },
+      instance: (r) => r._instanceName ?? "",
+      domain: (r) => r.domain,
+      request: (r) => r.path,
+      status: (r) => r.status,
+      taken: { value: (r) => (r.long_lived ? null : r.request_ms), desc: true },
+      sent: { value: (r) => r.bytes_out, desc: true },
+      ip: (r) => r.ip || null,
+      country: (r) => r.country || null,
+    },
+    // No URL sync: useAnalyticsState rewrites the URL to its canonical form, which would drop the table's parameters.
+    initial: { sort: { key: "time", dir: "desc" } },
+  });
   return (
     <Table>
       <THead>
         <tr>
-          <TH>Time</TH>
-          {showInstance && <TH>Instance</TH>}
-          <TH>Domain</TH>
-          <TH>Request</TH>
-          <TH>Status</TH>
-          <TH className="text-right">Time taken</TH>
-          <TH className="hidden text-right sm:table-cell">Sent</TH>
-          <TH>IP address</TH>
-          <TH>Country</TH>
+          <SortTH table={table} sortKey="time">Time</SortTH>
+          {showInstance && <SortTH table={table} sortKey="instance">Instance</SortTH>}
+          <SortTH table={table} sortKey="domain">Domain</SortTH>
+          <SortTH table={table} sortKey="request">Request</SortTH>
+          <SortTH table={table} sortKey="status">Status</SortTH>
+          <SortTH table={table} sortKey="taken" className="text-right">Time taken</SortTH>
+          <SortTH table={table} sortKey="sent" className="hidden text-right sm:table-cell">Sent</SortTH>
+          <SortTH table={table} sortKey="ip">IP address</SortTH>
+          <SortTH table={table} sortKey="country">Country</SortTH>
           <TH className="hidden md:table-cell">Browser, OS, device</TH>
           <TH className="hidden xl:table-cell">Referrer</TH>
           <TH className="w-9">
@@ -109,7 +126,7 @@ function Rows({
         </tr>
       </THead>
       <TBody>
-        {rows.map((r) => (
+        {table.rows.map((r) => (
           <TR key={rowKey(r as Row & { id: number; _instance: string | null; _instanceName: string })}>
             <TD className="whitespace-nowrap">
               <button

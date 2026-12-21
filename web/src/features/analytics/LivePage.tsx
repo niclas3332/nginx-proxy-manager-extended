@@ -6,7 +6,8 @@ import { PageHeader } from "../../components/PageHeader";
 import { ProblemAlert } from "../../components/ProblemAlert";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
-import { Table, TBody, TD, TH, THead, TR } from "../../components/ui/table";
+import { SortTH, useDataTable } from "../../components/ui/data-table";
+import { Table, TBody, TD, THead, TR } from "../../components/ui/table";
 import { cn } from "../../lib/cn";
 import { formatNumber } from "../../lib/format";
 import { useCan } from "../auth/useMe";
@@ -185,6 +186,14 @@ function LimitedTable({ rows, showInstance }: { rows: FleetRequest[]; showInstan
     }
     return [...m.entries()].sort((a, b) => b[1].rate + b[1].conn - (a[1].rate + a[1].conn));
   }, [rows]);
+  const table = useDataTable(list, {
+    sorts: {
+      domain: ([, e]) => e.domain,
+      instance: ([, e]) => e.instance,
+      rate: { value: ([, e]) => e.rate, desc: true },
+      conn: { value: ([, e]) => e.conn, desc: true },
+    },
+  });
   if (list.length === 0) return null;
   return (
     <section aria-labelledby="limited-title" className="space-y-2">
@@ -194,14 +203,14 @@ function LimitedTable({ rows, showInstance }: { rows: FleetRequest[]; showInstan
       <Table>
         <THead>
           <tr>
-            <TH>Domain</TH>
-            {showInstance && <TH>Instance</TH>}
-            <TH className="text-right">Rate limited (429)</TH>
-            <TH className="text-right">Upstream full (503)</TH>
+            <SortTH table={table} sortKey="domain">Domain</SortTH>
+            {showInstance && <SortTH table={table} sortKey="instance">Instance</SortTH>}
+            <SortTH table={table} sortKey="rate" className="text-right">Rate limited (429)</SortTH>
+            <SortTH table={table} sortKey="conn" className="text-right">Upstream full (503)</SortTH>
           </tr>
         </THead>
         <TBody>
-          {list.map(([k, e]) => (
+          {table.rows.map(([k, e]) => (
             <TR key={k}>
               <TD className="max-w-64 truncate font-mono text-[13px]">{e.domain}</TD>
               {showInstance && <TD className="max-w-32 truncate text-[13px]">{e.instance}</TD>}
