@@ -84,15 +84,26 @@ export function NewOnInstanceButton({ to, label, icon = <Plus aria-hidden /> }: 
 
 /**
  * "Runs on" select of create dialogs. Shown only on a controller with All selected (otherwise the dialog runs on the
- * selected instance, see useDefaultRunsOn); value null = this instance.
+ * selected instance, see useDefaultRunsOn); value null = this instance. label and help replace the texts (an export
+ * asks "Export from").
  */
-export function RunsOnField({ value, onChange }: { value: InstanceRef; onChange: (v: InstanceRef) => void }) {
+export function RunsOnField({
+  value,
+  onChange,
+  label = "Runs on",
+  help = "Instances that are offline or run another npme version are not listed.",
+}: {
+  value: InstanceRef;
+  onChange: (v: InstanceRef) => void;
+  label?: string;
+  help?: string;
+}) {
   const fleet = useFleetInstances();
   const sel = useSelection();
   const targets = useRunsOnTargets();
   if (!fleet.isController || sel.value !== "all") return null;
   return (
-    <FormField label="Runs on" help="Instances that are offline or run another npme version are not listed.">
+    <FormField label={label} help={help}>
       <Select
         value={value ?? "local"}
         onValueChange={(v) => onChange(v === "local" ? null : v)}

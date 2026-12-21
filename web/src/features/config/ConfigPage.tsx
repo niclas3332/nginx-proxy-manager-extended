@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useId, useState, type ReactNode } from "react";
 import type { Problem } from "../../api/client";
 import { FormField } from "../../components/FormField";
 import { PageHeader } from "../../components/PageHeader";
@@ -14,8 +14,9 @@ import { formatBytes } from "../../lib/format";
 import { toProblem } from "../../lib/problem";
 import { savedButNotLoaded } from "../../lib/useDryRunSave";
 import { useCan } from "../auth/useMe";
-import { InstanceProvider, useInstance } from "../fleet/instance";
+import { InstanceProvider, useInstance, type InstanceRef } from "../fleet/instance";
 import { selectionRef, useFleetInstances, useSelection } from "../fleet/lists";
+import { RunsOnField } from "../fleet/RunsOn";
 import { useHosts } from "../hosts/api";
 import { downloadYaml, exportConfig, importConfig, maxYamlBytes, type ConfigExport, type ConfigImportResult } from "./api";
 import { ImportPlan } from "./ImportPlan";
@@ -28,7 +29,7 @@ function today(): string {
   return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}`;
 }
 
-function ExportCard() {
+function ExportCard({ picker }: { picker: ReactNode }) {
   const can = useCan();
   const inst = useInstance();
   const hosts = useHosts();
@@ -65,6 +66,7 @@ function ExportCard() {
         description="Hosts of the kinds proxy, redirect, 404 and stream with the networks, proxy profiles, access lists, DNS credentials and certificates they use, plus sites, apps, git sources, notifications, uptime monitors, status pages and settings, as one YAML file. Secrets of sites, apps, git sources, notification channels and settings are never exported; the admin port access is never part of the file."
       />
       <CardContent className="space-y-4">
+        {picker}
         <FormField label="What to export">
           <Select
             id={scopeId}
@@ -136,7 +138,7 @@ function ExportCard() {
   );
 }
 
-function ImportCard() {
+function ImportCard({ picker }: { picker: ReactNode }) {
   const inst = useInstance();
   const fileId = useId();
   const [text, setText] = useState("");
@@ -208,6 +210,7 @@ function ImportCard() {
         description="Checks a YAML file from the export first and shows what would be created or changed. Nothing is saved until you apply it."
       />
       <CardContent className="space-y-4">
+        {picker}
         <div>
           <label htmlFor={fileId} className="mb-1.5 block text-sm font-medium">
             YAML file
@@ -259,23 +262,45 @@ function ConfigContent() {
   const sel = useSelection();
   const fleet = useFleetInstances();
   const ref = selectionRef(sel.value) ?? null;
+  // Under All on a controller each card asks for its instance (RunsOnField renders only then).
+  const all = fleet.isController && sel.value === "all";
+  const [from, setFrom] = useState<InstanceRef>(null);
+  const [into, setInto] = useState<InstanceRef>(null);
+  const exportRef = all ? from : ref;
+  const importRef = all ? into : ref;
   return (
     <>
       <PageHeader
         title="Export and import"
         description="Move hosts with their certificates, access lists, networks and profiles, plus sites, apps, git sources, notifications, uptime and settings between instances, or keep them in version control."
       />
-      {fleet.isController && sel.value === "all" && (
-        <p role="status" className="mb-4 rounded-lg border border-line bg-raised px-3.5 py-2.5 text-[13px]">
-          The export is that of {fleet.localName}. Pick another instance in the selector to export its configuration.
-        </p>
-      )}
       <div className="space-y-6">
-        <InstanceProvider value={ref}>
-          <ExportCard />
+        <InstanceProvider value={exportRef}>
+          {/* A new instance gets a fresh card: its hosts and rights differ. */}
+          <ExportCard
+            key={exportRef ?? "local"}
+            picker={
+              <RunsOnField
+                value={from}
+                onChange={setFrom}
+                label="Export from"
+                help="The instance whose configuration goes into the file. Instances that are offline or run another npme version are not listed."
+              />
+            }
+          />
         </InstanceProvider>
-        <InstanceProvider value={ref}>
-          <ImportCard />
+        <InstanceProvider value={importRef}>
+          <ImportCard
+            key={importRef ?? "local"}
+            picker={
+              <RunsOnField
+                value={into}
+                onChange={setInto}
+                label="Import into"
+                help="The instance that gets the objects of the file. Instances that are offline or run another npme version are not listed."
+              />
+            }
+          />
         </InstanceProvider>
       </div>
     </>
