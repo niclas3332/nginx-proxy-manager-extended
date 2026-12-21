@@ -375,7 +375,11 @@ export function MonitorsTab() {
                 action={
                   <Button
                     variant="secondary"
-                    onClick={() => setParams({ state: "all", ...(group !== "none" && { group }) }, { replace: true })}
+                    // Keeps the selected instance (?instance=).
+                    onClick={() => {
+                      const instance = params.get("instance");
+                      setParams({ state: "all", ...(group !== "none" && { group }), ...(instance && { instance }) }, { replace: true });
+                    }}
                   >
                     Show all monitors
                   </Button>

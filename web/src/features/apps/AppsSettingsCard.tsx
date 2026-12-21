@@ -14,7 +14,7 @@ import { toast } from "../../components/ui/toast";
 import { fieldErrors, toProblem } from "../../lib/problem";
 import { StaleNote, useStaleGuard } from "../../lib/useStaleGuard";
 import { useCan } from "../auth/useMe";
-import { useInstance } from "../fleet/instance";
+import { listPath, useInstance, useListPath } from "../fleet/instance";
 import { saveAppsSettings, useAppsSettings, useAppsSystem, type AppsSettings, type AppsSystem } from "./api";
 import { ContainerMemory } from "./AppsCard";
 
@@ -104,7 +104,7 @@ function SettingsForm({ saved, system, readOnly }: { saved: AppsSettings; system
           ) : (
             <>
               Apps cannot run on this instance, so these settings cannot be changed.{" "}
-              <Link to="/apps" className="text-accent underline-offset-2 hover:underline">
+              <Link to={listPath(inst, "/apps")} className="text-accent underline-offset-2 hover:underline">
                 Why
               </Link>
             </>
@@ -136,6 +136,8 @@ function SettingsForm({ saved, system, readOnly }: { saved: AppsSettings; system
 /** Apps settings on the Settings page: the container memory guard and the build timeout; hidden while apps are off. */
 export function AppsSettingsCard() {
   const can = useCan();
+  // The Apps page of the instance these settings belong to (Settings with another instance selected).
+  const apps = useListPath()("/apps");
   const system = useAppsSystem();
   const enabled = system.data?.enabled ?? false;
   const settings = useAppsSettings(enabled);
@@ -147,7 +149,7 @@ export function AppsSettingsCard() {
         <CardContent className="space-y-2 text-sm">
           <p>
             Set <span className="font-mono">NPME_APPS=on</span> (and the four container capabilities) to run Node.js and PHP apps. The{" "}
-            <Link to="/apps" className="font-medium text-accent hover:underline">
+            <Link to={apps} className="font-medium text-accent hover:underline">
               Apps page
             </Link>{" "}
             shows the exact steps.

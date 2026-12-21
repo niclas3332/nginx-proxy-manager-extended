@@ -1,4 +1,3 @@
-import { useQueryClient } from "@tanstack/react-query";
 import { ArrowDownToLine, Download } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { qk } from "../../api/keys";
@@ -8,7 +7,7 @@ import { Switch } from "../../components/ui/switch";
 import { toast } from "../../components/ui/toast";
 import { cn } from "../../lib/cn";
 import { toProblem } from "../../lib/problem";
-import { instanceUrl, useInstance } from "../fleet/instance";
+import { instanceUrl, invalidateFor, useInstance } from "../fleet/instance";
 import { fetchLogText, logProbe } from "./api";
 import { appendLines, type Line } from "./log";
 
@@ -39,7 +38,6 @@ function parseLine(data: string): Line | null {
  * refreshes the build.
  */
 function useBuildLog(buildId: string) {
-  const qc = useQueryClient();
   const inst = useInstance();
   const [lines, setLines] = useState<Line[]>([]);
   const [state, setState] = useState<
@@ -98,7 +96,8 @@ function useBuildLog(buildId: string) {
         source.close();
         es = null;
         setState("done");
-        void qc.invalidateQueries({ queryKey: qk.buildsAll });
+        // The build of its instance (another one lives under ["i", id, …]) and the merged lists.
+        void invalidateFor(inst, qk.buildsAll);
       });
       source.onerror = () => {
         if (stopped || es !== source) return;
@@ -126,7 +125,7 @@ function useBuildLog(buildId: string) {
       es?.close();
       window.clearTimeout(timer);
     };
-  }, [buildId, qc, inst]);
+  }, [buildId, inst]);
 
   return { lines, state, dropped };
 }
