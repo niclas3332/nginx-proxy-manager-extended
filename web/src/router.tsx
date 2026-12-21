@@ -87,6 +87,7 @@ export const router = createBrowserRouter(
         { path: "hosts", lazy: page(() => import("./features/hosts/HostsPage"), (m) => m.HostsPage) },
         { path: "access-lists", lazy: page(() => import("./features/access-lists/AccessListsPage"), (m) => m.AccessListsPage) },
         { path: "networks", lazy: page(() => import("./features/networks/NetworksPage"), (m) => m.NetworksPage) },
+        { path: "dns", lazy: page(() => import("./features/dns/DNSPage"), (m) => m.DNSPage) },
         { path: "proxy-profiles", lazy: page(() => import("./features/proxy-profiles/ProxyProfilesPage"), (m) => m.ProxyProfilesPage) },
         { path: "blocked-ips", lazy: page(() => import("./features/scanner/BlockedIPsPage"), (m) => m.BlockedIPsPage) },
         { path: "rules", lazy: page(() => import("./features/rules/RulesPage"), (m) => m.RulesPage) },

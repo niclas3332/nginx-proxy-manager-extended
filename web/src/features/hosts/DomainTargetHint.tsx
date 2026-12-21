@@ -4,6 +4,7 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { CircleAlert, CircleCheck, CircleDashed, CircleX, Cloud, LoaderCircle, Plus } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
+import { Link } from "react-router";
 import { clientFor, unwrap } from "../../api/client";
 import { CopyButton } from "../../components/CopyButton";
 import { Button } from "../../components/ui/button";
@@ -12,6 +13,7 @@ import { toast } from "../../components/ui/toast";
 import { cn } from "../../lib/cn";
 import { toProblem } from "../../lib/problem";
 import { useCan } from "../auth/useMe";
+import { refreshDNS } from "../dns/api";
 import { DNSCredentialDialog } from "../dns-credentials/DNSCredentialDialog";
 import { useDNSCredentials, useDNSProviders, type DNSCredential } from "../dns-credentials/api";
 import { credentialOptions, fleetCredentialOptions } from "../dns-credentials/options";
@@ -64,7 +66,7 @@ function LinkCloudflare({ linkedIds }: { linkedIds: string[] }) {
       const p = toProblem(e);
       toast({ title: "Cloudflare credential not linked", description: [p.detail, p.hint].filter(Boolean).join(" "), tone: "danger" });
     },
-    onSettled: () => Promise.all([invalidateFor(inst, keySettings), invalidateFor(inst, keyCheck)]),
+    onSettled: () => Promise.all([invalidateFor(inst, keySettings), invalidateFor(inst, keyCheck), refreshDNS(inst)]),
   });
   if (!can("settings:write"))
     return <p className="text-muted">Linking a Cloudflare credential needs the settings:write permission.</p>;
@@ -122,13 +124,13 @@ function LinkedCloudflare({ links }: { links: { id: string; name: string; missin
         }),
       ),
     onError: (e) => toast({ title: "Not unlinked", description: toProblem(e).detail, tone: "danger" }),
-    onSettled: () => Promise.all([invalidateFor(inst, keySettings), invalidateFor(inst, keyCheck)]),
+    onSettled: () => Promise.all([invalidateFor(inst, keySettings), invalidateFor(inst, keyCheck), refreshDNS(inst)]),
   });
   return (
     <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-muted">
       <Cloud className="size-4 shrink-0" aria-hidden />
       <span>
-        Cloudflare zones are read with{" "}
+        Cloudflare zones are checked and managed (<Link to="/dns" className="text-accent hover:underline">DNS</Link>) with{" "}
         {links.map((l, i) => (
           <span key={l.id}>
             {i > 0 && ", "}
@@ -261,7 +263,7 @@ export function DomainTargetHint({ domains }: { domains: string[] }) {
             <Cloud className="mt-0.5 size-4 shrink-0 text-accent" aria-hidden />
             <span>
               Your DNS is at Cloudflare ({cfZones.join(", ")}) — link a Cloudflare credential to check proxied records exactly. npme then reads the
-              zone's records through the Cloudflare API (read-only).
+              zone's records through the Cloudflare API and can set the host's records for you (DNS management).
             </span>
           </p>
           <LinkCloudflare linkedIds={[]} />

@@ -38,6 +38,7 @@ import { sitesQuery, type Site } from "../sites/api";
 import { monitorsQuery } from "../uptime/api";
 import { worstState, type Monitor, type UptimeState } from "../uptime/model";
 import { StateDot, stateLabel as uptimeLabel } from "../uptime/StateBadge";
+import { useHostDNSCleanup } from "./HostDNSDelete";
 import { hostsQuery, useDeleteHost, useSetHostEnabled, type Host } from "./api";
 import { hostLinkIcons, useHostLinks } from "./HostLinks";
 import { kindMeta } from "./kinds";
@@ -433,6 +434,7 @@ export function HostsPage() {
   // The dialogs sit outside the row providers, so they get the instance of the host they act on.
   const [deleting, setDeleting] = useState<Row | null>(null);
   const del = useDeleteHost(deleting ? deleting._instance : null);
+  const dnsCleanup = useHostDNSCleanup(deleting?.id);
   const [disablingAdmin, setDisablingAdmin] = useState<Row | null>(null);
   const disable = useSetHostEnabled(disablingAdmin ? disablingAdmin._instance : null);
 
@@ -645,8 +647,11 @@ export function HostsPage() {
           if (!deleting) return;
           await del.mutateAsync(deleting.id);
           toast({ title: "Host deleted", description: deleting.name });
+          await dnsCleanup.run();
         }}
-      />
+      >
+        {dnsCleanup.node}
+      </ConfirmDialog>
       <ConfirmDialog
         open={disablingAdmin !== null}
         onOpenChange={(o) => {

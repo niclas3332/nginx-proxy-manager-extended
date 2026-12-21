@@ -3,11 +3,12 @@ import { FormField } from "../../../components/FormField";
 import { ListInput } from "../../../components/ListInput";
 import { Input } from "../../../components/ui/input";
 import { DomainTargetHint } from "../DomainTargetHint";
+import { HostDNSRecords } from "../HostDNSRecords";
 import { hasDeployEndpoint } from "../model";
 import { DeployEndpointField } from "./DeployEndpointField";
 import { errorOf, Section, type HostFormApi } from "./fields";
 
-export function GeneralSection({ form }: { form: HostFormApi }) {
+export function GeneralSection({ form, hostId }: { form: HostFormApi; hostId?: string }) {
   const kind = form.watch("kind");
   return (
     <Section title="General">
@@ -52,6 +53,7 @@ export function GeneralSection({ form }: { form: HostFormApi }) {
         />
       )}
       {kind !== "stream" && <DomainTargetHint domains={form.watch("domains")} />}
+      {kind !== "stream" && <HostDNSRecords form={form} hostId={hostId} />}
       {hasDeployEndpoint(kind) && <DeployEndpointField form={form} />}
     </Section>
   );

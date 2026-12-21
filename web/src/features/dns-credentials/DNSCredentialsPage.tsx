@@ -22,6 +22,7 @@ import { SharedBadge } from "../fleet/ShareCard";
 import { rowKey, useFleetInstances, useMergedList, useSelection, type Tagged } from "../fleet/lists";
 import { dnsCredentialsQuery, useDeleteDNSCredential, useDNSProviders, type DNSCredential } from "./api";
 import { CheckBadge, CheckSummary, TestCredentialDialog } from "./CredentialCheck";
+import { DNSManagementSwitch } from "../dns/DNSManagementSwitch";
 import { DNSCredentialDialog } from "./DNSCredentialDialog";
 import { MoveCertificatesDialog } from "./MoveCertificatesDialog";
 
@@ -265,7 +266,10 @@ export function DNSCredentialsPage() {
                             <InstancesCell entry={e} total={g.total} />
                           </TD>
                         )}
-                        <TD className="hidden sm:table-cell">{providerName(c.provider)}</TD>
+                        <TD className="hidden sm:table-cell">
+                          {providerName(c.provider)}
+                          {c.provider === "cloudflare" && <DNSManagementSwitch credential={c} instance={c._instance} readOnly={readOnly} />}
+                        </TD>
                         <TD className="max-w-64">
                           <span className="lg:hidden">
                             <CheckBadge check={c.check} />

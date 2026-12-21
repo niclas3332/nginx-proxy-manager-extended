@@ -51,6 +51,7 @@ import {
 import { AccessSection } from "./sections/AccessSection";
 import { AppSection } from "./sections/AppSection";
 import { GeneralSection } from "./sections/GeneralSection";
+import { applyHostDNS } from "./HostDNSRecords";
 import { HoneypotFields } from "./sections/HoneypotFields";
 import { LimitsSection } from "./sections/LimitsSection";
 import { LocationsSection } from "./sections/LocationsSection";
@@ -417,6 +418,7 @@ export function HostForm({
             title: "Certificate ordered",
             description: `Let's Encrypt issues "${order.name}" in the background. The host uses HTTPS once it is issued.`,
           });
+        void applyHostDNS(form, r.host.id);
         // certificate_mismatch: saved, but browsers will show a certificate error for some domains
         for (const w of r.warnings ?? [])
           toast({ title: "Check the certificate", description: w.message, tone: "danger" });
@@ -477,7 +479,7 @@ export function HostForm({
       )}
       {/* A disabled fieldset disables every input, switch, select and button inside it. */}
       <fieldset disabled={!canWrite} className="min-w-0 space-y-5">
-        <GeneralSection form={form} />
+        <GeneralSection form={form} hostId={id} />
         {k === "proxy" && <ProxySection form={form} />}
         {k === "proxy" && (
           <LocationsSection form={form} canSnippets={canSnippets} />

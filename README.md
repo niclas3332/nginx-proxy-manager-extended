@@ -222,7 +222,7 @@ nginx reaches the admin server through a unix socket in `NPME_RUN_DIR`. This onl
 
 npme can keep the DNS records of your domains at Cloudflare: the **DNS** page (Routing → DNS) lists the zones and records, and the host form creates the record of a new host on Save. Other DNS providers may follow; until then only DNS credentials with provider `cloudflare` work.
 
-**Turn it on per DNS credential.** npme never uses a DNS credential for DNS management by itself: switch on **Use for DNS management** on the credential (DNS credentials page, the credential dialog, or the DNS page). The token needs the permissions Zone → Zone → Read and Zone → DNS → Edit; npme lists the zones once to check it. With the fleet, the switch is per instance (also on a copy the controller shares).
+**Turn it on per DNS credential.** npme never uses a DNS credential for DNS management by itself: switch on **DNS management** for the credential (DNS credentials page, DNS page, or **Link** in the DNS check of the host form; it is one link per credential, used for both the DNS check and DNS management). The token needs the permissions Zone → Zone → Read and Zone → DNS → Edit; npme lists the zones once to check it. With the fleet, the switch is per instance (also on a copy the controller shares).
 
 **DNS page.** One table of every record of every zone (A, AAAA, CNAME, TXT, MX and all other types; npme edits A, AAAA, CNAME and TXT): search, filter by type, proxied, created by npme and Cloudflare Tunnel, sort, group by zone. Add, edit and delete records, and switch Cloudflare's proxy (the orange cloud) on and off right in the row. Under **All** the page shows the zones of every instance; a zone that several instances reach through a shared credential is shown once.
 

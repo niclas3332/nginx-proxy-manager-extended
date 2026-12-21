@@ -20,6 +20,7 @@ import {
   LogOut,
   Menu,
   Network,
+  Globe2,
   ScrollText,
   Settings,
   ShieldAlert,
@@ -90,6 +91,7 @@ const nav: { group: string; items: NavItem[] }[] = [
       { to: "/hosts", label: "Hosts", icon: Globe },
       { to: "/access-lists", label: "Access lists", icon: UsersRound },
       { to: "/networks", label: "Networks", icon: Network },
+      { to: "/dns", label: "DNS", icon: Globe2 },
       {
         to: "/proxy-profiles",
         label: "Proxy profiles",
