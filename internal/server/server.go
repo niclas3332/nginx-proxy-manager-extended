@@ -496,6 +496,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		log.Error("fleet: the shared blocking rules cannot be read; this instance uses its own rules until the next sync", "error", err)
 	} else if rules != nil {
 		scan.SetFleetRulesFrom(rules, controller)
+		svc.SetFleetResponses(rules.Responses, controller) // the fleet default of the block responses (nil from an older controller)
 	}
 	if uaFile != nil {
 		scan.SetOnUserAgents(uaFile.Set) // Load and every later change hand the effective patterns to the file
@@ -538,6 +539,11 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	// the global DoS defaults of this start (rule request_rate) are part of the first render; later changes (a local
 	// save, the fleet's rules, an override) re-render through runLimits
 	svc.InitLimits(scan.EffectiveSettings().RequestRate.Limits())
+	// the answers to blocked addresses and limited requests (instance setting); a new fleet default re-renders through
+	// RunResponses
+	if err := svc.LoadResponses(ctx); err != nil {
+		log.Error("block responses: the stored setting cannot be read; the defaults apply", "error", err)
+	}
 	limitsChanged := make(chan struct{}, 1)
 	scan.SetOnLimits(func(scanner.RateRule) {
 		select {
@@ -860,6 +866,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		bg.Go(func() { rlExempt.Run(bgCtx) }) // exempt file writes and reloads, every 10 s at most
 	}
 	bg.Go(func() { runLimits(bgCtx, limitsChanged, scan, svc, log) })
+	bg.Go(func() { svc.RunResponses(bgCtx) })
 	storeWG.Go(func() { accessLogFile.Run(storeCtx) }) // after the access log reader: the queued lines are written out
 	anWG.Go(func() { an.Run(anCtx) })
 	storeWG.Go(func() { errs.RunStore(storeCtx) })

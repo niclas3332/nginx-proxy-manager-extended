@@ -99,25 +99,25 @@ map ${{.Var}} ${{.RootVar}} {
 {{- if .BlockDir}}
     if (-f {{.BlockDir}}/$remote_addr) {
         set $npme_blk scanner;
-        return 444;
+        {{$.Blocked.Return}}
     }
 {{- end}}
 {{- with .CrowdSecBlockDir}}
     if (-f {{.}}/$remote_addr) {
         set $npme_blk crowdsec;
-        return 444;
+        {{$.Blocked.Return}}
     }
 {{- end}}
 {{- if .BlockNet}}
     if ($npme_block_net) {
         set $npme_blk $npme_block_net;
-        return 444;
+        {{$.Blocked.Return}}
     }
 {{- end}}
 {{- if .UABlock}}
     if ($npme_ua_hit) {
         set $npme_blk ua;
-        return 444;
+        {{$.Blocked.Return}}
     }
 {{- end}}
 {{- with .TLS}}
@@ -247,5 +247,109 @@ map ${{.Var}} ${{.RootVar}} {
 
     # custom snippet
 {{.Snippet}}
+{{- end}}
+{{- end}}
+
+{{define "pageguard"}}
+{{- if .PageGuard}}
+    # a page from a static site is served by an internal redirect (error_page), which runs the rewrite lines of this
+    # server again: that pass skips them, so the block result and the requested path of the first pass stay. A request
+    # for such a path from outside runs them ($npme_page_seen is set by the first pass only).
+    if ($npme_page_pass) {
+        break;
+    }
+    set $npme_page_seen 1;
+    set $npme_page_uri $uri;
+{{- end}}
+{{- end}}
+
+{{define "pages"}}
+{{- template "blockedloc" .Blocked}}
+{{- with .Limited}}{{template "limitedloc" .}}{{end}}
+{{- end}}
+
+{{define "blockedloc"}}
+{{- if eq .Kind "status"}}
+
+    # the answer to a blocked address: the block checks rewrite to this location
+    location = /.npme-blocked {
+        internal;
+        default_type text/html;
+{{- if .Page}}
+        return {{.Status}} "{{.Page}}";
+{{- else}}
+        set $npme_empty "";
+        return {{.Status}} $npme_empty;
+{{- end}}
+    }
+{{- else if eq .Kind "site"}}
+
+    # the answer to a blocked address: the block checks rewrite to this location, which answers with a static site
+    location = /.npme-blocked {
+        internal;
+        error_page {{.Status}} /.npme-page-blocked;
+        return {{.Status}};
+    }
+{{- template "sitepage" .}}
+{{- end}}
+{{- end}}
+
+{{define "limitedloc"}}
+{{- if eq .Kind "status"}}
+
+    # the answer to a request the DoS limits refused (error_page above); the status stays the one nginx set
+    location @npme_limited {
+{{- if .Guard}}
+        # another 503 of this host (no app instance) keeps nginx's own page
+        if ($npme_limited = "") {
+            return 503;
+        }
+{{- end}}
+        default_type text/html;
+{{- if .Page}}
+        return {{.Status}} "{{.Page}}";
+{{- else}}
+        set $npme_empty "";
+        return {{.Status}} $npme_empty;
+{{- end}}
+    }
+{{- else if eq .Kind "site"}}
+{{- template "sitepage" .}}
+{{- end}}
+{{- end}}
+
+{{define "sitepage"}}
+
+    # a static site with the status of the answer: the requested file when the site has it, else its index.html
+    location = /.npme-page-{{.Name}} {
+        internal;
+        uninitialized_variable_warn off;
+        allow all;
+        auth_basic off;
+{{- if .AppSec}}
+        auth_request off;
+{{- end}}
+{{- if .Guard}}
+        if ($npme_limited = "") {
+            return 503;
+        }
+{{- end}}
+        root {{.Root}};
+        disable_symlinks on from=$document_root;
+        log_not_found off;
+        charset utf-8;
+        try_files $npme_page_file /index.html ={{.Status}};
+    }
+{{- end}}
+
+{{define "limitresp"}}
+{{- if eq .Kind "close"}}
+    limit_req_status 444;
+    limit_conn_status 444;
+{{- else}}
+{{- if .ReqStatus}}
+    limit_req_status {{.ReqStatus}};
+{{- end}}
+    error_page {{.Codes}} {{.ErrorTarget}};
 {{- end}}
 {{- end}}

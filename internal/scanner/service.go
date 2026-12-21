@@ -448,8 +448,9 @@ func (s *Service) Observe(r *analytics.Request) {
 		ban      bool
 		sweep    string
 	)
-	if r.Status == 444 {
-		// only the block checks (scanner, CrowdSec, user agents) answer 444; counted also while the blocker is off
+	if r.Status == 444 || analytics.RefusedByBlock(r.Blocked) {
+		// a request the block checks (scanner, CrowdSec, user agents) refused: 444 or the block response; a 444 of a
+		// network restriction comes here too. Counted also while the blocker is off
 		s.m.ScannerBlockedRequest()
 		if !eff.Enabled || r.Blocked != analytics.BlockedUA || !eff.UserAgents.Enabled || r.UAHit == "" {
 			return

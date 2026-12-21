@@ -8,8 +8,15 @@
 {{- else}}
     geo $npme_rl_exempt { default 0; }
 {{- end}}
+{{- if .SkipBlocked}}
+    # a blocked address that gets a page from a static site reaches the limits (an internal redirect): never limited
+    map "$npme_rl_exempt:$npme_blk" $npme_rl_free { "0:" 0; "0:captcha" 0; default 1; }
+    map $npme_rl_free $npme_rl_addr { 1 ""; default $binary_remote_addr; }
+    map $npme_rl_free $npme_rl_key { 1 ""; default "$binary_remote_addr$npme_hid"; }
+{{- else}}
     map $npme_rl_exempt $npme_rl_addr { 1 ""; default $binary_remote_addr; }
     map $npme_rl_exempt $npme_rl_key { 1 ""; default "$binary_remote_addr$npme_hid"; }
+{{- end}}
 {{- range .Zones}}
     limit_req_zone $npme_rl_key zone={{.Name}}:20m rate={{.Rate}}r/s;
 {{- end}}
@@ -49,6 +56,7 @@
 {{- if .ConnAddr}}
     limit_conn npme_conn_addr {{.ConnAddr}};
 {{- end}}
+{{- with .Limited}}{{template "limitresp" .}}{{end}}
 {{- end}}
 
 {{define "upstreamconn"}}

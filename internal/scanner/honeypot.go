@@ -95,7 +95,7 @@ func (s *Service) observeHoneypot(c *config, r *analytics.Request, hp honeypotIn
 	if r.Status == 421 || isACME(r.Path) {
 		return
 	}
-	if r.Status == 444 && r.Blocked != "" {
+	if analytics.RefusedByBlock(r.Blocked) {
 		s.m.ScannerBlockedRequest()
 	}
 	if r.Blocked != "" && r.Blocked != analytics.BlockedUA {

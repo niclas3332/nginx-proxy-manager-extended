@@ -202,6 +202,15 @@ type mainView struct {
 	// default server.
 	Limits        *limitsView
 	DefaultLimits serverLimits
+	// Blocked and Limited are the default server's answers (the instance setting); PageGuard and PageFile as in
+	// serverView and the $npme_page_file map of the site pages (any server serves one).
+	Blocked   respView
+	Limited   *respView
+	PageGuard bool
+	PageFile  bool
+	// DefaultPages and DefaultLimitResp are the templates "pages" and "limitresp" of the default server, indented for
+	// its place in http{}.
+	DefaultPages, DefaultLimitResp string
 }
 
 // tlsView is the HTTPS part of a server block, set only for hosts with a ready certificate.
@@ -274,11 +283,14 @@ type rateZone struct {
 
 // limitsView are the http{} directives of the DoS limits.
 type limitsView struct {
-	ExemptFile string
-	Zones      []rateZone
-	TotalRate  int // 0 = no total zone
-	ConnAddr   bool
-	ConnHost   bool
+	// SkipBlocked: a server answers blocked addresses with a site page, which runs after the limits (an internal
+	// redirect): the keys of a blocked request are empty, so it is never limited.
+	SkipBlocked bool
+	ExemptFile  string
+	Zones       []rateZone
+	TotalRate   int // 0 = no total zone
+	ConnAddr    bool
+	ConnHost    bool
 }
 
 // MaxRateZones is the most distinct request rates (the shared default and the own rates of hosts) a config holds.
@@ -318,6 +330,11 @@ type serverView struct {
 	// HID is the value of $npme_hid (the host ID; the key of the DoS limits).
 	HID string
 	serverLimits
+	// Blocked is the answer of the block checks; Limited the answer of the DoS limits (nil without a limit); PageGuard
+	// renders the page guard (the server serves a site page, see respView).
+	Blocked   respView
+	Limited   *respView
+	PageGuard bool
 }
 
 // header is one response header nginx adds.
@@ -392,10 +409,12 @@ type appView struct {
 	Preview             *previewView
 }
 
-// honeypotView is the server block of a honeypot host: Response is close (444), not_found (404) or it_works (200).
+// honeypotView is the server block of a honeypot host: Response is close (444), not_found (404), it_works (200) or
+// site (Page: a static site with its status; a site this instance does not have answers not_found).
 type honeypotView struct {
 	serverView
 	Response string
+	Page     *respView
 }
 
 // statusView is the server block of a status host: its only location proxies to the status page socket.
@@ -464,16 +483,18 @@ func maskedCIDRs(in []string) ([]string, error) {
 }
 
 type renderer struct {
-	st       hosts.State
-	o        Options
-	acls     map[string]*hosts.AccessList
-	networks map[string]*hosts.Network
-	files    Files
-	geos     []geoView
-	h3Guard  []string     // domains of hosts without a QUIC listen
-	rates    map[int]bool // the request rates of the rendered limits (one zone each)
-	connAddr bool         // a server limits the connections per address
-	connHost bool         // a location limits the upstream concurrency
+	st        hosts.State
+	o         Options
+	acls      map[string]*hosts.AccessList
+	networks  map[string]*hosts.Network
+	files     Files
+	geos      []geoView
+	h3Guard   []string     // domains of hosts without a QUIC listen
+	rates     map[int]bool // the request rates of the rendered limits (one zone each)
+	connAddr  bool         // a server limits the connections per address
+	connHost  bool         // a location limits the upstream concurrency
+	pages     bool         // a server serves a site page ($npme_page_file)
+	blockSite bool         // a server answers blocked addresses with a site page (the limit keys skip blocked requests)
 }
 
 // Render turns the state into nginx config files. Disabled hosts are not rendered.
@@ -527,9 +548,23 @@ func Render(st hosts.State, o Options) (Files, error) {
 		mv.DefaultLimits.RateZone, mv.DefaultLimits.RateBurst = r.useRate(gl.Rate), gl.Burst
 	}
 	mv.DefaultLimits.Total, mv.DefaultLimits.TotalBurst = st.Limits.Total, st.Limits.TotalBurst
+	if o.BlockDir != "" || o.CrowdSecBlockDir != "" || o.BlockNetFile != "" || o.UABlockFile != "" {
+		mv.Blocked = r.blockedView(nil)
+	}
+	mv.Limited = r.limitedView(nil, mv.DefaultLimits)
+	mv.PageGuard = mv.Blocked.Kind == hosts.ResponseSite || (mv.Limited != nil && mv.Limited.Kind == hosts.ResponseSite)
+	if mv.DefaultPages, err = executeIndented("pages", serverView{Blocked: mv.Blocked, Limited: mv.Limited}); err != nil {
+		return nil, err
+	}
+	if mv.Limited != nil {
+		if mv.DefaultLimitResp, err = executeIndented("limitresp", *mv.Limited); err != nil {
+			return nil, err
+		}
+	}
 	if mv.Limits, err = r.limitsView(); err != nil {
 		return nil, err
 	}
+	mv.PageFile = r.pages
 	var buf bytes.Buffer
 	if err := tmpl.ExecuteTemplate(&buf, "nginx.conf.tmpl", mv); err != nil {
 		return nil, err
@@ -552,6 +587,16 @@ func (r *renderer) trustedProxies() ([]string, error) {
 		raw = append(raw, p.CIDRs...)
 	}
 	return maskedCIDRs(raw)
+}
+
+// executeIndented runs a server-level template and indents every line by four spaces (for the default servers inside
+// http{}).
+func executeIndented(name string, data any) (string, error) {
+	var buf bytes.Buffer
+	if err := tmpl.ExecuteTemplate(&buf, name, data); err != nil {
+		return "", err
+	}
+	return strings.ReplaceAll(buf.String(), "\n    ", "\n        "), nil
 }
 
 func (r *renderer) execute(name, file string, data any) error {
@@ -591,6 +636,14 @@ func (r *renderer) renderHost(h hosts.Host) error {
 		}
 		v.AppSec = r.o.AppSecSocket
 	}
+	if v.BlockDir != "" || v.CrowdSecBlockDir != "" || v.BlockNet || v.UABlock {
+		v.Blocked = r.blockedView(&h)
+		v.Blocked.AppSec = v.AppSec != ""
+	}
+	if v.Limited = r.limitedView(&h, v.serverLimits); v.Limited != nil {
+		v.Limited.AppSec = v.AppSec != ""
+	}
+	v.PageGuard = v.Blocked.Kind == hosts.ResponseSite || (v.Limited != nil && v.Limited.Kind == hosts.ResponseSite)
 	if r.o.IPv6 {
 		v.Listens = append(v.Listens, "[::]:"+strconv.Itoa(r.o.HTTPPort))
 	}
@@ -742,7 +795,10 @@ func (r *renderer) renderHost(h hosts.Host) error {
 		if v.TLS != nil {
 			v.TLS.ForceHTTPS, v.TLS.HSTS = false, ""
 		}
-		return r.execute("honeypot.conf.tmpl", "http/"+h.ID+".conf", honeypotView{serverView: v, Response: h.Honeypot.Response})
+		hv := honeypotView{serverView: v}
+		hv.Page, hv.Response = r.honeypotPage(h.Honeypot)
+		hv.PageGuard = hv.PageGuard || hv.Page != nil
+		return r.execute("honeypot.conf.tmpl", "http/"+h.ID+".conf", hv)
 	default: // dead
 		return r.execute("dead.conf.tmpl", "http/"+h.ID+".conf", v)
 	}
@@ -1146,7 +1202,7 @@ func (r *renderer) limitsView() (*limitsView, error) {
 	if len(r.rates) == 0 && total == 0 && !r.connAddr && !r.connHost {
 		return nil, nil
 	}
-	v := &limitsView{ExemptFile: r.o.RateExemptFile, TotalRate: total, ConnAddr: r.connAddr, ConnHost: r.connHost}
+	v := &limitsView{ExemptFile: r.o.RateExemptFile, TotalRate: total, ConnAddr: r.connAddr, ConnHost: r.connHost, SkipBlocked: r.blockSite}
 	for rate := range r.rates {
 		v.Zones = append(v.Zones, rateZone{Name: rateZoneName(rate), Rate: rate})
 	}

@@ -151,8 +151,28 @@ http {
     map "" $npme_ua_hit { default ""; }
 {{- end}}
 {{- template "limits" .}}
+{{- if .PageFile}}
+
+    # the file of a site page (blocked, limited, honeypot): the requested path, never a dotfile (then index.html)
+    map $npme_page_uri $npme_page_file { "~/\." /index.html; default $npme_page_uri; }
+    # the second pass of a site page (see "pageguard"): the first pass sets $npme_page_seen
+    map $host $npme_page_seen { default ""; }
+    map "$npme_page_seen:$uri" $npme_page_pass {
+        volatile;
+        "~^1:/\.npme-page-" 1;
+        default "";
+    }
+{{- end}}
 
     server {
+{{- if .PageGuard}}
+        # a site page is an internal redirect that runs these lines again: that pass skips them (see the hosts)
+        if ($npme_page_pass) {
+            break;
+        }
+        set $npme_page_seen 1;
+        set $npme_page_uri $uri;
+{{- end}}
         set $npme_blk "";
         set $npme_hid default;
         listen {{.HTTPPort}} default_server;
@@ -164,25 +184,25 @@ http {
 {{- if .BlockDir}}
         if (-f {{.BlockDir}}/$remote_addr) {
             set $npme_blk scanner;
-            return 444;
+            {{$.Blocked.Return}}
         }
 {{- end}}
 {{- with .CrowdSecBlockDir}}
         if (-f {{.}}/$remote_addr) {
             set $npme_blk crowdsec;
-            return 444;
+            {{$.Blocked.Return}}
         }
 {{- end}}
 {{- if .BlockNetFile}}
         if ($npme_block_net) {
             set $npme_blk $npme_block_net;
-            return 444;
+            {{$.Blocked.Return}}
         }
 {{- end}}
 {{- if .UABlockFile}}
         if ($npme_ua_hit) {
             set $npme_blk ua;
-            return 444;
+            {{$.Blocked.Return}}
         }
 {{- end}}
 {{- with .DefaultLimits}}
@@ -196,7 +216,9 @@ http {
         add_header Retry-After $npme_retry_after always;
 {{- end}}
 {{- end}}
+{{- .DefaultLimitResp}}
 {{template "acme" .}}
+{{- .DefaultPages}}
 
         location / {
             return 404;

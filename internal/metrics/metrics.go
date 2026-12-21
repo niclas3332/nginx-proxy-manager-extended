@@ -193,7 +193,7 @@ func New() *Metrics {
 		}),
 		scannerBlocked: prometheus.NewCounter(prometheus.CounterOpts{
 			Name: "npme_scanner_blocked_requests_total",
-			Help: "Requests from blocked addresses (scanner or CrowdSec) that nginx closed with status 444.",
+			Help: "Requests from blocked addresses (scanner, CrowdSec or user agents) that nginx refused: closed with status 444 or answered with the block response.",
 		}),
 		siteDeploys: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "npme_site_deploys_total",
@@ -563,7 +563,7 @@ func (m *Metrics) RegisterFleetCache(bytes func() int64) {
 	}))
 }
 
-// ScannerBlockedRequest counts one request from a blocked address (status 444).
+// ScannerBlockedRequest counts one request from a blocked address (status 444 or the block response).
 func (m *Metrics) ScannerBlockedRequest() { m.scannerBlocked.Inc() }
 
 // ScannerTrackerFull counts n hits of new addresses the full tracker did not score.

@@ -1,6 +1,7 @@
 # host {{.ID}} (app)
 {{- template "previewmaps" .}}
 server {
+{{- template "pageguard" .}}
     set $npme_blk "";
     set $npme_hid "{{.HID}}";
 {{- range .Listens}}
@@ -10,6 +11,7 @@ server {
     set $npme_host "{{.ID}}";
 {{- template "guards" .}}
 {{template "acme" .}}
+{{- template "pages" .}}
 {{- template "crowdsec" .}}
 {{- template "deploy" .}}
 {{- if not .Target}}

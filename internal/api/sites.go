@@ -33,6 +33,7 @@ func siteError(ctx context.Context, log *slog.Logger, err error) error {
 	var tooBig *http.MaxBytesError
 	var verr *hosts.ValidationError
 	var quotaErr *sites.QuotaError
+	var rie *sites.ResponseInUseError
 	switch {
 	case errors.As(err, &archErr):
 		return Err(http.StatusUnprocessableEntity, "site_archive_invalid", archErr.Reason, archiveHint)
@@ -73,6 +74,9 @@ func siteError(ctx context.Context, log *slog.Logger, err error) error {
 			"Set one with put-site-release-source.")
 	case errors.Is(err, sites.ErrNameTaken):
 		return Err(http.StatusConflict, "name_taken", "Another site has this name.", "Choose another name.")
+	case errors.As(err, &rie):
+		return Err(http.StatusConflict, "in_use", "This site answers blocked or limited requests: "+strings.Join(rie.Uses, "; ")+".",
+			"Choose another answer there first (the host's Block and limit responses, the honeypot's response, or Blocked IPs → Settings → Responses).")
 	case errors.Is(err, sites.ErrInUse), errors.Is(err, hosts.ErrInUse):
 		return Err(http.StatusConflict, "in_use", "A host serves this site.",
 			"Delete the hosts of kind site that serve it, or point them at another site, first.")

@@ -128,6 +128,15 @@ type Service struct {
 	onApplied func(hosts.State)
 	ev        events.Publisher
 	limits    nginx.Limits // the global DoS defaults every render uses (SetLimits); guarded by mu
+	// the answers to blocked addresses and limited requests (responses.go): resp is the instance setting and
+	// respRendered the answers of the last render (both guarded by mu); respFleet is the fleet default of a managed
+	// instance with its controller's name (guarded by respMu, a leaf lock)
+	resp           hosts.ResponseSettings
+	respRendered   hosts.Responses
+	respMu         sync.Mutex
+	respFleet      *hosts.Responses
+	respController string
+	respSignal     chan struct{} // SetFleetResponses → RunResponses
 	// fleet hooks (fleet.go)
 	fleetMu       sync.RWMutex
 	managed       func(ctx context.Context, kind, id string) bool
@@ -138,7 +147,8 @@ type Service struct {
 // NewService: reserved are ports a stream host may not listen on, nor forward to on this machine (HTTP, HTTPS
 // and admin port).
 func NewService(s *store.Store, repo *hosts.Repo, ap Applier, a *audit.Logger, reserved []int) *Service {
-	return &Service{s: s, repo: repo, ap: ap, audit: a, reserved: slices.Clone(reserved), log: slog.Default(), ev: events.Nop{}}
+	return &Service{s: s, repo: repo, ap: ap, audit: a, reserved: slices.Clone(reserved), log: slog.Default(), ev: events.Nop{},
+		resp: hosts.DefaultResponseSettings(), respSignal: make(chan struct{}, 1)}
 }
 
 // SetLogger sets the logger (default slog.Default()). Call it before the service is used.
@@ -177,6 +187,7 @@ func (s *Service) SetOnApplied(fn func(hosts.State)) { s.onApplied = fn }
 
 // applied calls the onApplied hook. Callers hold s.mu.
 func (s *Service) applied(st hosts.State) {
+	s.respRendered = st.Responses
 	if s.onApplied != nil {
 		s.onApplied(st)
 	}
@@ -303,6 +314,7 @@ func (s *Service) record(ctx context.Context, a Actor, ch change) {
 func (s *Service) loadState(ctx context.Context, q hosts.DBTX) (hosts.State, error) {
 	st, err := s.repo.LoadState(ctx, q)
 	st.Limits = s.limits
+	st.Responses, st.OwnResponses, _ = s.responsesLocked()
 	return st, err
 }
 
@@ -543,15 +555,34 @@ func (s *Service) checkCertificate(ctx context.Context, tx *sql.Tx, h *hosts.Hos
 // checkSite rejects a site host whose site does not exist. It reads through tx, under the service mutex, so a host
 // can never reference a site that GuardSites deletes.
 func (s *Service) checkSite(ctx context.Context, tx *sql.Tx, h *hosts.Host) error {
-	if h.Kind != hosts.KindSite || h.Site == nil {
+	check := func(field, id string) error {
+		ok, err := s.repo.SiteExists(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return &hosts.ValidationError{Field: field, Reason: "site not found"}
+		}
 		return nil
 	}
-	ok, err := s.repo.SiteExists(ctx, tx, h.Site.SiteID)
-	if err != nil {
-		return err
+	if h.Kind == hosts.KindSite && h.Site != nil {
+		if err := check("site.site_id", h.Site.SiteID); err != nil {
+			return err
+		}
 	}
-	if !ok {
-		return &hosts.ValidationError{Field: "site.site_id", Reason: "site not found"}
+	// the static sites the host answers blocked addresses, limited requests or (a honeypot) every request with
+	if r := h.BlockResponse; r != nil && r.Kind == hosts.ResponseSite {
+		if err := check("block_response.site_id", r.SiteID); err != nil {
+			return err
+		}
+	}
+	if r := h.LimitResponse; r != nil && r.Kind == hosts.ResponseSite {
+		if err := check("limit_response.site_id", r.SiteID); err != nil {
+			return err
+		}
+	}
+	if hp := h.Honeypot; hp != nil && hp.Response == hosts.HoneypotSite {
+		return check("honeypot.site_id", hp.SiteID)
 	}
 	return nil
 }

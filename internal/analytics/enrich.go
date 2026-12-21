@@ -43,7 +43,7 @@ type Request struct {
 	// stored with the row, so a proxy profile created later can correct the row (Jobs.FixForwarded).
 	ForwardedIP netip.Addr
 	// Blocked is the nginx check that refused the request (log field blk): BlockedScanner, BlockedCrowdSec, BlockedUA
-	// (444), BlockedRate, BlockedConn, BlockedAppSec or BlockedCaptcha; empty otherwise (also for an unknown value).
+	// (444 or the block response, see RefusedByBlock), BlockedRate, BlockedConn, BlockedAppSec or BlockedCaptcha; empty otherwise (also for an unknown value).
 	Blocked string
 	// UAHit is the blocked user-agent pattern that matched (lowercase, at most 64 bytes) when Blocked is BlockedUA.
 	UAHit string
@@ -64,6 +64,14 @@ const (
 	BlockedAppSec   = "appsec"
 	BlockedCaptcha  = "captcha"
 )
+
+// RefusedByBlock reports whether a block check refused the request (blk scanner, crowdsec or ua: the scanner and
+// CrowdSec marker files, a blocked range, a blocked user agent). nginx answers it with 444 (close) or with the block
+// response the host or the instance chose (a status page or a static site with its status code), so the status alone
+// does not tell a refused request.
+func RefusedByBlock(blocked string) bool {
+	return blocked == BlockedScanner || blocked == BlockedCrowdSec || blocked == BlockedUA
+}
 
 // maxUAHit is the longest user-agent pattern (scanner.ValidateUAPattern).
 const maxUAHit = 64

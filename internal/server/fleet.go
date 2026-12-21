@@ -20,6 +20,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/errorlog"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/fleet"
 	fleetstore "github.com/niclas3332/nginx-proxy-manager-extended/internal/fleet/store"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hostwatch"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/notify"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/proxy"
@@ -103,7 +104,17 @@ func newFleet(ctx context.Context, d fleetDeps) *fleet.Service {
 			Notify: d.notify, Certs: d.certs, Proxy: d.proxy, Uptime: d.uptime, Repo: repo,
 			HostKeys: fleet.HostKeysFunc(d.proxy), Identity: d.identity, Log: d.log,
 			// the controller's own blocking rules (its stored settings without the allow fields)
-			Rules: func() scanner.Rules { set, _ := d.scanner.Settings(); return set.Rules() },
+			// and its block responses as the fleet default (sites by name)
+			Rules: func() scanner.Rules {
+				set, _ := d.scanner.Settings()
+				r := set.Rules()
+				if resp, err := d.proxy.SharedResponses(context.Background()); err != nil {
+					d.log.Error("fleet: the block responses cannot be shared", "error", err)
+				} else {
+					r.Responses = resp
+				}
+				return r
+			},
 		}),
 	})
 	// The fleet allow list (controller) or its copy (managed instance) joins the scanner's never-block set. The server
@@ -124,7 +135,14 @@ func newFleet(ctx context.Context, d fleetDeps) *fleet.Service {
 		},
 		// The blocking rules copy replaces the rule fields of the local settings (the start applied the stored copy
 		// with fleet.RulesAtStart); the fleet reset drops it and the rule overrides.
-		Rules:              d.scanner.SetFleetRulesFrom,
+		Rules: func(r *scanner.Rules, controller string) {
+			var resp *hosts.Responses // the fleet default of the block responses goes to the proxy service
+			if r != nil {
+				resp = r.Responses
+			}
+			d.proxy.SetFleetResponses(resp, controller)
+			d.scanner.SetFleetRulesFrom(r, controller)
+		},
 		CheckRules:         d.scanner.CheckFleetRules, // a copy with too many distinct request rates is refused
 		ClearRuleOverrides: d.scanner.ClearRuleOverrides,
 		// fleet block copies (F6): scanner blocks with the fleet block's ID, released when the fleet block ends

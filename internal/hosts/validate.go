@@ -43,6 +43,8 @@ var (
 	usernameRe = regexp.MustCompile(`^[A-Za-z0-9._@-]{1,64}$`)
 	// idRe matches UUIDs and similar identifiers. Lower case only: nginx variable names are case-insensitive.
 	idRe = regexp.MustCompile(`^[a-z0-9-]{1,64}$`)
+	// siteNameRe is the name of a static site (sites.ValidateName): the fleet default names the site of a response.
+	siteNameRe = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
 )
 
 func inList(s string, list ...string) bool { return slices.Contains(list, s) }
@@ -263,6 +265,9 @@ func (h *Host) Normalize() error {
 	if h.Kind == KindHoneypot {
 		h.normalizeHoneypot()
 	}
+	if err := h.normalizeResponses(); err != nil {
+		return err
+	}
 	if h.Network.Mode == "" && h.previewHost() { // previews are for the owner's network unless widened
 		h.Network.Mode = "local"
 	}
@@ -283,6 +288,11 @@ func (h *Host) normalizeHoneypot() {
 	if hp.Ban == "" {
 		hp.Ban = HoneypotBanRule
 	}
+	if hp.Response != HoneypotSite {
+		hp.Status, hp.SiteID = 0, ""
+	} else if hp.Status == 0 {
+		hp.Status = 200
+	}
 	h.Honeypot = &hp
 	if h.Network.Mode == "" {
 		h.Network.Mode = "everyone"
@@ -296,8 +306,18 @@ func (h *Host) normalizeHoneypot() {
 // rules.
 func (h *Host) validHoneypot() error {
 	hp := h.Honeypot
-	if !inList(hp.Response, HoneypotClose, HoneypotNotFound, HoneypotItWorks) {
-		return invalid("honeypot.response", "must be close, not_found or it_works")
+	if !inList(hp.Response, HoneypotClose, HoneypotNotFound, HoneypotItWorks, HoneypotSite) {
+		return invalid("honeypot.response", "must be close, not_found, it_works or site")
+	}
+	if hp.Response == HoneypotSite {
+		if err := validID("honeypot.site_id", hp.SiteID); err != nil {
+			return invalid("honeypot.site_id", "required for the response site: the static site the honeypot answers with")
+		}
+		if hp.Status != 200 && (hp.Status < 400 || hp.Status > 599 || hp.Status == 444 || hp.Status == 499) {
+			return invalid("honeypot.status", "must be 200 or between 400 and 599 (not 444 or 499)")
+		}
+	} else if hp.Status != 0 || hp.SiteID != "" {
+		return invalid("honeypot.site_id", "status and site are only allowed with the response site")
 	}
 	if !inList(hp.Ban, HoneypotBanRule, HoneypotBanEver) {
 		return invalid("honeypot.ban", "must be scanner or forever")
@@ -365,6 +385,9 @@ func (h *Host) Validate() error {
 		return invalid("crowdsec_appsec", "only proxy, site and app hosts can use CrowdSec AppSec")
 	}
 	if err := h.validLimits(); err != nil {
+		return err
+	}
+	if err := h.validResponses(); err != nil {
 		return err
 	}
 

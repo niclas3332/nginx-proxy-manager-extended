@@ -45,6 +45,16 @@ var ErrUploadInterrupted = errors.New("the upload was interrupted")
 // errSiteInUse matches both ErrInUse and hosts.ErrInUse (409 in_use).
 var errSiteInUse = fmt.Errorf("%w: %w", ErrInUse, hosts.ErrInUse)
 
+// ResponseInUseError: the site answers blocked addresses, limited requests or a honeypot's requests (a host's block
+// or limit response, a honeypot, this instance's setting); Uses names them. It matches ErrInUse and hosts.ErrInUse.
+type ResponseInUseError struct{ Uses []string }
+
+func (e *ResponseInUseError) Error() string {
+	return "the site is used as a response: " + strings.Join(e.Uses, ", ")
+}
+
+func (e *ResponseInUseError) Unwrap() []error { return []error{ErrInUse, hosts.ErrInUse} }
+
 // errDryRun rolls back the GuardSites transaction of a dry run.
 var errDryRun = errors.New("dry run")
 
@@ -576,6 +586,9 @@ func (s *Service) Delete(ctx context.Context, a Actor, ref string, dryRun bool) 
 				return Site{}, errSiteInUse
 			}
 		}
+		if uses := hosts.ResponseUses(hosts.State{Hosts: hl}, site.ID); len(uses) > 0 {
+			return Site{}, &ResponseInUseError{Uses: uses}
+		}
 		if err := s.beforeDelete(ctx, "site", site.ID); err != nil {
 			return Site{}, err
 		}
@@ -602,6 +615,9 @@ func (s *Service) Delete(ctx context.Context, a Actor, ref string, dryRun bool) 
 			if serves(h, site.ID) {
 				return errSiteInUse
 			}
+		}
+		if uses := hosts.ResponseUses(st, site.ID); len(uses) > 0 {
+			return &ResponseInUseError{Uses: uses}
 		}
 		vs, err := s.repo.Versions(ctx, tx, site.ID)
 		if err != nil {

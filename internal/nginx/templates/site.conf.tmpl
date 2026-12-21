@@ -1,6 +1,7 @@
 # host {{.ID}} (site)
 {{- template "previewmaps" .}}
 server {
+{{- template "pageguard" .}}
     set $npme_blk "";
     set $npme_hid "{{.HID}}";
 {{- range .Listens}}
@@ -10,6 +11,7 @@ server {
     set $npme_host "{{.ID}}";
 {{- template "guards" .}}
 {{template "acme" .}}
+{{- template "pages" .}}
 {{- template "crowdsec" .}}
 
     root {{.Root}};
@@ -67,6 +69,10 @@ server {
         try_files $uri $uri.html $uri/ {{if .SPA}}/index.html{{else}}=404{{end}};
 {{- if not .SPA}}
         error_page 404 /404.html;
+{{- with .Limited}}{{if ne .Kind "close"}}
+        # an error_page here replaces the server's: the answer of the limits again
+        error_page {{.Codes}} {{.ErrorTarget}};
+{{- end}}{{end}}
 {{- end}}
     }
 {{- template "snippet" .}}

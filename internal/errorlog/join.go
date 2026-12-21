@@ -47,7 +47,7 @@ type causeLine struct {
 // list finalizes its oldest row early (held_full).
 func (s *Service) Observe(r *analytics.Request) {
 	now := s.now()
-	if r.Status < 500 {
+	if r.Status < 500 || analytics.RefusedByBlock(r.Blocked) { // a block response with a 5xx status is no error of the host
 		s.mu.Lock()
 		s.count(r, now.UnixMilli())
 		s.mu.Unlock()

@@ -113,6 +113,8 @@ type hostConfig struct {
 	DeployEndpoint bool            `json:",omitempty"`
 	CrowdSecAppSec bool            `json:",omitempty"`
 	Limits         *HostLimits     `json:",omitempty"`
+	BlockResponse  *Response       `json:",omitempty"`
+	LimitResponse  *Response       `json:",omitempty"`
 }
 
 const hostCols = "id, kind, name, enabled, config_json, snippet, access_list_id, network_json, proxy_profiles_json, certificate_id, tls_json, privacy, security_headers, created_at, updated_at"
@@ -147,7 +149,7 @@ func scanHost(sc scanner) (Host, error) {
 	h.Kind, h.Enabled = Kind(kind), enabled != 0
 	h.Domains, h.Proxy, h.Redirect, h.Stream = cfg.Domains, cfg.Proxy, cfg.Redirect, cfg.Stream
 	h.Site, h.App, h.DeployEndpoint, h.CrowdSecAppSec = cfg.Site, cfg.App, cfg.DeployEndpoint, cfg.CrowdSecAppSec
-	h.Honeypot = cfg.Honeypot
+	h.Honeypot, h.BlockResponse, h.LimitResponse = cfg.Honeypot, cfg.BlockResponse, cfg.LimitResponse
 	if cfg.Limits != nil {
 		h.Limits = *cfg.Limits
 	}
@@ -248,7 +250,8 @@ func hostJSON(h *Host) (cfg, netw, profiles, tls string, err error) {
 		limits = &l
 	}
 	if cfg, err = toJSON(hostConfig{Domains: h.Domains, Proxy: h.Proxy, Redirect: h.Redirect, Stream: h.Stream,
-		Site: h.Site, App: h.App, Honeypot: h.Honeypot, DeployEndpoint: h.DeployEndpoint, CrowdSecAppSec: h.CrowdSecAppSec, Limits: limits}); err != nil {
+		Site: h.Site, App: h.App, Honeypot: h.Honeypot, DeployEndpoint: h.DeployEndpoint, CrowdSecAppSec: h.CrowdSecAppSec, Limits: limits,
+		BlockResponse: h.BlockResponse, LimitResponse: h.LimitResponse}); err != nil {
 		return
 	}
 	if netw, err = toJSON(h.Network); err != nil {
@@ -703,7 +706,28 @@ func (r *Repo) LoadState(ctx context.Context, q DBTX) (State, error) {
 	if st.Apps, err = r.AppTargets(ctx, q); err != nil {
 		return State{}, err
 	}
+	if st.Sites, err = r.SiteNames(ctx, q); err != nil {
+		return State{}, err
+	}
 	return st, nil
+}
+
+// SiteNames maps the IDs of the static sites to their names.
+func (r *Repo) SiteNames(ctx context.Context, q DBTX) (map[string]string, error) {
+	rows, err := q.QueryContext(ctx, r.s.Rebind("SELECT id, name FROM sites"))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var id, name string
+		if err := rows.Scan(&id, &name); err != nil {
+			return nil, err
+		}
+		out[id] = name
+	}
+	return out, rows.Err()
 }
 
 // readyCerts returns the IDs of certificates that have a PEM.

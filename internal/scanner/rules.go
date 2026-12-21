@@ -95,6 +95,10 @@ type Rules struct {
 	Honeypot          ToggleRule    `json:"honeypot"`
 	RequestRate       RateRule      `json:"request_rate"`
 	RateLimitBan      RateBanRule   `json:"rate_limit"`
+	// Responses is the fleet default of the answers to blocked addresses and limited requests (the controller's own
+	// setting, sites by name; the proxy service uses it, the scanner ignores it). Set only in the shared copy: nil in
+	// the rules of the scanner settings, and from a controller of an older version.
+	Responses *hosts.Responses `json:"responses,omitempty"`
 }
 
 // UnmarshalJSON starts from the defaults of the rules honeypot, request_rate and rate_limit, so a copy of rules from

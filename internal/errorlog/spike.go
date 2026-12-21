@@ -88,8 +88,9 @@ func evaluate(h *hostSeries, set Settings, now int64) evaluation {
 // counts in the current one; requests older than 24 h are ignored. s.mu is held (SetHosts swaps the host index
 // under it, so a dropped series is not created again).
 func (s *Service) count(r *analytics.Request, nowMS int64) {
-	// 444 = a blocked address (scanner or CrowdSec): no traffic of the host, it would dilute the error rate
-	if r.HostID == "" || r.Status == 444 || !s.hosts.Load().spike[r.HostID] {
+	// 444 or the block response = a blocked address (scanner, CrowdSec, user agent): no traffic of the host, it would
+	// dilute the error rate (or raise it: a block response can have a 5xx status)
+	if r.HostID == "" || r.Status == 444 || analytics.RefusedByBlock(r.Blocked) || !s.hosts.Load().spike[r.HostID] {
 		return
 	}
 	cur := nowMS / minuteMS

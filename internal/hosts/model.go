@@ -37,6 +37,7 @@ const (
 	HoneypotClose    = "close"     // nginx closes the connection without an answer (444)
 	HoneypotNotFound = "not_found" // 404
 	HoneypotItWorks  = "it_works"  // 200 with a tiny "It works!" page
+	HoneypotSite     = "site"      // a static site of this instance with HoneypotConfig.Status (default 200)
 	HoneypotBanRule  = "scanner"   // the scanner's block duration with its escalation
 	HoneypotBanEver  = "forever"   // until unblocked
 )
@@ -46,6 +47,9 @@ const (
 type HoneypotConfig struct {
 	Response string `json:"response"`
 	Ban      string `json:"ban"`
+	// Status (200 or 400–599, default 200) and SiteID are set only with the response site.
+	Status int    `json:"status,omitempty"`
+	SiteID string `json:"site_id,omitempty"`
 }
 
 // Host is one nginx host. Exactly one of Proxy, Redirect, Stream, Site, App, Honeypot is set, matching Kind (none for
@@ -85,8 +89,11 @@ type Host struct {
 	CrowdSecAppSec bool
 	// Limits are the DoS limits of the host (proxy, site and app hosts; stored in config_json): each one inherits the
 	// global default (the scanner rule request_rate), is off, or has an own value.
-	Limits               HostLimits
-	CreatedAt, UpdatedAt time.Time
+	Limits HostLimits
+	// BlockResponse is the answer of this host to a blocked address and LimitResponse to a request its DoS limits
+	// refuse (stored in config_json); nil = the instance setting (BlockResponseKinds, LimitResponseKinds).
+	BlockResponse, LimitResponse *Response
+	CreatedAt, UpdatedAt         time.Time
 }
 
 // Limit modes (LimitSetting.Mode). "" is inherit.
@@ -282,6 +289,14 @@ type State struct {
 	// Limits are the global DoS defaults (not stored with the hosts: the proxy service sets them from the scanner rule
 	// request_rate before every render).
 	Limits GlobalLimits
+	// Responses are the instance's answers to a blocked address and a limited request (not stored with the hosts: the
+	// proxy service sets its own setting or the fleet default before every render). A zero value is DefaultResponses.
+	Responses Responses
+	// OwnResponses is the instance's own setting, also while the fleet default is used (the sites it names are in use).
+	OwnResponses Responses
+	// Sites maps the IDs of the static sites to their names (table sites): a response with a site needs its folder, the
+	// fleet default names its site.
+	Sites map[string]string
 }
 
 // GlobalLimits are the global DoS defaults nginx renders (nginx.Limits). Enabled turns the shared request rate (Rate

@@ -1,5 +1,6 @@
 # host {{.ID}} (status)
 server {
+{{- template "pageguard" .}}
     set $npme_blk "";
     set $npme_hid "{{.HID}}";
 {{- range .Listens}}
@@ -9,6 +10,7 @@ server {
     set $npme_host "{{.ID}}";
 {{- template "guards" .}}
 {{template "acme" .}}
+{{- template "pages" .}}
 
     location / {
         limit_except GET HEAD { deny all; }

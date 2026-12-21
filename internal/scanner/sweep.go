@@ -289,7 +289,7 @@ func hostIdent(st hosts.State) map[string]string {
 // sweepName returns the host identity of r for the host sweep; "" = the request does not count (default server,
 // admin host, a 444 of a block check).
 func (c *config) sweepName(r *analytics.Request) string {
-	if r.HostID == "" || r.Status == 444 || !c.eff.HostSweep.Enabled {
+	if r.HostID == "" || r.Status == 444 || analytics.RefusedByBlock(r.Blocked) || !c.eff.HostSweep.Enabled {
 		return ""
 	}
 	if v, ok := c.ident[r.HostID]; ok {

@@ -1,5 +1,6 @@
 # host {{.ID}} (honeypot)
 server {
+{{- template "pageguard" .}}
     set $npme_blk "";
     set $npme_hid "{{.HID}}";
 {{- range .Listens}}
@@ -9,6 +10,7 @@ server {
     set $npme_host "{{.ID}}";
 {{- template "guards" .}}
 {{template "acme" .}}
+{{- template "pages" .}}
 
     # every request here bans the address (scanner rule honeypot)
     location / {
@@ -17,8 +19,21 @@ server {
 {{- else if eq .Response "it_works"}}
         default_type text/html;
         return 200 "<html><body><h1>It works!</h1></body></html>";
+{{- else if and (eq .Response "site") (eq .Page.Status 200)}}
+        # a static site: the requested file when the site has it, else its index.html
+        root {{.Page.Root}};
+        disable_symlinks on from=$document_root;
+        log_not_found off;
+        charset utf-8;
+        try_files $npme_page_file /index.html =404;
+{{- else if eq .Response "site"}}
+        error_page {{.Page.Status}} /.npme-page-honeypot;
+        return {{.Page.Status}};
 {{- else}}
         return 444;
 {{- end}}
     }
+{{- if and (eq .Response "site") (ne .Page.Status 200)}}
+{{- template "sitepage" .Page}}
+{{- end}}
 }
