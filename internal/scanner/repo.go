@@ -27,7 +27,7 @@ const (
 type Block struct {
 	ID                string
 	IP                netip.Addr
-	Reason            string // auto | manual
+	Reason            string // manual | auto (before F6) | rule:<rule id> | later: honeypot:<domain>, fleet:<…>
 	Note              string
 	Patterns, HostIDs []string
 	Hits              int
@@ -182,12 +182,35 @@ func (r *Repo) List(ctx context.Context, q hosts.DBTX, f BlockFilter) ([]Block, 
 	return r.query(ctx, q, query, args...)
 }
 
-// RecentAuto counts the automatic blocks of target (Block.Target) created at or after since (escalation).
+// RecentAuto counts the automatic blocks of target (Block.Target) created at or after since (escalation): reason auto
+// (before F6), rule:<id>, honeypot:<domain> and the fleet copies fleet:<…> except fleet:manual.
 func (r *Repo) RecentAuto(ctx context.Context, q hosts.DBTX, target string, since time.Time) (int, error) {
 	var n int
-	err := q.QueryRowContext(ctx, r.s.Rebind("SELECT COUNT(*) FROM scanner_blocks WHERE ip = ? AND reason = 'auto' AND created_at >= ?"),
+	err := q.QueryRowContext(ctx, r.s.Rebind("SELECT COUNT(*) FROM scanner_blocks WHERE ip = ? AND "+
+		"(reason = 'auto' OR reason LIKE 'rule:%' OR reason LIKE 'honeypot:%' OR (reason LIKE 'fleet:%' AND reason <> 'fleet:manual')) AND created_at >= ?"),
 		target, since.UnixMilli()).Scan(&n)
 	return n, err
+}
+
+// CountByReason counts the blocks created at or after since per reason.
+func (r *Repo) CountByReason(ctx context.Context, q hosts.DBTX, since time.Time) (map[string]int, error) {
+	rows, err := q.QueryContext(ctx, r.s.Rebind("SELECT reason, COUNT(*) FROM scanner_blocks WHERE created_at >= ? GROUP BY reason"), since.UnixMilli())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]int{}
+	for rows.Next() {
+		var (
+			reason string
+			n      int
+		)
+		if err := rows.Scan(&reason, &n); err != nil {
+			return nil, err
+		}
+		out[reason] = n
+	}
+	return out, rows.Err()
 }
 
 // Count counts the blocks created at or after since.

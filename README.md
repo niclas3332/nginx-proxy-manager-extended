@@ -1961,11 +1961,11 @@ The page loads the provider's script (the page's Content Security Policy allows 
 
 npme serves the Model Context Protocol at `/mcp` (Streamable HTTP, stateless, JSON responses, POST only), on the admin port and through the admin host. Every tool runs one REST operation in process, so permissions, validation, errors and the audit log are the same as for the REST API.
 
-npme has 191 tools. Tools by group (an agent only sees the tools its token allows):
+npme has 194 tools. Tools by group (an agent only sees the tools its token allows):
 
 | Group | Tools |
 |---|---|
-| Hosts | `list_hosts`, `get_host`, `create_host`, `update_host`, `delete_host`, `enable_host`, `disable_host` |
+| Hosts | `list_hosts`, `get_host`, `create_host`, `update_host`, `delete_host`, `enable_host`, `disable_host`, `set_host_crowdsec_appsec` |
 | Access lists | `list_access_lists`, `get_access_list`, `create_access_list`, `update_access_list`, `delete_access_list` |
 | Networks | `list_networks`, `get_network`, `create_network`, `update_network`, `delete_network` |
 | Proxy profiles | `list_proxy_profiles`, `get_proxy_profile`, `create_proxy_profile`, `update_proxy_profile`, `delete_proxy_profile`, `list_proxy_profile_suggestions` |
@@ -1981,7 +1981,7 @@ npme has 191 tools. Tools by group (an agent only sees the tools its token allow
 | Security | `get_security_overview`, `list_security_findings`, `get_security_finding`, `list_security_packages`, `scan_security`, `get_security_settings`, `update_security_settings` |
 | Backups | `list_backups`, `get_backup`, `create_backup`, `delete_backup`, `get_backup_settings`, `update_backup_settings` |
 | Config (YAML) | `export_config`, `import_config` |
-| Scanner | `get_scanner_status`, `list_scanner_blocks`, `block_ip`, `unblock_ip`, `check_ip_block`, `list_scanner_allow_list`, `add_scanner_allow_entry`, `remove_scanner_allow_entry`, `forget_scanner_suspect`, `get_scanner_settings`, `update_scanner_settings` |
+| Scanner | `get_scanner_status`, `list_scanner_blocks`, `block_ip`, `unblock_ip`, `check_ip_block`, `list_scanner_allow_list`, `add_scanner_allow_entry`, `remove_scanner_allow_entry`, `forget_scanner_suspect`, `get_scanner_settings`, `update_scanner_settings`, `get_scanner_rules`, `update_scanner_rule_overrides` |
 | Single sign-on (OIDC) | `get_oidc_settings`, `update_oidc_settings`, `list_oidc_links`, `delete_oidc_link` |
 | MCP clients (OAuth) | `get_oauth_settings`, `update_oauth_settings`, `list_oauth_clients`, `delete_oauth_client` |
 | CrowdSec | `get_crowdsec_status`, `get_crowdsec_settings`, `update_crowdsec_settings`, `sync_crowdsec`, `list_crowdsec_decisions`, `delete_crowdsec_decision` |

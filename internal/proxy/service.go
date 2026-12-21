@@ -718,6 +718,36 @@ func (s *Service) SetHostEnabled(ctx context.Context, a Actor, id string, enable
 	return result(h, diff, dryRun, err)
 }
 
+// SetHostAppSec turns the CrowdSec AppSec check of a host on or off (audit host.appsec_enabled or
+// host.appsec_disabled). Only proxy, site and app hosts can use it (*hosts.ValidationError, also for the admin host); an
+// access list with satisfy any is refused when the configuration is rendered.
+func (s *Service) SetHostAppSec(ctx context.Context, a Actor, id string, enabled, dryRun bool) (Result[hosts.Host], error) {
+	var h hosts.Host
+	diff, err := s.run(ctx, a, dryRun, func(tx *sql.Tx) (change, error) {
+		old, err := s.repo.GetHost(ctx, tx, id)
+		if err != nil {
+			return change{}, err
+		}
+		h = old
+		if old.CrowdSecAppSec == enabled {
+			return change{}, errNoChange
+		}
+		h.CrowdSecAppSec = enabled
+		if err := h.Validate(); err != nil {
+			return change{}, err
+		}
+		if err := s.repo.UpdateHost(ctx, tx, &h); err != nil {
+			return change{}, err
+		}
+		action := "host.appsec_disabled"
+		if enabled {
+			action = "host.appsec_enabled"
+		}
+		return change{action: action, kind: "host", id: id, before: old, after: h}, nil
+	})
+	return result(h, diff, dryRun, err)
+}
+
 func (s *Service) ListHosts(ctx context.Context) ([]hosts.Host, error) {
 	return s.repo.ListHosts(ctx, s.s.DB)
 }

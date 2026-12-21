@@ -103,12 +103,10 @@ func (s *Service) SetSharedAllow(cidrs []string) {
 	}
 	s.shared = slices.Clone(cidrs)
 	c := s.cfg.Load()
-	s.cfg.Store(&config{set: c.set, invalid: c.invalid, match: c.match, allow: newAllowSet(s.state, c.set, s.shared...)})
+	s.cfg.Store(s.buildLocked(c.set, c.invalid))
 	s.cfgMu.Unlock()
 	s.signalRecheck()
-	if s.onSettings != nil {
-		s.onSettings() // CrowdSec re-applies the never-block set
-	}
+	s.settingsSaved() // CrowdSec re-applies the never-block set
 }
 
 // SharedAllow returns the entries set with SetSharedAllow.
@@ -177,7 +175,7 @@ func (s *Service) AddAllowWith(ctx context.Context, actor authz.Principal, ip, c
 			s.cfgMu.Unlock()
 			return "", false, 0, err
 		}
-		s.cfg.Store(&config{set: set, match: c.match, allow: newAllowSet(s.state, set, s.shared...)})
+		s.cfg.Store(s.buildLocked(set, false))
 	}
 	s.cfgMu.Unlock()
 	if added {
@@ -187,9 +185,7 @@ func (s *Service) AddAllowWith(ctx context.Context, actor authz.Principal, ip, c
 		if !ok {
 			s.signalRecheck() // Run tries the failed releases again
 		}
-		if s.onSettings != nil {
-			s.onSettings()
-		}
+		s.settingsSaved()
 	}
 	details := map[string]any{"cidr": canonical, "fleet": false}
 	var extra map[string]any
@@ -241,11 +237,9 @@ func (s *Service) RemoveAllow(ctx context.Context, actor authz.Principal, ip, ci
 		s.cfgMu.Unlock()
 		return err
 	}
-	s.cfg.Store(&config{set: set, match: c.match, allow: newAllowSet(s.state, set, s.shared...)})
+	s.cfg.Store(s.buildLocked(set, false))
 	s.cfgMu.Unlock()
-	if s.onSettings != nil {
-		s.onSettings()
-	}
+	s.settingsSaved()
 	s.record(ctx, actor, ip, "scanner.allow_removed", "scanner_settings", "", map[string]any{"cidr": canonical, "fleet": false})
 	return nil
 }
@@ -294,12 +288,10 @@ func (s *Service) MergeAllow(ctx context.Context, actor authz.Principal, ip stri
 		s.cfgMu.Unlock()
 		return nil, err
 	}
-	s.cfg.Store(&config{set: set, match: c.match, allow: newAllowSet(s.state, set, s.shared...)})
+	s.cfg.Store(s.buildLocked(set, false))
 	s.cfgMu.Unlock()
 	s.signalRecheck()
-	if s.onSettings != nil {
-		s.onSettings()
-	}
+	s.settingsSaved()
 	s.record(ctx, actor, ip, "settings.scanner_updated", "scanner_settings", "", map[string]any{"before": before, "after": set})
 	return dropped, nil
 }

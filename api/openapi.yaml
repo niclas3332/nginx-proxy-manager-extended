@@ -5463,6 +5463,53 @@ components:
       required:
         - proxy_profile
       type: object
+    GetScannerRulesOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/GetScannerRulesOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        controller:
+          description: Name of the controller that shares the rules (source fleet)
+          type: string
+        overrides:
+          description: Rules turned off on this instance (they apply only while the shared rules are used)
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        rules:
+          items:
+            $ref: "#/components/schemas/ScannerRuleBody"
+          type:
+            - array
+            - "null"
+        settings:
+          $ref: "#/components/schemas/ScannerSettingsBody"
+          description: "The scanner settings in use: this instance's settings with the shared rules and the overrides applied"
+        since:
+          description: "Start of the counters: the start of npme or 24 hours ago, whichever is later"
+          format: date-time
+          type: string
+        source:
+          description: "local: this instance's own rules; fleet: the rules the fleet controller shares"
+          enum:
+            - local
+            - fleet
+          type: string
+      required:
+        - source
+        - controller
+        - overrides
+        - since
+        - rules
+        - settings
+      type: object
     GetScannerStatusOutputBody:
       additionalProperties: false
       properties:
@@ -10376,14 +10423,14 @@ components:
         note:
           type: string
         patterns:
-          description: Patterns the address hit, the most hits first (automatic blocks)
+          description: Patterns and rule hits (rule:<id>, ua:<user-agent pattern>) of the address, the most hits first (automatic blocks)
           items:
             type: string
           type:
             - array
             - "null"
         reason:
-          description: auto (the scanner blocker) or manual
+          description: "manual, rule:<rule id> (an automatic block of the scanner blocker: attack_paths, many_404s, host_sweep, default_server, no_user_agent or user_agents) or auto (automatic blocks made before the blocking rules)"
           type: string
         released_at:
           description: Absent while the block is not released
@@ -10404,6 +10451,113 @@ components:
         - created_by
         - released_by
         - active
+      type: object
+    ScannerHostSweepBody:
+      additionalProperties: false
+      properties:
+        enabled:
+          type: boolean
+        hosts:
+          description: Different hosts one address requests inside the window that block it (3..64)
+          examples:
+            - 8
+          format: int64
+          type: integer
+        window_minutes:
+          description: Window in minutes (1..60)
+          examples:
+            - 10
+          format: int64
+          type: integer
+      required:
+        - enabled
+        - hosts
+        - window_minutes
+      type: object
+    ScannerRuleBody:
+      additionalProperties: false
+      properties:
+        blocks_24h:
+          description: Blocks of this instance with reason rule:<id> in the last 24 hours
+          format: int64
+          type: integer
+        enabled:
+          description: The rule is on in the rules in use (this instance's own, or the ones the fleet controller shares), before rule_overrides
+          type: boolean
+        hits_24h:
+          description: "Hits of the rule since since (counted in memory: a restart starts at zero)"
+          format: int64
+          type: integer
+        id:
+          enum:
+            - attack_paths
+            - many_404s
+            - host_sweep
+            - default_server
+            - no_user_agent
+            - user_agents
+          type: string
+        off_here:
+          description: The rule is turned off on this instance (only while the shared rules are used)
+          type: boolean
+      required:
+        - id
+        - enabled
+        - off_here
+        - hits_24h
+        - blocks_24h
+      type: object
+    ScannerRulesBody:
+      additionalProperties: false
+      properties:
+        block_minutes:
+          format: int64
+          type: integer
+        builtin_patterns:
+          type: boolean
+        custom_patterns:
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        default_server:
+          $ref: "#/components/schemas/ScannerToggleBody"
+        enabled:
+          type: boolean
+        escalate:
+          type: boolean
+        host_sweep:
+          $ref: "#/components/schemas/ScannerHostSweepBody"
+        ipv6_prefix_block:
+          type: string
+        no_user_agent:
+          $ref: "#/components/schemas/ScannerToggleBody"
+        not_found_threshold:
+          format: int64
+          type: integer
+        threshold:
+          format: int64
+          type: integer
+        user_agents:
+          $ref: "#/components/schemas/ScannerUARuleBody"
+        window_minutes:
+          format: int64
+          type: integer
+      required:
+        - enabled
+        - threshold
+        - window_minutes
+        - block_minutes
+        - escalate
+        - not_found_threshold
+        - builtin_patterns
+        - custom_patterns
+        - ipv6_prefix_block
+        - host_sweep
+        - default_server
+        - no_user_agent
+        - user_agents
       type: object
     ScannerSettingsBody:
       additionalProperties: false
@@ -10442,12 +10596,18 @@ components:
           type:
             - array
             - "null"
+        default_server:
+          $ref: "#/components/schemas/ScannerToggleBody"
+          description: "Rule default_server: a request to the default server (a Host no host serves; not ACME challenges, not the HTTPS answer 421) is one hit. Absent on a change: the stored rule stays."
         enabled:
           description: Block scanners automatically
           type: boolean
         escalate:
           description: Double the duration for every automatic block of the same address in the last 30 days, at most 30 days
           type: boolean
+        host_sweep:
+          $ref: "#/components/schemas/ScannerHostSweepBody"
+          description: "Rule host_sweep: an address that requests many different hosts in a short time is blocked. Absent on a change: the stored rule stays."
         ipv6_prefix_block:
           description: "off (default) or 64: an automatic block of an IPv6 address blocks its whole /64 (unless the /64 holds a never-blocked address). Absent: off."
           enum:
@@ -10457,6 +10617,9 @@ components:
         never_block_private:
           description: Never block private, link-local and CGNAT (100.64.0.0/10) addresses
           type: boolean
+        no_user_agent:
+          $ref: "#/components/schemas/ScannerToggleBody"
+          description: "Rule no_user_agent: a request without User-Agent header is one hit (default off). Absent on a change: the stored rule stays."
         not_found_threshold:
           description: "404 responses of any path in the window that also block an address: 0 (off) or 20..10000"
           examples:
@@ -10469,6 +10632,9 @@ components:
             - 5
           format: int64
           type: integer
+        user_agents:
+          $ref: "#/components/schemas/ScannerUARuleBody"
+          description: "Rule user_agents: nginx refuses requests of known scanner user agents (444); each refused request is one hit, a pattern with ban blocks at once. Absent on a change: the stored rule stays."
         window_minutes:
           description: Scoring window in minutes (1..60)
           examples:
@@ -10522,6 +10688,13 @@ components:
         builtin_patterns:
           description: Use the built-in patterns (builtin)
           type: boolean
+        builtin_user_agents:
+          description: The built-in blocked user-agent patterns
+          items:
+            type: string
+          type:
+            - array
+            - "null"
         custom_patterns:
           description: "Own patterns (at most 100): lowercase, start with / or *, * only as the first and/or last character, 2..200 characters. /a exact, /a* prefix, *a suffix, *a* contains."
           examples:
@@ -10531,12 +10704,21 @@ components:
           type:
             - array
             - "null"
+        default_server:
+          $ref: "#/components/schemas/ScannerToggleBody"
+          description: "Rule default_server: a request to the default server (a Host no host serves; not ACME challenges, not the HTTPS answer 421) is one hit. Absent on a change: the stored rule stays."
         enabled:
           description: Block scanners automatically
           type: boolean
         escalate:
           description: Double the duration for every automatic block of the same address in the last 30 days, at most 30 days
           type: boolean
+        fleet_rules:
+          $ref: "#/components/schemas/ScannerRulesBody"
+          description: The rules a fleet controller shares with this instance; they are used instead of the rule fields above (change them on the controller). null while this instance uses its own rules.
+        host_sweep:
+          $ref: "#/components/schemas/ScannerHostSweepBody"
+          description: "Rule host_sweep: an address that requests many different hosts in a short time is blocked. Absent on a change: the stored rule stays."
         ipv6_prefix_block:
           description: "off (default) or 64: an automatic block of an IPv6 address blocks its whole /64 (unless the /64 holds a never-blocked address). Absent: off."
           enum:
@@ -10546,12 +10728,22 @@ components:
         never_block_private:
           description: Never block private, link-local and CGNAT (100.64.0.0/10) addresses
           type: boolean
+        no_user_agent:
+          $ref: "#/components/schemas/ScannerToggleBody"
+          description: "Rule no_user_agent: a request without User-Agent header is one hit (default off). Absent on a change: the stored rule stays."
         not_found_threshold:
           description: "404 responses of any path in the window that also block an address: 0 (off) or 20..10000"
           examples:
             - 0
           format: int64
           type: integer
+        rule_overrides:
+          description: Rules turned off on this instance while it uses the shared rules (update-scanner-rule-overrides)
+          items:
+            type: string
+          type:
+            - array
+            - "null"
         stored_invalid:
           description: "true when the stored settings could not be read: the blocker is off until valid settings are saved"
           type: boolean
@@ -10561,6 +10753,9 @@ components:
             - 5
           format: int64
           type: integer
+        user_agents:
+          $ref: "#/components/schemas/ScannerUARuleBody"
+          description: "Rule user_agents: nginx refuses requests of known scanner user agents (444); each refused request is one hit, a pattern with ban blocks at once. Absent on a change: the stored rule stays."
         window_minutes:
           description: Scoring window in minutes (1..60)
           examples:
@@ -10570,6 +10765,8 @@ components:
       required:
         - stored_invalid
         - builtin
+        - builtin_user_agents
+        - rule_overrides
         - enabled
         - threshold
         - window_minutes
@@ -10619,6 +10816,59 @@ components:
         - patterns
         - host_ids
         - last_hit
+      type: object
+    ScannerToggleBody:
+      additionalProperties: false
+      properties:
+        enabled:
+          type: boolean
+      required:
+        - enabled
+      type: object
+    ScannerUAEntryBody:
+      additionalProperties: false
+      properties:
+        ban:
+          description: The first refused request blocks the address at once
+          type: boolean
+        pattern:
+          description: "Text the User-Agent header contains (case insensitive): 2..64 characters of a-z, 0-9, space and . _ / + ( ) -, starting with a letter or digit; saved lowercase"
+          examples:
+            - badbot
+          maxLength: 64
+          type: string
+      required:
+        - pattern
+      type: object
+    ScannerUARuleBody:
+      additionalProperties: false
+      properties:
+        builtin_ban:
+          description: Built-in patterns whose first refused request blocks the address at once
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        builtin_off:
+          description: Built-in patterns (builtin_user_agents) that are not used
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        custom:
+          description: Own patterns (at most 100)
+          items:
+            $ref: "#/components/schemas/ScannerUAEntryBody"
+          maxItems: 100
+          type:
+            - array
+            - "null"
+        enabled:
+          type: boolean
+      required:
+        - enabled
       type: object
     ScopeBody:
       additionalProperties: false
@@ -11087,6 +11337,22 @@ components:
           type: string
       required:
         - role
+      type: object
+    SetHostAppSecInputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/SetHostAppSecInputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        enabled:
+          description: Check every request with the CrowdSec AppSec component first (see crowdsec_appsec of the host)
+          type: boolean
+      required:
+        - enabled
       type: object
     SetupRestoreBody:
       additionalProperties: false
@@ -12752,6 +13018,51 @@ components:
         - redirect_uri_note
         - links
       type: object
+    UpdateScannerRuleOverridesInputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/UpdateScannerRuleOverridesInputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        "off":
+          description: "Rule IDs to turn off on this instance: attack_paths, many_404s, host_sweep, default_server, no_user_agent, user_agents"
+          items:
+            type: string
+          maxItems: 20
+          type:
+            - array
+            - "null"
+      required:
+        - "off"
+      type: object
+    UpdateScannerRuleOverridesOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/UpdateScannerRuleOverridesOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        dry_run:
+          description: true when the overrides were only validated and not saved
+          type: boolean
+        "off":
+          description: The rules turned off on this instance
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+      required:
+        - "off"
+        - dry_run
+      type: object
     UpdateScannerSettingsOutputBody:
       additionalProperties: false
       properties:
@@ -12787,6 +13098,13 @@ components:
         builtin_patterns:
           description: Use the built-in patterns (builtin)
           type: boolean
+        builtin_user_agents:
+          description: The built-in blocked user-agent patterns
+          items:
+            type: string
+          type:
+            - array
+            - "null"
         custom_patterns:
           description: "Own patterns (at most 100): lowercase, start with / or *, * only as the first and/or last character, 2..200 characters. /a exact, /a* prefix, *a suffix, *a* contains."
           examples:
@@ -12796,6 +13114,9 @@ components:
           type:
             - array
             - "null"
+        default_server:
+          $ref: "#/components/schemas/ScannerToggleBody"
+          description: "Rule default_server: a request to the default server (a Host no host serves; not ACME challenges, not the HTTPS answer 421) is one hit. Absent on a change: the stored rule stays."
         dry_run:
           description: true when the settings were only validated and not saved
           type: boolean
@@ -12805,6 +13126,12 @@ components:
         escalate:
           description: Double the duration for every automatic block of the same address in the last 30 days, at most 30 days
           type: boolean
+        fleet_rules:
+          $ref: "#/components/schemas/ScannerRulesBody"
+          description: The rules a fleet controller shares with this instance; they are used instead of the rule fields above (change them on the controller). null while this instance uses its own rules.
+        host_sweep:
+          $ref: "#/components/schemas/ScannerHostSweepBody"
+          description: "Rule host_sweep: an address that requests many different hosts in a short time is blocked. Absent on a change: the stored rule stays."
         ipv6_prefix_block:
           description: "off (default) or 64: an automatic block of an IPv6 address blocks its whole /64 (unless the /64 holds a never-blocked address). Absent: off."
           enum:
@@ -12814,12 +13141,22 @@ components:
         never_block_private:
           description: Never block private, link-local and CGNAT (100.64.0.0/10) addresses
           type: boolean
+        no_user_agent:
+          $ref: "#/components/schemas/ScannerToggleBody"
+          description: "Rule no_user_agent: a request without User-Agent header is one hit (default off). Absent on a change: the stored rule stays."
         not_found_threshold:
           description: "404 responses of any path in the window that also block an address: 0 (off) or 20..10000"
           examples:
             - 0
           format: int64
           type: integer
+        rule_overrides:
+          description: Rules turned off on this instance while it uses the shared rules (update-scanner-rule-overrides)
+          items:
+            type: string
+          type:
+            - array
+            - "null"
         stored_invalid:
           description: "true when the stored settings could not be read: the blocker is off until valid settings are saved"
           type: boolean
@@ -12829,6 +13166,9 @@ components:
             - 5
           format: int64
           type: integer
+        user_agents:
+          $ref: "#/components/schemas/ScannerUARuleBody"
+          description: "Rule user_agents: nginx refuses requests of known scanner user agents (444); each refused request is one hit, a pattern with ban blocks at once. Absent on a change: the stored rule stays."
         window_minutes:
           description: Scoring window in minutes (1..60)
           examples:
@@ -12839,6 +13179,8 @@ components:
         - dry_run
         - stored_invalid
         - builtin
+        - builtin_user_agents
+        - rule_overrides
         - enabled
         - threshold
         - window_minutes
@@ -20335,6 +20677,50 @@ paths:
       summary: Replace a host
       tags:
         - hosts
+  /api/v1/hosts/{id}/crowdsec-appsec:
+    put:
+      description: Changes only crowdsec_appsec of the host (proxy, site and app hosts; the admin host and other kinds → 422 invalid_input; an access list that is satisfied by any rule → 422 invalid_input, like update-host). Recorded in the audit log as host.appsec_enabled or host.appsec_disabled. Needs hosts:write on the host.
+      operationId: set-host-crowdsec-appsec
+      parameters:
+        - description: Host ID
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Host ID
+            type: string
+        - description: Validate and render the change without saving it
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Validate and render the change without saving it
+            type: boolean
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SetHostAppSecInputBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HostChangeBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Turn the CrowdSec AppSec check of a host on or off
+      tags:
+        - hosts
   /api/v1/hosts/{id}/disable:
     post:
       operationId: disable-host
@@ -22223,6 +22609,66 @@ paths:
       summary: Check whether an address is blocked
       tags:
         - scanner
+  /api/v1/scanner/rules:
+    get:
+      description: Every blocking rule with whether it is on, whether it is turned off on this instance, its hits and its blocks of the last 24 hours, where the rules come from (this instance or the fleet controller) and the scanner settings in use. Needs logs:read on all resources.
+      operationId: get-scanner-rules
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GetScannerRulesOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Get the blocking rules and their counters
+      tags:
+        - scanner
+  /api/v1/scanner/rules/overrides:
+    put:
+      description: "Replaces the list of rules turned off on this instance while it uses the rules shared by the fleet controller (attack_paths turns off every path pattern, many_404s the 404 threshold, the others their rule). Without shared rules: 409 fleet_not_managed. An unknown rule ID is 422 invalid_input. Recorded in the audit log as scanner.rule_overrides_updated. Needs settings:write on all resources."
+      operationId: update-scanner-rule-overrides
+      parameters:
+        - description: Validate the overrides without saving them
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Validate the overrides without saving them
+            type: boolean
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateScannerRuleOverridesInputBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UpdateScannerRuleOverridesOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Turn shared blocking rules off on this instance
+      tags:
+        - scanner
   /api/v1/scanner/status:
     get:
       description: Whether the blocker runs, active blocks, blocks of the last 24 hours and the scored addresses below the threshold. Needs logs:read on all resources.
@@ -23156,7 +23602,7 @@ paths:
         - settings
   /api/v1/settings/scanner:
     get:
-      description: The settings and the built-in patterns. Needs logs:read on all resources.
+      description: This instance's stored settings, the built-in patterns and user agents, and in a fleet the rules the controller shares (fleet_rules; used instead of the rule fields) with the rules turned off here (rule_overrides). get-scanner-rules has the settings in use. Needs logs:read on all resources.
       operationId: get-scanner-settings
       responses:
         "200":
@@ -23178,7 +23624,7 @@ paths:
       tags:
         - scanner
     put:
-      description: Replaces all settings and returns the saved settings (patterns lowercased, allow_cidrs canonical); with dry_run=true it only validates them and saves nothing. Takes effect at once. Recorded in the audit log as settings.scanner_updated.
+      description: Replaces all settings and returns the saved settings (patterns lowercased, allow_cidrs canonical); with dry_run=true it only validates them and saves nothing. A rule object (host_sweep, default_server, no_user_agent, user_agents) that is left out keeps its stored value. While this instance uses the rules shared by the fleet controller, a change of a rule field is 409 fleet_managed (never_block_private and allow_cidrs stay editable). Takes effect at once. Recorded in the audit log as settings.scanner_updated.
       operationId: update-scanner-settings
       parameters:
         - description: Validate the settings without saving them

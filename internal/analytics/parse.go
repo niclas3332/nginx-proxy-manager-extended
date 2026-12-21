@@ -42,6 +42,11 @@ type Line struct {
 	// FwdIP is the client address that untrusted proxy named (CF-Connecting-IP, else the right-most X-Forwarded-For
 	// entry); empty without Fwd. Raw header text: Normalize keeps it only when it is an IP address.
 	FwdIP string `json:"fwd_ip"`
+	// Blk names the nginx block check that refused the request with 444: "scanner", "crowdsec" or "ua" (a blocked user
+	// agent); empty otherwise. Lines without it parse as before.
+	Blk string `json:"blk"`
+	// UAB is the blocked user-agent pattern that matched (with Blk "ua"); empty otherwise.
+	UAB string `json:"uab"`
 }
 
 // syslogTag is the tag nginx sets with "nohostname,tag=npme".

@@ -64,6 +64,7 @@ var catalog = []catalogEntry{
 	{op: "delete-host", notes: []string{noteDelete}},
 	{op: "enable-host"},
 	{op: "disable-host"},
+	{op: "set-host-crowdsec-appsec"},
 
 	{op: "list-access-lists"},
 	{op: "get-access-list"},
@@ -161,6 +162,8 @@ var catalog = []catalogEntry{
 	{op: "forget-scanner-suspect"},
 	{op: "get-scanner-settings"},
 	{op: "update-scanner-settings", notes: []string{noteReplace}},
+	{op: "get-scanner-rules"},
+	{op: "update-scanner-rule-overrides"},
 	{op: "list-sites"},
 	{op: "get-site"},
 	{op: "create-site"},

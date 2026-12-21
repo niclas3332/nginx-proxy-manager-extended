@@ -192,7 +192,7 @@ func TestScannerService(t *testing.T) {
 				t.Fatalf("active blocks = %+v", l)
 			}
 			b := l[0]
-			if b.IP != netip.MustParseAddr("203.0.113.9") || b.Reason != "auto" || b.CreatedBy != "auto" || !b.ExpiresAt.Equal(t0.Add(24*time.Hour)) ||
+			if b.IP != netip.MustParseAddr("203.0.113.9") || b.Reason != "rule:attack_paths" || b.CreatedBy != "auto" || !b.ExpiresAt.Equal(t0.Add(24*time.Hour)) ||
 				!slices.Equal(b.Patterns, []string{"/.env*"}) || !slices.Equal(b.HostIDs, []string{"h1"}) || b.Hits != 5 || !b.Active(clk.now()) {
 				t.Fatalf("auto block = %+v", b)
 			}
@@ -476,7 +476,7 @@ func TestAddAllowReleasesBlock(t *testing.T) {
 		}
 		s.processQueue(ctx)
 		l, err := s.ListBlocks(ctx, BlockFilter{State: "active"})
-		if err != nil || len(l) != 1 || l[0].Reason != "auto" {
+		if err != nil || len(l) != 1 || l[0].Reason != "rule:attack_paths" {
 			t.Fatalf("auto block = %+v %v", l, err)
 		}
 		cidr, added, err := s.AddAllow(ctx, admin, "192.0.2.1", "203.0.113.9", false)
@@ -587,6 +587,126 @@ func TestForget(t *testing.T) {
 		}
 		if ok, err := s.Forget(ctx, admin, "192.0.2.1", ip, false); err != nil || ok {
 			t.Fatalf("second forget = %v %v", ok, err)
+		}
+	})
+}
+
+// activeBlocks lists the active blocks of s.
+func activeBlocks(t *testing.T, s *Service) []Block {
+	t.Helper()
+	l, err := s.ListBlocks(context.Background(), BlockFilter{State: "active"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return l
+}
+
+func TestDefaultServerHit(t *testing.T) {
+	t0 := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+	storetest.ForEachDialect(t, func(t *testing.T, st *store.Store) {
+		ctx := context.Background()
+		s := newLoaded(t, st, nil, func() time.Time { return t0 })
+		req := func(ip, path string, status int) {
+			s.Observe(&analytics.Request{TS: t0.UnixMilli(), Path: path, Status: status, UA: "curl/8", IP: netip.MustParseAddr(ip)})
+		}
+		for range 5 {
+			req("203.0.113.50", "/", 421)                               // the HTTPS default server: never counts
+			req("203.0.113.51", "/.well-known/acme-challenge/abc", 404) // ACME: never counts
+		}
+		s.processQueue(ctx)
+		if l := activeBlocks(t, s); len(l) != 0 {
+			t.Fatalf("421 or ACME blocked: %+v", l)
+		}
+		for range 5 {
+			req("203.0.113.52", "/", 404)
+		}
+		s.processQueue(ctx)
+		l := activeBlocks(t, s)
+		if len(l) != 1 || l[0].IP != netip.MustParseAddr("203.0.113.52") || l[0].Reason != "rule:default_server" {
+			t.Fatalf("default server block = %+v", l)
+		}
+	})
+}
+
+func TestNoUserAgentOff(t *testing.T) {
+	t0 := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+	storetest.ForEachDialect(t, func(t *testing.T, st *store.Store) {
+		ctx := context.Background()
+		s := newLoaded(t, st, nil, func() time.Time { return t0 })
+		if set, _ := s.Settings(); set.NoUserAgent.Enabled {
+			t.Fatal("no_user_agent is on by default")
+		}
+		for range 10 {
+			s.Observe(&analytics.Request{TS: t0.UnixMilli(), HostID: "h1", Path: "/", Status: 200, IP: netip.MustParseAddr("203.0.113.60")})
+		}
+		s.processQueue(ctx)
+		st2, err := s.Status(ctx)
+		if err != nil || st2.TrackedIPs != 0 || len(activeBlocks(t, s)) != 0 {
+			t.Fatalf("no user agent scored while off: %+v %v", st2, err)
+		}
+	})
+}
+
+func TestUABanAtOnce(t *testing.T) {
+	t0 := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+	admin := authz.SessionPrincipal("u1", "admin")
+	storetest.ForEachDialect(t, func(t *testing.T, st *store.Store) {
+		ctx := context.Background()
+		s := newLoaded(t, st, nil, func() time.Time { return t0 })
+		set := DefaultSettings()
+		set.UserAgents.BuiltinBan = []string{"l9scan"}
+		if _, err := s.UpdateSettings(ctx, admin, "192.0.2.1", set, false); err != nil {
+			t.Fatal(err)
+		}
+		s.Observe(&analytics.Request{TS: t0.UnixMilli(), HostID: "h1", Path: "/", Status: 444, Blocked: "ua", UAHit: "l9scan",
+			IP: netip.MustParseAddr("203.0.113.70")})
+		s.processQueue(ctx)
+		l := activeBlocks(t, s)
+		if len(l) != 1 || l[0].IP != netip.MustParseAddr("203.0.113.70") || l[0].Reason != "rule:user_agents" {
+			t.Fatalf("UA ban = %+v", l)
+		}
+	})
+}
+
+func TestEscalationCountsRuleBlocks(t *testing.T) {
+	t0 := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+	storetest.ForEachDialect(t, func(t *testing.T, st *store.Store) {
+		ctx := context.Background()
+		s := newLoaded(t, st, nil, func() time.Time { return t0 })
+		ip := netip.MustParseAddr("203.0.113.80")
+		earlier := &Block{IP: ip, Reason: "rule:host_sweep", CreatedAt: t0.Add(-48 * time.Hour), CreatedBy: "auto",
+			ExpiresAt: t0.Add(-24 * time.Hour), ReleasedAt: t0.Add(-24 * time.Hour), ReleasedBy: "expired"}
+		if err := s.repo.Insert(ctx, st.DB, earlier); err != nil {
+			t.Fatal(err)
+		}
+		for range 5 {
+			s.Observe(&analytics.Request{TS: t0.UnixMilli(), HostID: "h1", Path: "/.env", Status: 404, UA: "x", IP: ip})
+		}
+		s.processQueue(ctx)
+		l := activeBlocks(t, s)
+		if len(l) != 1 || l[0].Reason != "rule:attack_paths" || !l[0].ExpiresAt.Equal(t0.Add(48*time.Hour)) {
+			t.Fatalf("escalated block = %+v", l)
+		}
+	})
+}
+
+func TestUpdateRefusedWithFleetRules(t *testing.T) {
+	t0 := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+	admin := authz.SessionPrincipal("u1", "admin")
+	storetest.ForEachDialect(t, func(t *testing.T, st *store.Store) {
+		ctx := context.Background()
+		s := newLoaded(t, st, nil, func() time.Time { return t0 })
+		r := DefaultSettings().Rules()
+		s.SetFleetRules(&r)
+		set := DefaultSettings()
+		set.Threshold = 7
+		if _, err := s.UpdateSettings(ctx, admin, "192.0.2.1", set, false); !errors.Is(err, ErrFleetManaged) {
+			t.Fatalf("threshold change with fleet rules = %v", err)
+		}
+		set = DefaultSettings()
+		set.AllowCIDRs = []string{"198.51.100.0/24"}
+		if _, err := s.UpdateSettings(ctx, admin, "192.0.2.1", set, false); err != nil {
+			t.Fatalf("allow_cidrs change with fleet rules = %v", err)
 		}
 	})
 }

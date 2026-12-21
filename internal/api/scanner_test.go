@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"strings"
 	"testing"
 
@@ -102,4 +103,40 @@ func TestAllowListOps(t *testing.T) {
 	do("DELETE", "/api/v1/scanner/allow-list?cidr=198.51.100.0/24", "", 404)
 	do("DELETE", "/api/v1/scanner/allow-list?cidr=203.0.113.9", "", 200)
 	do("DELETE", "/api/v1/scanner/suspects/203.0.113.77", "", 404)
+}
+
+func TestScannerRulesOps(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	cookie, csrf := f.sessionCookie(t), map[string]string{"X-NPME-Request": "1"}
+	do := func(method, path, body string, want int) map[string]any {
+		t.Helper()
+		rec := f.do(method, path, body, csrf, cookie)
+		if rec.Code != want {
+			t.Fatalf("%s %s: %d %s", method, path, rec.Code, rec.Body)
+		}
+		return decode(t, rec)
+	}
+	m := do("GET", "/api/v1/scanner/rules", "", 200)
+	if rules := m["rules"].([]any); len(rules) != 6 || m["source"] != "local" {
+		t.Fatalf("rules %v", m)
+	}
+	if m := do("PUT", "/api/v1/scanner/rules/overrides", `{"off":["default_server"]}`, 409); m["code"] != "fleet_not_managed" {
+		t.Fatalf("overrides without a copy %v", m)
+	}
+
+	if _, err := f.deps.Store.DB.ExecContext(ctx,
+		`INSERT INTO certificates (id, name, source, domains_json, challenge, dns_credential_id, email, staging, key_type, status, cert_pem, key_sealed, not_before, not_after, last_error, failures, next_attempt_at, created_at, updated_at)
+		 VALUES ('cert-1', 'c', 'acme', '["npme.example.com"]', 'http', '', '', 0, 'ec256', 'valid', 'CERT', '', 0, 4102444800000, '', 0, 0, 0, 0)`); err != nil {
+		t.Fatal(err)
+	}
+	admin := `{"name":"admin","kind":"admin","domains":["npme.example.com"],"certificate_id":"cert-1","network":{"mode":"local"}}`
+	id := do("POST", "/api/v1/hosts", admin, 201)["host"].(map[string]any)["id"].(string)
+	if m := do("PUT", "/api/v1/hosts/"+id+"/crowdsec-appsec", `{"enabled":true}`, 422); m["code"] != "invalid_input" {
+		t.Fatalf("AppSec on the admin host %v", m)
+	}
+	reader := tokenWith(t, f, authz.Grant{Scope: authz.ScopeHostsRead, Kind: authz.KindAll, ID: "*"})
+	if rec := f.do("PUT", "/api/v1/hosts/"+id+"/crowdsec-appsec", `{"enabled":true}`, reader, ""); rec.Code != 403 {
+		t.Fatalf("AppSec without hosts:write: %d %s", rec.Code, rec.Body)
+	}
 }

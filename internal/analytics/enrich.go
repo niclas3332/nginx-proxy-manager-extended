@@ -42,7 +42,22 @@ type Request struct {
 	// ForwardedIP is the client address that proxy named in that header (invalid when it is not an IP address). It is
 	// stored with the row, so a proxy profile created later can correct the row (Jobs.FixForwarded).
 	ForwardedIP netip.Addr
+	// Blocked is the nginx block check that refused the request with 444: BlockedScanner, BlockedCrowdSec or BlockedUA;
+	// empty otherwise (also for an unknown value).
+	Blocked string
+	// UAHit is the blocked user-agent pattern that matched (lowercase, at most 64 bytes) when Blocked is BlockedUA.
+	UAHit string
 }
+
+// Values of Request.Blocked (log field blk).
+const (
+	BlockedScanner  = "scanner"
+	BlockedCrowdSec = "crowdsec"
+	BlockedUA       = "ua"
+)
+
+// maxUAHit is the longest user-agent pattern (scanner.ValidateUAPattern).
+const maxUAHit = 64
 
 // longLived reports whether a request with this status and response Content-Type kept its connection open.
 func longLived(status int, ctype string) bool {
@@ -125,6 +140,15 @@ func Normalize(l Line, s *Snapshot) (Request, error) {
 	} else if l.Fwd == ForwardedCF || l.Fwd == ForwardedXFF {
 		r.Forwarded = l.Fwd
 		r.ForwardedIP = parseForwardedIP(l.FwdIP)
+	}
+	switch l.Blk {
+	case BlockedScanner, BlockedCrowdSec:
+		r.Blocked = l.Blk
+	case BlockedUA:
+		r.Blocked = l.Blk
+		if uab := strings.ToLower(dash(l.UAB)); len(uab) <= maxUAHit {
+			r.UAHit = clean(uab, maxUAHit)
+		}
 	}
 	return r, nil
 }

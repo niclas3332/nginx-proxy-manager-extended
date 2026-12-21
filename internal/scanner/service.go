@@ -80,7 +80,10 @@ const (
 
 // config is the immutable part of the state Observe reads: the settings and what is built from them.
 type config struct {
+	// set are this instance's stored settings; eff are the settings in use (set with the fleet's rules and the
+	// overrides, see effective). The never-block set comes from set, the scoring from eff.
 	set     Settings
+	eff     Settings
 	invalid bool
 	match   *matcher
 	allow   *allowSet
@@ -113,13 +116,21 @@ type Service struct {
 	state hosts.State
 	// shared are the extra never-block entries of the fleet (SetSharedAllow); guarded by cfgMu.
 	shared []string
+	// fleet is the copy of the fleet's rules (nil = this instance's own rules), fleetController the name of the
+	// controller that shares them and off the rules turned off on this instance (SetRuleOverrides); guarded by cfgMu.
+	fleet           *Rules
+	fleetController string
+	off             []string
 
 	// opMu serializes every change of a block (database row, in-memory entry and marker files) and the file sync.
 	opMu sync.Mutex
 
-	// onSettings is called after a stored settings change (never under a lock; it must not block). Set once
-	// before Run and the API start (SetOnSettingsSaved).
-	onSettings func()
+	// onSettings are called after a stored settings change (never under a lock; they must not block). Added before
+	// Run and the API start (AddOnSettingsSaved); guarded by hooksMu.
+	hooksMu    sync.Mutex
+	onSettings []func()
+	// started is when the service was created: the rule hit counters start here.
+	started time.Time
 	// onChange is called after a block was added or released (SetOnChange)
 	onChange atomic.Pointer[func()]
 
@@ -134,6 +145,7 @@ type Service struct {
 	queued  map[netip.Addr]struct{}
 	agg     aggregate
 	refused uint64 // tracker.refused at the last tracker sweep
+	stats   ruleStats
 
 	lastQueueWarn atomic.Int64
 	lastCapWarn   atomic.Int64
@@ -155,7 +167,7 @@ func New(o Options) *Service {
 	if o.Log == nil {
 		o.Log = slog.Default()
 	}
-	s := &Service{o: o, m: o.Metrics, now: o.Now, log: o.Log, queue: make(chan Suspect, queueSize),
+	s := &Service{o: o, m: o.Metrics, now: o.Now, log: o.Log, queue: make(chan Suspect, queueSize), off: []string{}, started: o.Now(),
 		recheck: make(chan struct{}, 1), active: map[netip.Addr]activeBlock{}, nets: map[netip.Prefix]activeBlock{}, queued: map[netip.Addr]struct{}{}}
 	if o.Store != nil {
 		s.repo = NewRepo(o.Store, o.Now)
@@ -164,13 +176,31 @@ func New(o Options) *Service {
 	return s
 }
 
+// buildConfig builds the config of this instance's own rules (no fleet rules).
 func buildConfig(set Settings, invalid bool, st hosts.State, shared []string) *config {
+	return buildConfigWith(set, invalid, st, shared, nil, nil)
+}
+
+// buildConfigWith builds the config: the effective settings (fleet rules and overrides applied; the blocker stays off
+// while the stored settings are invalid, so an unreadable allow list never starts blocking), their matcher and the
+// never-block set of set.
+func buildConfigWith(set Settings, invalid bool, st hosts.State, shared []string, fleet *Rules, off []string) *config {
+	eff := effective(set, fleet, off)
+	if invalid {
+		eff.Enabled = false
+	}
 	var patterns []string
-	if set.BuiltinPatterns {
+	if eff.BuiltinPatterns {
 		patterns = append(patterns, Builtin...)
 	}
-	patterns = append(patterns, set.CustomPatterns...)
-	return &config{set: set, invalid: invalid, match: compile(patterns), allow: newAllowSet(st, set, shared...)}
+	patterns = append(patterns, eff.CustomPatterns...)
+	return &config{set: set, eff: eff, invalid: invalid, match: compile(patterns), allow: newAllowSet(st, set, shared...)}
+}
+
+// buildLocked builds the config of set with the current hosts, shared entries, fleet rules and overrides. The caller
+// holds cfgMu.
+func (s *Service) buildLocked(set Settings, invalid bool) *config {
+	return buildConfigWith(set, invalid, s.state, s.shared, s.fleet, s.off)
 }
 
 // Load reads the settings and the active blocks, releases expired blocks and blocks of addresses the never-block
@@ -189,8 +219,13 @@ func (s *Service) Load(ctx context.Context) error {
 	if invalid {
 		s.log.Error("scanner: stored scanner settings are invalid; the blocker is off until the scanner settings are saved again")
 	}
+	off, err := s.loadOverrides(ctx)
+	if err != nil {
+		return fmt.Errorf("read scanner rule overrides: %w", err)
+	}
 	s.cfgMu.Lock()
-	c := buildConfig(set, invalid, s.state, s.shared)
+	s.off = off
+	c := s.buildLocked(set, invalid)
 	s.cfg.Store(c)
 	s.cfgMu.Unlock()
 
@@ -280,14 +315,35 @@ func (s *Service) SetHosts(st hosts.State) {
 	s.cfgMu.Lock()
 	s.state = st
 	c := s.cfg.Load()
-	s.cfg.Store(&config{set: c.set, invalid: c.invalid, match: c.match, allow: newAllowSet(st, c.set, s.shared...)})
+	s.cfg.Store(s.buildLocked(c.set, c.invalid))
 	s.cfgMu.Unlock()
 	s.signalRecheck()
 }
 
-// SetOnSettingsSaved sets f, called after every stored settings change without a lock held (CrowdSec re-applies
-// the never-block set with it). f must not block. Call it before Run and before the API serves requests.
-func (s *Service) SetOnSettingsSaved(f func()) { s.onSettings = f }
+// SetOnSettingsSaved adds f like AddOnSettingsSaved (the name of the time when there was one hook).
+func (s *Service) SetOnSettingsSaved(f func()) { s.AddOnSettingsSaved(f) }
+
+// AddOnSettingsSaved adds f, called after every stored settings change, a change of the shared allow entries and of
+// the fleet's rules, without a lock held (CrowdSec re-applies the never-block set with it). f must not block. Add it
+// before Run and before the API serves requests.
+func (s *Service) AddOnSettingsSaved(f func()) {
+	if f == nil {
+		return
+	}
+	s.hooksMu.Lock()
+	s.onSettings = append(s.onSettings, f)
+	s.hooksMu.Unlock()
+}
+
+// settingsSaved calls the settings-saved hooks.
+func (s *Service) settingsSaved() {
+	s.hooksMu.Lock()
+	hooks := slices.Clone(s.onSettings)
+	s.hooksMu.Unlock()
+	for _, f := range hooks {
+		f()
+	}
+}
 
 // SetOnChange sets fn, called after a block was added or released. It may run while opMu is held, so fn must not
 // block and must not call the service. nil removes it.
@@ -315,28 +371,56 @@ func (s *Service) signalRecheck() {
 
 // Observe scores one request (Rulings 13–15). It runs on the analytics pipeline worker: it takes the short
 // mutex, never touches the database or the file system and never blocks; block decisions go to the worker queue.
+//
+// Hit sources: a 444 of the user-agent check (blk "ua") is one hit ua:<pattern> while user_agents is on (a pattern
+// with ban queues the block at once); other 444s are only counted. Otherwise a path pattern of a 401/403/404
+// (attack_paths), a request to the default server except 421 and ACME challenges (rule:default_server), a request
+// without User-Agent (rule:no_user_agent) are one hit each, and a 404 counts for many_404s.
 func (s *Service) Observe(r *analytics.Request) {
-	if r.Status == 444 {
-		// only the block checks (scanner or CrowdSec) answer 444; counted also while the blocker is off
-		s.m.ScannerBlockedRequest()
-		return
-	}
 	c := s.cfg.Load()
-	if !c.set.Enabled {
-		return
+	eff := &c.eff
+	var (
+		hits     []string
+		notFound bool
+		ban      bool
+	)
+	if r.Status == 444 {
+		// only the block checks (scanner, CrowdSec, user agents) answer 444; counted also while the blocker is off
+		s.m.ScannerBlockedRequest()
+		if !eff.Enabled || r.Blocked != analytics.BlockedUA || !eff.UserAgents.Enabled || r.UAHit == "" {
+			return
+		}
+		known, b := eff.UserAgents.lookup(r.UAHit)
+		if !known {
+			return
+		}
+		hits, ban = []string{hitUAPrefix + r.UAHit}, b
+	} else {
+		if !eff.Enabled {
+			return
+		}
+		if r.Status == 401 || r.Status == 403 || r.Status == 404 {
+			if pattern, ok := c.match.match(strings.ToLower(r.Path)); ok {
+				hits = append(hits, pattern)
+			}
+		}
+		if eff.DefaultServer.Enabled && r.HostID == "" && r.Status != 421 && !strings.HasPrefix(r.Path, acmePathPrefix) {
+			hits = append(hits, hitRulePrefix+RuleDefaultServer)
+		}
+		if eff.NoUserAgent.Enabled && r.UA == "" {
+			hits = append(hits, hitRulePrefix+RuleNoUserAgent)
+		}
+		notFound = r.Status == 404 && eff.NotFoundThreshold > 0
+		if len(hits) == 0 && !notFound {
+			return // cannot score
+		}
 	}
 	ip := r.IP.WithZone("").Unmap()
-	if !ip.IsValid() {
+	if !ip.IsValid() || c.allow.contains(ip) {
 		return
 	}
-	if (r.Status != 401 && r.Status != 403 && r.Status != 404) || c.allow.contains(ip) {
-		return
-	}
-	pattern, _ := c.match.match(strings.ToLower(r.Path))
-	if pattern != "" {
+	if len(hits) > 0 {
 		s.m.ScannerHit()
-	} else if r.Status != 404 || c.set.NotFoundThreshold <= 0 {
-		return // cannot score
 	}
 	at := s.now()
 	if r.TS > 0 {
@@ -344,10 +428,25 @@ func (s *Service) Observe(r *analytics.Request) {
 	}
 	full := false
 	s.mu.Lock()
+	for _, h := range hits {
+		s.stats.add(hitRule(h), at)
+	}
+	if notFound {
+		s.stats.add(RuleMany404s, at)
+	}
 	blocked := s.coveredLocked(ip)
 	_, queued := s.queued[ip]
 	if !blocked && !queued {
-		if sus, reached := s.tr.observe(ip, at, pattern, r.HostID, r.Status == 404, c.set); reached {
+		sus, reached := s.tr.observeHits(ip, at, hits, r.HostID, notFound, *eff)
+		if ban {
+			sus, reached = s.tr.snapshotOf(ip, at, *eff), true
+			sus.Rule = RuleUserAgents
+			if !slices.Contains(sus.Patterns, hits[0]) { // not tracked (full table) or below the top 5
+				sus.Patterns = append([]string{hits[0]}, sus.Patterns...)[:min(len(sus.Patterns)+1, maxSuspectPatterns)]
+				sus.Hits = max(sus.Hits, 1)
+			}
+		}
+		if reached {
 			select {
 			case s.queue <- sus:
 				s.queued[ip] = struct{}{}
@@ -433,8 +532,8 @@ func (s *Service) processQueue(ctx context.Context) {
 	}
 }
 
-// autoBlock re-checks a suspect and blocks it (Ruling 18): block_minutes, doubled for every automatic block of
-// the address in the last 30 days while escalate is on, at most 30 days.
+// autoBlock re-checks a suspect and blocks it (Ruling 18) with reason rule:<the suspect's rule>: block_minutes,
+// doubled for every automatic block of the address in the last 30 days while escalate is on, at most 30 days.
 func (s *Service) autoBlock(ctx context.Context, sus Suspect) {
 	s.opMu.Lock()
 	defer s.opMu.Unlock()
@@ -458,7 +557,7 @@ func (s *Service) autoBlock(ctx context.Context, sus Suspect) {
 	blocked := s.coveredLocked(ip)
 	n := len(s.active) + len(s.nets)
 	s.mu.Unlock()
-	if !c.set.Enabled || blocked || c.allow.contains(ip) {
+	if !c.eff.Enabled || blocked || c.allow.contains(ip) {
 		done(true)
 		return
 	}
@@ -473,7 +572,7 @@ func (s *Service) autoBlock(ctx context.Context, sus Suspect) {
 	db := s.o.Store.DB
 	// ipv6_prefix_block 64: the /64 of an IPv6 address, unless it holds a never-blocked address (then the address only)
 	var net netip.Prefix
-	if c.set.IPv6PrefixBlock == IPv6Prefix64 && ip.Is6() {
+	if c.eff.IPv6PrefixBlock == IPv6Prefix64 && ip.Is6() {
 		if p := netip.PrefixFrom(ip, 64).Masked(); !c.allow.overlaps(p) {
 			net = p
 		}
@@ -489,8 +588,9 @@ func (s *Service) autoBlock(ctx context.Context, sus Suspect) {
 		return
 	}
 	b := Block{
-		IP: ip, Net: net, Reason: "auto", Patterns: sus.Patterns, HostIDs: sus.HostIDs, Hits: max(sus.Hits, sus.NotFound),
-		CreatedAt: now, CreatedBy: "auto", ExpiresAt: now.Add(time.Duration(blockMinutes(c.set, recent)) * time.Minute),
+		IP: ip, Net: net, Reason: ReasonRulePrefix + cmp.Or(sus.Rule, RuleAttackPaths), Patterns: sus.Patterns, HostIDs: sus.HostIDs,
+		Hits: max(sus.Hits, sus.NotFound), CreatedAt: now, CreatedBy: "auto",
+		ExpiresAt: now.Add(time.Duration(blockMinutes(c.eff, recent)) * time.Minute),
 	}
 	if err := s.repo.Insert(ctx, db, &b); err != nil {
 		s.logError("scanner: storing a block failed", err)
@@ -726,7 +826,7 @@ func (s *Service) syncNow() {
 func (s *Service) sweepTracker() {
 	c := s.cfg.Load()
 	s.mu.Lock()
-	s.tr.sweep(s.now(), time.Duration(clampWindow(c.set.WindowMinutes))*time.Minute)
+	s.tr.sweep(s.now(), time.Duration(clampWindow(c.eff.WindowMinutes))*time.Minute)
 	refused := s.tr.refused - s.refused
 	s.refused = s.tr.refused
 	s.mu.Unlock()
@@ -736,37 +836,43 @@ func (s *Service) sweepTracker() {
 	}
 }
 
-// Settings returns the current settings and whether the stored settings were invalid at Load (until a save).
+// Settings returns this instance's stored settings (without the fleet's rules; see EffectiveSettings) and whether
+// the stored settings were invalid at Load (until a save).
 func (s *Service) Settings() (Settings, bool) {
 	c := s.cfg.Load()
 	return c.set, c.invalid
 }
 
 // UpdateSettings validates and stores in, records the audit entry settings.scanner_updated and applies the
-// settings at once (patterns and never-block set; Run releases blocks inside the new set). Validation errors are *hosts.ValidationError. With dryRun it
-// only validates and returns the normalized settings.
+// settings at once (patterns and never-block set; Run releases blocks inside the new set). Validation errors are
+// *hosts.ValidationError. While the fleet's rules are used, a change of a rule field is ErrFleetManaged (the allow
+// fields stay editable). With dryRun it only validates and returns the normalized settings.
 func (s *Service) UpdateSettings(ctx context.Context, actor authz.Principal, ip string, in Settings, dryRun bool) (Settings, error) {
 	if err := in.Normalize(); err != nil {
 		return Settings{}, err
 	}
+	s.cfgMu.Lock()
+	before, _ := s.Settings()
+	if s.fleet != nil && !sameRules(before.Rules(), in.Rules()) {
+		s.cfgMu.Unlock()
+		return Settings{}, ErrFleetManaged
+	}
 	if dryRun {
+		s.cfgMu.Unlock()
 		return in, nil
 	}
 	if s.o.Store == nil {
+		s.cfgMu.Unlock()
 		return Settings{}, errors.New("scanner: no config store")
 	}
-	s.cfgMu.Lock()
-	before, _ := s.Settings()
 	if err := SaveSettings(ctx, s.o.Store, in); err != nil {
 		s.cfgMu.Unlock()
 		return Settings{}, err
 	}
-	s.cfg.Store(buildConfig(in, false, s.state, s.shared))
+	s.cfg.Store(s.buildLocked(in, false))
 	s.cfgMu.Unlock()
 	s.signalRecheck()
-	if s.onSettings != nil {
-		s.onSettings()
-	}
+	s.settingsSaved()
 	if s.o.Audit != nil {
 		if err := s.o.Audit.Record(context.WithoutCancel(ctx), actor, ip, "settings.scanner_updated", "scanner_settings", "",
 			map[string]any{"before": before, "after": in}); err != nil {
@@ -794,12 +900,12 @@ func (s *Service) Status(ctx context.Context) (Status, error) {
 		return Status{}, err
 	}
 	c := s.cfg.Load()
-	window := time.Duration(clampWindow(c.set.WindowMinutes)) * time.Minute
+	window := time.Duration(clampWindow(c.eff.WindowMinutes)) * time.Minute
 	below := func(hits, notFound int) bool {
-		return hits < c.set.Threshold && (c.set.NotFoundThreshold <= 0 || notFound < c.set.NotFoundThreshold)
+		return hits < c.eff.Threshold && (c.eff.NotFoundThreshold <= 0 || notFound < c.eff.NotFoundThreshold)
 	}
 	s.mu.Lock()
-	st := Status{Enabled: c.set.Enabled, ActiveBlocks: len(s.active), Blocks24h: n24, TrackedIPs: s.tr.len()}
+	st := Status{Enabled: c.eff.Enabled, ActiveBlocks: len(s.active), Blocks24h: n24, TrackedIPs: s.tr.len()}
 	st.Suspects = s.tr.best(maxSuspects, now, window, below)
 	s.mu.Unlock()
 	sortSuspects(st.Suspects)

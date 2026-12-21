@@ -37,6 +37,41 @@ type Settings struct {
 	CustomPatterns    []string `json:"custom_patterns"`
 	// IPv6PrefixBlock is off or 64: with 64 an automatic block of an IPv6 address blocks its /64.
 	IPv6PrefixBlock string `json:"ipv6_prefix_block"`
+	// HostSweep blocks an address that requests many different hosts in a short time.
+	HostSweep HostSweepRule `json:"host_sweep"`
+	// DefaultServer scores requests that reach the default server (a Host no host serves).
+	DefaultServer ToggleRule `json:"default_server"`
+	// NoUserAgent scores requests without a User-Agent header.
+	NoUserAgent ToggleRule `json:"no_user_agent"`
+	// UserAgents refuses requests of known scanner user agents (nginx answers 444) and scores them.
+	UserAgents UARule `json:"user_agents"`
+}
+
+// HostSweepRule is the host sweep rule: Hosts different hosts of one address inside WindowMinutes block it.
+type HostSweepRule struct {
+	Enabled       bool `json:"enabled"`
+	Hosts         int  `json:"hosts"`
+	WindowMinutes int  `json:"window_minutes"`
+}
+
+// ToggleRule is a rule that is only on or off.
+type ToggleRule struct {
+	Enabled bool `json:"enabled"`
+}
+
+// UARule is the blocked user agents rule: every built-in pattern except BuiltinOff and the Custom entries; a hit of a
+// built-in pattern in BuiltinBan or a Custom entry with Ban blocks the address at once.
+type UARule struct {
+	Enabled    bool      `json:"enabled"`
+	BuiltinOff []string  `json:"builtin_off"`
+	BuiltinBan []string  `json:"builtin_ban"`
+	Custom     []UAEntry `json:"custom"`
+}
+
+// UAEntry is an own blocked user-agent pattern: a lowercase text the User-Agent header contains.
+type UAEntry struct {
+	Pattern string `json:"pattern"`
+	Ban     bool   `json:"ban"`
 }
 
 // IPv6 prefix block settings.
@@ -51,37 +86,23 @@ func DefaultSettings() Settings {
 		Enabled: true, Threshold: 5, WindowMinutes: 10, BlockMinutes: 1440, Escalate: true,
 		NeverBlockPrivate: true, AllowCIDRs: []string{}, BuiltinPatterns: true, CustomPatterns: []string{},
 		IPv6PrefixBlock: IPv6PrefixOff,
+		HostSweep:       HostSweepRule{Enabled: true, Hosts: 8, WindowMinutes: 10},
+		DefaultServer:   ToggleRule{Enabled: true},
+		NoUserAgent:     ToggleRule{Enabled: false},
+		UserAgents:      UARule{Enabled: true, BuiltinOff: []string{}, BuiltinBan: []string{}, Custom: []UAEntry{}},
 	}
 }
 
-// Normalize validates all fields, lowercases the custom patterns and canonicalizes allow_cidrs
-// (an address becomes /32 or /128, IPv4-mapped IPv6 is unmapped). Errors are *hosts.ValidationError
-// with the JSON key as field name.
+// Normalize validates all fields, lowercases the custom patterns and user-agent patterns and canonicalizes allow_cidrs
+// (an address becomes /32 or /128, IPv4-mapped IPv6 is unmapped). Errors are *hosts.ValidationError with the JSON key
+// as field name.
 func (s *Settings) Normalize() error {
-	if s.Threshold < 1 || s.Threshold > 1000 {
-		return &hosts.ValidationError{Field: "threshold", Reason: "must be between 1 and 1000"}
-	}
-	if s.WindowMinutes < 1 || s.WindowMinutes > 60 {
-		return &hosts.ValidationError{Field: "window_minutes", Reason: "must be between 1 and 60"}
-	}
-	if s.BlockMinutes < 1 || s.BlockMinutes > 43200 {
-		return &hosts.ValidationError{Field: "block_minutes", Reason: "must be between 1 and 43200"}
-	}
-	if s.NotFoundThreshold != 0 && (s.NotFoundThreshold < 20 || s.NotFoundThreshold > 10000) {
-		return &hosts.ValidationError{Field: "not_found_threshold", Reason: "must be 0 (off) or between 20 and 10000"}
-	}
-	switch s.IPv6PrefixBlock {
-	case "":
-		s.IPv6PrefixBlock = IPv6PrefixOff
-	case IPv6PrefixOff, IPv6Prefix64:
-	default:
-		return &hosts.ValidationError{Field: "ipv6_prefix_block", Reason: "must be off or 64"}
+	r := s.Rules()
+	if err := r.Normalize(); err != nil {
+		return err
 	}
 	if len(s.AllowCIDRs) > maxAllowCIDRs {
 		return &hosts.ValidationError{Field: "allow_cidrs", Reason: fmt.Sprintf("at most %d entries", maxAllowCIDRs)}
-	}
-	if len(s.CustomPatterns) > maxCustomPatterns {
-		return &hosts.ValidationError{Field: "custom_patterns", Reason: fmt.Sprintf("at most %d entries", maxCustomPatterns)}
 	}
 	cidrs := make([]string, len(s.AllowCIDRs))
 	for i, c := range s.AllowCIDRs {
@@ -91,15 +112,8 @@ func (s *Settings) Normalize() error {
 		}
 		cidrs[i] = p.String()
 	}
-	patterns := make([]string, len(s.CustomPatterns))
-	for i, p := range s.CustomPatterns {
-		p = strings.ToLower(p)
-		if err := ValidatePattern(p); err != nil {
-			return &hosts.ValidationError{Field: fmt.Sprintf("custom_patterns[%d]", i), Reason: err.Error()}
-		}
-		patterns[i] = p
-	}
-	s.AllowCIDRs, s.CustomPatterns = cidrs, patterns
+	*s = s.WithRules(r)
+	s.AllowCIDRs = cidrs
 	return nil
 }
 

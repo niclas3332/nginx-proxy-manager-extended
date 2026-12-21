@@ -1,6 +1,9 @@
 package analytics
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestParseUpstreamTime(t *testing.T) {
 	for in, want := range map[string]int64{
@@ -21,5 +24,24 @@ func TestParseUpstreamTime(t *testing.T) {
 	}
 	if _, err := parseUpstreamTime("abc"); err == nil {
 		t.Error("parseUpstreamTime(abc) accepted")
+	}
+}
+
+func TestParseBlockFields(t *testing.T) {
+	withBlk := strings.Replace(testJSON, `"trusted_proxy":"0"}`, `"trusted_proxy":"0","blk":"ua","uab":"l9scan"}`, 1)
+	l, err := ParseDatagram([]byte("<190>Dec 16 12:00:00 npme: " + withBlk))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := Normalize(l, &Snapshot{})
+	if err != nil || r.Blocked != "ua" || r.UAHit != "l9scan" {
+		t.Fatalf("blk/uab: %q %q %v", r.Blocked, r.UAHit, err)
+	}
+	l, err = ParseDatagram([]byte("<190>Dec 16 12:00:00 npme: " + testJSON))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r, err = Normalize(l, &Snapshot{}); err != nil || r.Blocked != "" || r.UAHit != "" {
+		t.Fatalf("without blk/uab: %q %q %v", r.Blocked, r.UAHit, err)
 	}
 }

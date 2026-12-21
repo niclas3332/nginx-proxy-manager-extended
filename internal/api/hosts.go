@@ -708,4 +708,41 @@ func registerHosts(h huma.API, d Deps) {
 			return &hostChangeOutput{Status: http.StatusOK, Body: hostChange(ctx, res)}, nil
 		})
 	}
+
+	Register(h, huma.Operation{
+		OperationID: "set-host-crowdsec-appsec",
+		Method:      http.MethodPut,
+		Path:        "/api/v1/hosts/{id}/crowdsec-appsec",
+		Summary:     "Turn the CrowdSec AppSec check of a host on or off",
+		Tags:        []string{"hosts"},
+		Description: "Changes only crowdsec_appsec of the host (proxy, site and app hosts; the admin host and other kinds → 422 invalid_input; " +
+			"an access list that is satisfied by any rule → 422 invalid_input, like update-host). Recorded in the audit log as " +
+			"host.appsec_enabled or host.appsec_disabled. Needs hosts:write on the host.",
+	}, OpMeta{Scope: authz.ScopeHostsWrite}, func(ctx context.Context, in *setHostAppSecInput) (*hostChangeOutput, error) {
+		p, _ := authz.FromContext(ctx)
+		if !p.Can(authz.ScopeHostsWrite, authz.KindHost, in.ID) {
+			return nil, missingScope(authz.ScopeHostsWrite)
+		}
+		stored, err := d.Proxy.GetHost(ctx, in.ID)
+		if err != nil {
+			return nil, proxyError(ctx, d.Log, err, "host_not_found")
+		}
+		if err := adminScope(p, stored.Kind); err != nil {
+			return nil, err
+		}
+		res, err := d.Proxy.SetHostAppSec(ctx, actorOf(ctx, in.ip), in.ID, in.Body.Enabled, in.DryRun)
+		if err != nil {
+			return nil, proxyError(ctx, d.Log, err, "host_not_found")
+		}
+		return &hostChangeOutput{Status: http.StatusOK, Body: hostChange(ctx, res)}, nil
+	})
+}
+
+type setHostAppSecInput struct {
+	clientInfo
+	ID     string `path:"id" doc:"Host ID"`
+	DryRun bool   `query:"dry_run" doc:"Validate and render the change without saving it"`
+	Body   struct {
+		Enabled bool `json:"enabled" doc:"Check every request with the CrowdSec AppSec component first (see crowdsec_appsec of the host)"`
+	}
 }

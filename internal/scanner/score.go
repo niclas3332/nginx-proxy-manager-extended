@@ -44,6 +44,8 @@ type Suspect struct {
 	Patterns       []string // by count desc, ≤ 5
 	HostIDs        []string
 	LastHit        time.Time
+	// Rule is the rule a block of the address names (reason rule:<Rule>): the rule with the most hits.
+	Rule string
 }
 
 // tracker scores addresses in memory. It is not safe for concurrent use: the caller holds its lock.
@@ -56,14 +58,23 @@ type tracker struct {
 	fullSweep time.Time
 }
 
-// observe records one hit (pattern != "") and/or one 404 and reports whether the address reached a
-// threshold. The Suspect is only filled when it did. 404s only count while not_found_threshold is
-// on; otherwise a plain 404 is ignored (it neither creates an entry nor keeps one alive). A full
-// table first drops addresses without a hit inside the window, then refuses new addresses.
+// observe is observeHits with at most one hit: a path pattern (pattern != "").
 func (t *tracker) observe(ip netip.Addr, at time.Time, pattern, hostID string, notFound bool, set Settings) (Suspect, bool) {
+	var hits []string
+	if pattern != "" {
+		hits = []string{pattern}
+	}
+	return t.observeHits(ip, at, hits, hostID, notFound, set)
+}
+
+// observeHits records the hits (path patterns and rule keys rule:<id> / ua:<pattern>; each is one hit) and/or one
+// 404 and reports whether the address reached a threshold. The Suspect is only filled when it did. 404s only count
+// while not_found_threshold is on; otherwise a plain 404 is ignored (it neither creates an entry nor keeps one alive).
+// A full table first drops addresses without a hit inside the window, then refuses new addresses.
+func (t *tracker) observeHits(ip netip.Addr, at time.Time, hits []string, hostID string, notFound bool, set Settings) (Suspect, bool) {
 	notFound = notFound && set.NotFoundThreshold > 0
 	minute := unixMinute(at)
-	if (pattern == "" && !notFound) || minute == 0 {
+	if (len(hits) == 0 && !notFound) || minute == 0 {
 		return Suspect{}, false
 	}
 	ip = ip.WithZone("").Unmap()
@@ -93,12 +104,12 @@ func (t *tracker) observe(ip netip.Addr, at time.Time, pattern, hostID string, n
 	if b.minute != minute {
 		*b = minuteBucket{minute: minute}
 	}
-	if pattern != "" {
+	for _, h := range hits {
 		b.hits = satInc(b.hits)
 		if s.patterns == nil {
 			s.patterns = make(map[string]int)
 		}
-		s.patterns[pattern]++
+		s.patterns[h]++
 	}
 	if notFound {
 		b.notFound = satInc(b.notFound)
@@ -109,11 +120,23 @@ func (t *tracker) observe(ip netip.Addr, at time.Time, pattern, hostID string, n
 	if at.After(s.last) {
 		s.last = at
 	}
-	hits, nf := s.count(minute, window)
-	if hits < set.Threshold && (set.NotFoundThreshold <= 0 || nf < set.NotFoundThreshold) {
+	n, nf := s.count(minute, window)
+	if n < set.Threshold && (set.NotFoundThreshold <= 0 || nf < set.NotFoundThreshold) {
 		return Suspect{}, false
 	}
-	return s.snapshot(ip, hits, nf), true
+	return s.snapshot(ip, n, nf), true
+}
+
+// snapshotOf returns the Suspect of a tracked address (its hits in the window up to at); an untracked address gives
+// a Suspect with only the address and at.
+func (t *tracker) snapshotOf(ip netip.Addr, at time.Time, set Settings) Suspect {
+	ip = ip.WithZone("").Unmap()
+	s := t.m[ip]
+	if s == nil {
+		return Suspect{IP: ip, Patterns: []string{}, HostIDs: []string{}, LastHit: at}
+	}
+	hits, nf := s.count(unixMinute(at), clampWindow(set.WindowMinutes))
+	return s.snapshot(ip, hits, nf)
 }
 
 // forget drops the score of ip (after a block or an unblock).
@@ -219,7 +242,8 @@ func (s *suspect) snapshot(ip netip.Addr, hits, notFound int) Suspect {
 	if len(patterns) > maxSuspectPatterns {
 		patterns = patterns[:maxSuspectPatterns]
 	}
-	return Suspect{IP: ip, Hits: hits, NotFound: notFound, Patterns: patterns, HostIDs: slices.Clone(s.hosts), LastHit: s.last}
+	return Suspect{IP: ip, Hits: hits, NotFound: notFound, Patterns: patterns, HostIDs: slices.Clone(s.hosts), LastHit: s.last,
+		Rule: blockRule(s.patterns, notFound)}
 }
 
 // clampWindow keeps the window inside the ring of 60 buckets.

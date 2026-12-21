@@ -22,9 +22,9 @@ import (
 type scannerBlockBody struct {
 	ID         string    `json:"id" doc:"Empty in a dry run of a new block"`
 	IP         string    `json:"ip" example:"203.0.113.9" doc:"The blocked address, or the blocked range in CIDR notation"`
-	Reason     string    `json:"reason" doc:"auto (the scanner blocker) or manual"`
+	Reason     string    `json:"reason" doc:"manual, rule:<rule id> (an automatic block of the scanner blocker: attack_paths, many_404s, host_sweep, default_server, no_user_agent or user_agents) or auto (automatic blocks made before the blocking rules)"`
 	Note       string    `json:"note"`
-	Patterns   []string  `json:"patterns" doc:"Patterns the address hit, the most hits first (automatic blocks)"`
+	Patterns   []string  `json:"patterns" doc:"Patterns and rule hits (rule:<id>, ua:<user-agent pattern>) of the address, the most hits first (automatic blocks)"`
 	HostIDs    []string  `json:"host_ids" doc:"Hosts the address hit (automatic blocks)"`
 	Hits       int       `json:"hits" doc:"Pattern hits or 404 responses in the window that led to the block"`
 	CreatedAt  time.Time `json:"created_at"`
@@ -118,13 +118,64 @@ type ScannerSettingsBody struct {
 	BuiltinPatterns   bool     `json:"builtin_patterns" doc:"Use the built-in patterns (builtin)"`
 	CustomPatterns    []string `json:"custom_patterns" example:"[\"/backup.zip\"]" doc:"Own patterns (at most 100): lowercase, start with / or *, * only as the first and/or last character, 2..200 characters. /a exact, /a* prefix, *a suffix, *a* contains."`
 	IPv6PrefixBlock   string   `json:"ipv6_prefix_block,omitempty" enum:"off,64" doc:"off (default) or 64: an automatic block of an IPv6 address blocks its whole /64 (unless the /64 holds a never-blocked address). Absent: off."`
+	// The rule objects are pointers so an older client can leave them out: absent keeps the stored rule.
+	HostSweep     *ScannerHostSweepBody `json:"host_sweep,omitempty" doc:"Rule host_sweep: an address that requests many different hosts in a short time is blocked. Absent on a change: the stored rule stays."`
+	DefaultServer *ScannerToggleBody    `json:"default_server,omitempty" doc:"Rule default_server: a request to the default server (a Host no host serves; not ACME challenges, not the HTTPS answer 421) is one hit. Absent on a change: the stored rule stays."`
+	NoUserAgent   *ScannerToggleBody    `json:"no_user_agent,omitempty" doc:"Rule no_user_agent: a request without User-Agent header is one hit (default off). Absent on a change: the stored rule stays."`
+	UserAgents    *ScannerUARuleBody    `json:"user_agents,omitempty" doc:"Rule user_agents: nginx refuses requests of known scanner user agents (444); each refused request is one hit, a pattern with ban blocks at once. Absent on a change: the stored rule stays."`
+}
+
+// ScannerHostSweepBody is the host sweep rule.
+type ScannerHostSweepBody struct {
+	Enabled       bool `json:"enabled"`
+	Hosts         int  `json:"hosts" example:"8" doc:"Different hosts one address requests inside the window that block it (3..64)"`
+	WindowMinutes int  `json:"window_minutes" example:"10" doc:"Window in minutes (1..60)"`
+}
+
+// ScannerToggleBody is a rule that is only on or off.
+type ScannerToggleBody struct {
+	Enabled bool `json:"enabled"`
+}
+
+// ScannerUARuleBody is the blocked user agents rule.
+type ScannerUARuleBody struct {
+	Enabled    bool                 `json:"enabled"`
+	BuiltinOff []string             `json:"builtin_off" required:"false" doc:"Built-in patterns (builtin_user_agents) that are not used"`
+	BuiltinBan []string             `json:"builtin_ban" required:"false" doc:"Built-in patterns whose first refused request blocks the address at once"`
+	Custom     []ScannerUAEntryBody `json:"custom" required:"false" maxItems:"100" doc:"Own patterns (at most 100)"`
+}
+
+// ScannerUAEntryBody is an own blocked user-agent pattern.
+type ScannerUAEntryBody struct {
+	Pattern string `json:"pattern" maxLength:"64" example:"badbot" doc:"Text the User-Agent header contains (case insensitive): 2..64 characters of a-z, 0-9, space and . _ / + ( ) -, starting with a letter or digit; saved lowercase"`
+	Ban     bool   `json:"ban" required:"false" doc:"The first refused request blocks the address at once"`
+}
+
+// ScannerRulesBody are the blocking rules a fleet controller shares: the scanner settings without the allow fields.
+type ScannerRulesBody struct {
+	Enabled           bool                 `json:"enabled"`
+	Threshold         int                  `json:"threshold"`
+	WindowMinutes     int                  `json:"window_minutes"`
+	BlockMinutes      int                  `json:"block_minutes"`
+	Escalate          bool                 `json:"escalate"`
+	NotFoundThreshold int                  `json:"not_found_threshold"`
+	BuiltinPatterns   bool                 `json:"builtin_patterns"`
+	CustomPatterns    []string             `json:"custom_patterns"`
+	IPv6PrefixBlock   string               `json:"ipv6_prefix_block"`
+	HostSweep         ScannerHostSweepBody `json:"host_sweep"`
+	DefaultServer     ScannerToggleBody    `json:"default_server"`
+	NoUserAgent       ScannerToggleBody    `json:"no_user_agent"`
+	UserAgents        ScannerUARuleBody    `json:"user_agents"`
 }
 
 // ScannerSettingsOutputBody are the scanner blocker settings with the read state and the built-in patterns.
 type ScannerSettingsOutputBody struct {
 	ScannerSettingsBody
-	StoredInvalid bool     `json:"stored_invalid" doc:"true when the stored settings could not be read: the blocker is off until valid settings are saved"`
-	Builtin       []string `json:"builtin" doc:"The built-in patterns"`
+	StoredInvalid     bool              `json:"stored_invalid" doc:"true when the stored settings could not be read: the blocker is off until valid settings are saved"`
+	Builtin           []string          `json:"builtin" doc:"The built-in patterns"`
+	BuiltinUserAgents []string          `json:"builtin_user_agents" doc:"The built-in blocked user-agent patterns"`
+	FleetRules        *ScannerRulesBody `json:"fleet_rules" required:"false" doc:"The rules a fleet controller shares with this instance; they are used instead of the rule fields above (change them on the controller). null while this instance uses its own rules."`
+	RuleOverrides     []string          `json:"rule_overrides" doc:"Rules turned off on this instance while it uses the shared rules (update-scanner-rule-overrides)"`
 }
 
 type scannerSettingsOutput struct{ Body ScannerSettingsOutputBody }
@@ -198,8 +249,84 @@ func blockResponse(b scanner.Block, now time.Time) scannerBlockBody {
 	}
 }
 
-func scannerSettingsResponse(s scanner.Settings, invalid bool) ScannerSettingsOutputBody {
-	return ScannerSettingsOutputBody{ScannerSettingsBody: ScannerSettingsBody(s), StoredInvalid: invalid, Builtin: append([]string{}, scanner.Builtin...)}
+func scannerSettingsResponse(svc *scanner.Service, s scanner.Settings, invalid bool) ScannerSettingsOutputBody {
+	out := ScannerSettingsOutputBody{ScannerSettingsBody: scannerSettingsBody(s), StoredInvalid: invalid,
+		Builtin: append([]string{}, scanner.Builtin...), BuiltinUserAgents: append([]string{}, scanner.BuiltinUserAgents...),
+		RuleOverrides: []string{}}
+	if r := svc.FleetRules(); r != nil {
+		b := scannerRulesBody(*r)
+		out.FleetRules = &b
+		out.RuleOverrides = orEmpty(svc.RuleOverrides())
+	}
+	return out
+}
+
+func uaRuleBody(u scanner.UARule) ScannerUARuleBody {
+	b := ScannerUARuleBody{Enabled: u.Enabled, BuiltinOff: orEmpty(u.BuiltinOff), BuiltinBan: orEmpty(u.BuiltinBan),
+		Custom: make([]ScannerUAEntryBody, len(u.Custom))}
+	for i, e := range u.Custom {
+		b.Custom[i] = ScannerUAEntryBody(e)
+	}
+	return b
+}
+
+func (b ScannerUARuleBody) rule() scanner.UARule {
+	u := scanner.UARule{Enabled: b.Enabled, BuiltinOff: orEmpty(b.BuiltinOff), BuiltinBan: orEmpty(b.BuiltinBan),
+		Custom: make([]scanner.UAEntry, len(b.Custom))}
+	for i, e := range b.Custom {
+		u.Custom[i] = scanner.UAEntry(e)
+	}
+	return u
+}
+
+// scannerSettingsBody is the body of s with every rule object present.
+func scannerSettingsBody(s scanner.Settings) ScannerSettingsBody {
+	hs, ds, nu, ua := ScannerHostSweepBody(s.HostSweep), ScannerToggleBody(s.DefaultServer), ScannerToggleBody(s.NoUserAgent), uaRuleBody(s.UserAgents)
+	return ScannerSettingsBody{
+		Enabled: s.Enabled, Threshold: s.Threshold, WindowMinutes: s.WindowMinutes, BlockMinutes: s.BlockMinutes, Escalate: s.Escalate,
+		NotFoundThreshold: s.NotFoundThreshold, NeverBlockPrivate: s.NeverBlockPrivate, AllowCIDRs: orEmpty(s.AllowCIDRs),
+		BuiltinPatterns: s.BuiltinPatterns, CustomPatterns: orEmpty(s.CustomPatterns), IPv6PrefixBlock: s.IPv6PrefixBlock,
+		HostSweep: &hs, DefaultServer: &ds, NoUserAgent: &nu, UserAgents: &ua,
+	}
+}
+
+// scannerSettingsOf returns the scanner settings of b; a rule object that b leaves out keeps its value in cur. (A
+// function, not a method: ScannerSettingsBody is embedded and huma's schema links need embedded types without methods.)
+func scannerSettingsOf(b ScannerSettingsBody, cur scanner.Settings) scanner.Settings {
+	s := scanner.Settings{
+		Enabled: b.Enabled, Threshold: b.Threshold, WindowMinutes: b.WindowMinutes, BlockMinutes: b.BlockMinutes, Escalate: b.Escalate,
+		NotFoundThreshold: b.NotFoundThreshold, NeverBlockPrivate: b.NeverBlockPrivate, AllowCIDRs: b.AllowCIDRs,
+		BuiltinPatterns: b.BuiltinPatterns, CustomPatterns: b.CustomPatterns, IPv6PrefixBlock: b.IPv6PrefixBlock,
+		HostSweep: cur.HostSweep, DefaultServer: cur.DefaultServer, NoUserAgent: cur.NoUserAgent, UserAgents: cur.UserAgents,
+	}
+	if b.HostSweep != nil {
+		s.HostSweep = scanner.HostSweepRule(*b.HostSweep)
+	}
+	if b.DefaultServer != nil {
+		s.DefaultServer = scanner.ToggleRule(*b.DefaultServer)
+	}
+	if b.NoUserAgent != nil {
+		s.NoUserAgent = scanner.ToggleRule(*b.NoUserAgent)
+	}
+	if b.UserAgents != nil {
+		s.UserAgents = b.UserAgents.rule()
+	}
+	return s
+}
+
+func scannerRulesBody(r scanner.Rules) ScannerRulesBody {
+	return ScannerRulesBody{
+		Enabled: r.Enabled, Threshold: r.Threshold, WindowMinutes: r.WindowMinutes, BlockMinutes: r.BlockMinutes, Escalate: r.Escalate,
+		NotFoundThreshold: r.NotFoundThreshold, BuiltinPatterns: r.BuiltinPatterns, CustomPatterns: orEmpty(r.CustomPatterns),
+		IPv6PrefixBlock: r.IPv6PrefixBlock, HostSweep: ScannerHostSweepBody(r.HostSweep), DefaultServer: ScannerToggleBody(r.DefaultServer),
+		NoUserAgent: ScannerToggleBody(r.NoUserAgent), UserAgents: uaRuleBody(r.UserAgents),
+	}
+}
+
+// fleetRulesManaged is the answer to a rule change while this instance uses the rules shared by the fleet controller.
+func fleetRulesManaged() error {
+	return Err(http.StatusConflict, "fleet_managed", "The blocking rules are shared by the fleet controller.",
+		"Change them on the controller, or turn single rules off on this instance.")
 }
 
 func registerScanner(h huma.API, d Deps) {
@@ -321,35 +448,138 @@ func registerScanner(h huma.API, d Deps) {
 	Register(h, huma.Operation{
 		OperationID: "get-scanner-settings", Method: http.MethodGet, Path: "/api/v1/settings/scanner",
 		Summary: "Get the scanner blocker settings", Tags: []string{tag},
-		Description: "The settings and the built-in patterns. Needs logs:read on all resources.",
+		Description: "This instance's stored settings, the built-in patterns and user agents, and in a fleet the rules the controller " +
+			"shares (fleet_rules; used instead of the rule fields) with the rules turned off here (rule_overrides). " +
+			"get-scanner-rules has the settings in use. Needs logs:read on all resources.",
 	}, OpMeta{Scope: read}, func(ctx context.Context, _ *struct{}) (*scannerSettingsOutput, error) {
 		if err := requireGlobal(ctx, read); err != nil {
 			return nil, err
 		}
 		s, invalid := d.Scanner.Settings()
-		return &scannerSettingsOutput{Body: scannerSettingsResponse(s, invalid)}, nil
+		return &scannerSettingsOutput{Body: scannerSettingsResponse(d.Scanner, s, invalid)}, nil
 	})
 
 	Register(h, huma.Operation{
 		OperationID: "update-scanner-settings", Method: http.MethodPut, Path: "/api/v1/settings/scanner",
 		Summary: "Change the scanner blocker settings", Tags: []string{tag},
 		Description: "Replaces all settings and returns the saved settings (patterns lowercased, allow_cidrs canonical); with dry_run=true it only " +
-			"validates them and saves nothing. Takes effect at once. Recorded in the audit log as settings.scanner_updated.",
+			"validates them and saves nothing. A rule object (host_sweep, default_server, no_user_agent, user_agents) that is left out keeps its stored value. " +
+			"While this instance uses the rules shared by the fleet controller, a change of a rule field is 409 fleet_managed " +
+			"(never_block_private and allow_cidrs stay editable). Takes effect at once. Recorded in the audit log as settings.scanner_updated.",
 	}, OpMeta{Scope: authz.ScopeSettingsWrite}, func(ctx context.Context, in *updateScannerSettingsInput) (*updateScannerSettingsOutput, error) {
 		if err := requireGlobal(ctx, authz.ScopeSettingsWrite); err != nil {
 			return nil, err
 		}
 		p, _ := authz.FromContext(ctx)
-		saved, err := d.Scanner.UpdateSettings(ctx, p, in.ip, scanner.Settings(in.Body), in.DryRun)
+		cur, _ := d.Scanner.Settings()
+		saved, err := d.Scanner.UpdateSettings(ctx, p, in.ip, scannerSettingsOf(in.Body, cur), in.DryRun)
+		if errors.Is(err, scanner.ErrFleetManaged) {
+			return nil, fleetRulesManaged()
+		}
 		if err != nil {
 			return nil, errorSettingsError(ctx, d, "update scanner settings", err)
 		}
 		out := &updateScannerSettingsOutput{}
-		out.Body.ScannerSettingsOutputBody, out.Body.DryRun = scannerSettingsResponse(saved, false), in.DryRun
+		out.Body.ScannerSettingsOutputBody, out.Body.DryRun = scannerSettingsResponse(d.Scanner, saved, false), in.DryRun
 		return out, nil
 	})
 
 	registerScannerAllow(h, d)
+	registerScannerRules(h, d)
+}
+
+type scannerRuleBody struct {
+	ID        string `json:"id" enum:"attack_paths,many_404s,host_sweep,default_server,no_user_agent,user_agents"`
+	Enabled   bool   `json:"enabled" doc:"The rule is on in the rules in use (this instance's own, or the ones the fleet controller shares), before rule_overrides"`
+	OffHere   bool   `json:"off_here" doc:"The rule is turned off on this instance (only while the shared rules are used)"`
+	Hits24h   int    `json:"hits_24h" doc:"Hits of the rule since since (counted in memory: a restart starts at zero)"`
+	Blocks24h int    `json:"blocks_24h" doc:"Blocks of this instance with reason rule:<id> in the last 24 hours"`
+}
+
+type getScannerRulesOutput struct {
+	Body struct {
+		Source     string              `json:"source" enum:"local,fleet" doc:"local: this instance's own rules; fleet: the rules the fleet controller shares"`
+		Controller string              `json:"controller" doc:"Name of the controller that shares the rules (source fleet)"`
+		Overrides  []string            `json:"overrides" doc:"Rules turned off on this instance (they apply only while the shared rules are used)"`
+		Since      time.Time           `json:"since" doc:"Start of the counters: the start of npme or 24 hours ago, whichever is later"`
+		Rules      []scannerRuleBody   `json:"rules"`
+		Settings   ScannerSettingsBody `json:"settings" doc:"The scanner settings in use: this instance's settings with the shared rules and the overrides applied"`
+	}
+}
+
+type updateScannerRuleOverridesInput struct {
+	clientInfo
+	DryRun bool `query:"dry_run" doc:"Validate the overrides without saving them"`
+	Body   struct {
+		Off []string `json:"off" maxItems:"20" doc:"Rule IDs to turn off on this instance: attack_paths, many_404s, host_sweep, default_server, no_user_agent, user_agents"`
+	}
+}
+
+type updateScannerRuleOverridesOutput struct {
+	Body struct {
+		Off    []string `json:"off" doc:"The rules turned off on this instance"`
+		DryRun bool     `json:"dry_run" doc:"true when the overrides were only validated and not saved"`
+	}
+}
+
+// registerScannerRules adds get-scanner-rules and update-scanner-rule-overrides.
+func registerScannerRules(h huma.API, d Deps) {
+	const tag = "scanner"
+	read, settings := authz.ScopeLogsRead, authz.ScopeSettingsWrite
+
+	Register(h, huma.Operation{
+		OperationID: "get-scanner-rules", Method: http.MethodGet, Path: "/api/v1/scanner/rules",
+		Summary: "Get the blocking rules and their counters", Tags: []string{tag},
+		Description: "Every blocking rule with whether it is on, whether it is turned off on this instance, its hits and its blocks of the last 24 hours, " +
+			"where the rules come from (this instance or the fleet controller) and the scanner settings in use. Needs logs:read on all resources.",
+	}, OpMeta{Scope: read}, func(ctx context.Context, _ *struct{}) (*getScannerRulesOutput, error) {
+		if err := requireGlobal(ctx, read); err != nil {
+			return nil, err
+		}
+		v, err := d.Scanner.Rules(ctx)
+		if err != nil {
+			return nil, scannerError(ctx, d, err)
+		}
+		out := &getScannerRulesOutput{}
+		b := &out.Body
+		b.Source, b.Controller, b.Overrides, b.Since = v.Source, v.Controller, orEmpty(v.Overrides), v.Since.UTC()
+		if b.Source == "fleet" && b.Controller == "" && d.AllowSources != nil {
+			_, _, b.Controller = d.AllowSources(ctx)
+		}
+		b.Rules = make([]scannerRuleBody, len(v.Items))
+		for i, r := range v.Items {
+			b.Rules[i] = scannerRuleBody{ID: r.ID, Enabled: r.Enabled, OffHere: r.OffHere, Hits24h: r.Hits24h, Blocks24h: r.Blocks24h}
+		}
+		b.Settings = scannerSettingsBody(d.Scanner.EffectiveSettings())
+		return out, nil
+	})
+
+	Register(h, huma.Operation{
+		OperationID: "update-scanner-rule-overrides", Method: http.MethodPut, Path: "/api/v1/scanner/rules/overrides",
+		Summary: "Turn shared blocking rules off on this instance", Tags: []string{tag},
+		Description: "Replaces the list of rules turned off on this instance while it uses the rules shared by the fleet controller " +
+			"(attack_paths turns off every path pattern, many_404s the 404 threshold, the others their rule). Without shared rules: 409 fleet_not_managed. " +
+			"An unknown rule ID is 422 invalid_input. Recorded in the audit log as scanner.rule_overrides_updated. Needs settings:write on all resources.",
+	}, OpMeta{Scope: settings}, func(ctx context.Context, in *updateScannerRuleOverridesInput) (*updateScannerRuleOverridesOutput, error) {
+		if err := requireGlobal(ctx, settings); err != nil {
+			return nil, err
+		}
+		p, _ := authz.FromContext(ctx)
+		err := d.Scanner.SetRuleOverrides(ctx, p, in.ip, in.Body.Off, in.DryRun)
+		if errors.Is(err, scanner.ErrNoFleetRules) {
+			return nil, Err(http.StatusConflict, "fleet_not_managed", "This instance does not use blocking rules shared by a fleet controller.",
+				"Without shared rules, change the rules here directly.")
+		}
+		if err != nil {
+			return nil, scannerError(ctx, d, err)
+		}
+		out := &updateScannerRuleOverridesOutput{}
+		out.Body.Off, out.Body.DryRun = orEmpty(in.Body.Off), in.DryRun
+		if !in.DryRun {
+			out.Body.Off = orEmpty(d.Scanner.RuleOverrides())
+		}
+		return out, nil
+	})
 }
 
 type scannerAllowEntryBody struct {
