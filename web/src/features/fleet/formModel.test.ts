@@ -32,10 +32,14 @@ describe("mixed and before texts", () => {
     expect(isMixed(rows, "days")).toBe(true);
     expect(isMixed(rows, "bots")).toBe(false);
   });
-  test("mixed line lists every instance, before says 'on all' for one value", () => {
+  // Owner rule 2026-12-21: equal values are named once, the most common first (was "npme: 30 · Hetzner: 14 · vicki: 30"
+  // and "npme 30 · Hetzner 14 · vicki 30").
+  test("mixed line groups equal values (majority first), before says 'on all' for one value", () => {
     const items = rows.map((r) => ({ id: r.id, name: r.name, value: r.values.days }));
-    expect(mixedText(items)).toBe("npme: 30 · Hetzner: 14 · vicki: 30");
-    expect(beforeText(items)).toBe("npme 30 · Hetzner 14 · vicki 30");
+    expect(mixedText(items)).toBe("npme, vicki: 30 · Hetzner: 14");
+    expect(beforeText(items)).toBe("30 on npme, vicki · 14 on Hetzner");
+    const minorityFirst = [{ id: "a", name: "a", value: 1 }, { id: "b", name: "b", value: 2 }, { id: "c", name: "c", value: 2 }];
+    expect(mixedText(minorityFirst)).toBe("b, c: 2 · a: 1");
     expect(beforeText(items.map((i) => ({ ...i, value: 30 })))).toBe("30 on all");
     expect(beforeText([{ id: "x", name: "x", value: true }])).toBe("on");
   });

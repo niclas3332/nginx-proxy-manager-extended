@@ -76,7 +76,7 @@ function setText(scope: FormScope): string {
 }
 
 /**
- * The line under a field: "Mixed npme: 30 · Hetzner: 14" while the values differ, or "Set on all 4 instances when you
+ * The line under a field: "Mixed npme, vicki: 30 · Hetzner: 14" while the values differ, or "Set on all 4 instances when you
  * save · undo" and "Before: …" while it is changed. Nothing otherwise.
  */
 export function FieldNote<T>({ field, format = formatValue, id }: { field: FieldBinding<T>; format?: (v: T) => string; id?: string }) {

@@ -141,17 +141,32 @@ export function formatValue(v: unknown): string {
 
 export type Named<T> = { id: string; name: string; value: T };
 
-/** "npme: 30 · Hetzner: 14" (the line under a mixed field). */
-export function mixedText<T>(items: Named<T>[], fmt: (v: T) => string = formatValue): string {
-  return items.map((i) => `${i.name}: ${fmt(i.value)}`).join(" · ");
+/** Instances with equal values grouped, the value most instances have first (ties keep the order of appearance). */
+function byValue<T>(items: Named<T>[]): { value: T; names: string[] }[] {
+  const out: { value: T; names: string[] }[] = [];
+  for (const i of items) {
+    const g = out.find((x) => same(x.value, i.value));
+    if (g) g.names.push(i.name);
+    else out.push({ value: i.value, names: [i.name] });
+  }
+  return out.map((g, n) => ({ g, n })).sort((a, b) => b.g.names.length - a.g.names.length || a.n - b.n).map((x) => x.g);
 }
 
-/** "30 on all" when every instance had the same value (or the one instance's value), else "npme 30 · Hetzner 14". */
+/** "npme, vicki: 30 · Hetzner: 14" (the line under a mixed field): equal values once, the most common first. */
+export function mixedText<T>(items: Named<T>[], fmt: (v: T) => string = formatValue): string {
+  return byValue(items)
+    .map((g) => `${g.names.join(", ")}: ${fmt(g.value)}`)
+    .join(" · ");
+}
+
+/** "30 on all" when every instance had the same value (or the one instance's value), else "30 on npme, vicki · 14 on Hetzner". */
 export function beforeText<T>(items: Named<T>[], fmt: (v: T) => string = formatValue): string {
   if (items.length === 0) return "–";
   if (items.length === 1) return fmt(items[0].value);
   if (items.every((i) => same(i.value, items[0].value))) return `${fmt(items[0].value)} on all`;
-  return items.map((i) => `${i.name} ${fmt(i.value)}`).join(" · ");
+  return byValue(items)
+    .map((g) => `${fmt(g.value)} on ${g.names.join(", ")}`)
+    .join(" · ");
 }
 
 /** Result of saving one instance. skipped = not written (why); problem = the write failed. */
