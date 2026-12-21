@@ -56,7 +56,7 @@ type Watcher struct {
 	// unclaimed are stored names no owner has set since Load; persist keeps them, so an owner that registers late
 	// still finds its last good answers
 	unclaimed map[string]bool
-	onChange []func()
+	onChange  []func()
 
 	wake    chan struct{}
 	writeMu sync.Mutex // one kv write at a time, in order
