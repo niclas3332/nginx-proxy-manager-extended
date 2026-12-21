@@ -1,0 +1,132 @@
+package cfapi
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+)
+
+// maxErrorText is the longest Cloudflare error text an APIError keeps.
+const maxErrorText = 200
+
+// APIError is an error answer of the Cloudflare API (not 401, 403 or 404) with the first error Cloudflare names. The
+// message is scrubbed of every credential value and cut to 200 characters; it never holds the URL or the body.
+type APIError struct {
+	Status  int
+	Code    int    // Cloudflare's error code (0 = none)
+	Message string // Cloudflare's error text, scrubbed ("" = none)
+}
+
+func (e *APIError) Error() string {
+	if e.Message == "" {
+		return fmt.Sprintf("the Cloudflare API answered HTTP %d", e.Status)
+	}
+	if e.Code != 0 {
+		return fmt.Sprintf("the Cloudflare API answered HTTP %d: %s (code %d)", e.Status, e.Message, e.Code)
+	}
+	return fmt.Sprintf("the Cloudflare API answered HTTP %d: %s", e.Status, e.Message)
+}
+
+// apiError reads the errors of an error answer.
+func (c *Client) apiError(status int, raw []byte) error {
+	var env struct {
+		Errors []struct {
+			Code    int    `json:"code"`
+			Message string `json:"message"`
+		} `json:"errors"`
+	}
+	e := &APIError{Status: status}
+	if json.Unmarshal(raw, &env) == nil && len(env.Errors) > 0 {
+		e.Code = env.Errors[0].Code
+		e.Message = c.scrub(env.Errors[0].Message)
+	}
+	return e
+}
+
+// scrub removes every credential value (at least 6 bytes) and control characters from a text of Cloudflare and cuts
+// it to maxErrorText bytes.
+func (c *Client) scrub(msg string) string {
+	vals := make([]string, 0, len(c.values))
+	for _, v := range c.values {
+		if v = strings.TrimSpace(v); len(v) >= 6 {
+			vals = append(vals, v)
+		}
+	}
+	slices.SortFunc(vals, func(a, b string) int { return cmp.Compare(len(b), len(a)) })
+	for _, v := range vals {
+		msg = strings.ReplaceAll(msg, v, "***")
+	}
+	msg = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, strings.ToValidUTF8(msg, ""))
+	msg = strings.TrimSpace(msg)
+	if len(msg) > maxErrorText {
+		cut := maxErrorText
+		for cut > 0 && !utf8.RuneStart(msg[cut]) {
+			cut--
+		}
+		msg = msg[:cut]
+	}
+	return msg
+}
+
+// RecordInput is the body of a record create or update. Comment nil keeps the stored comment on an update.
+type RecordInput struct {
+	Type    string  `json:"type"`
+	Name    string  `json:"name"`
+	Content string  `json:"content"`
+	TTL     int     `json:"ttl"`
+	Proxied *bool   `json:"proxied,omitempty"`
+	Comment *string `json:"comment,omitempty"`
+}
+
+// CreateRecord creates a record in the zone.
+func (c *Client) CreateRecord(ctx context.Context, zoneID string, in RecordInput) (Record, error) {
+	if !validID(zoneID) {
+		return Record{}, ErrNotFound
+	}
+	var out Record
+	if _, err := c.Do(ctx, http.MethodPost, "/zones/"+zoneID+"/dns_records", nil, in, false, &out); err != nil {
+		return Record{}, err
+	}
+	return out, nil
+}
+
+// UpdateRecord changes a record (PATCH: fields left out stay as they are).
+func (c *Client) UpdateRecord(ctx context.Context, zoneID, recordID string, in RecordInput) (Record, error) {
+	return c.patch(ctx, zoneID, recordID, in)
+}
+
+// SetProxied turns Cloudflare's proxy of a record on or off.
+func (c *Client) SetProxied(ctx context.Context, zoneID, recordID string, proxied bool) (Record, error) {
+	return c.patch(ctx, zoneID, recordID, map[string]bool{"proxied": proxied})
+}
+
+func (c *Client) patch(ctx context.Context, zoneID, recordID string, body any) (Record, error) {
+	if !validID(zoneID) || !validID(recordID) {
+		return Record{}, ErrNotFound
+	}
+	var out Record
+	if _, err := c.Do(ctx, http.MethodPatch, "/zones/"+zoneID+"/dns_records/"+recordID, nil, body, false, &out); err != nil {
+		return Record{}, err
+	}
+	return out, nil
+}
+
+// DeleteRecord removes a record.
+func (c *Client) DeleteRecord(ctx context.Context, zoneID, recordID string) error {
+	if !validID(zoneID) || !validID(recordID) {
+		return ErrNotFound
+	}
+	_, err := c.Do(ctx, http.MethodDelete, "/zones/"+zoneID+"/dns_records/"+recordID, nil, nil, false, nil)
+	return err
+}

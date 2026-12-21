@@ -161,7 +161,7 @@ func (c *Client) Do(ctx context.Context, method, path string, q url.Values, body
 	case resp.StatusCode == http.StatusNotFound:
 		return nil, ErrNotFound
 	case resp.StatusCode/100 != 2:
-		return nil, fmt.Errorf("the Cloudflare API answered HTTP %d", resp.StatusCode)
+		return nil, c.apiError(resp.StatusCode, raw)
 	}
 	var env Answer
 	if json.Unmarshal(raw, &env) != nil || !env.Success {
@@ -237,6 +237,11 @@ type Record struct {
 	Content string `json:"content"`
 	Proxied bool   `json:"proxied"`
 	TTL     int    `json:"ttl"`
+	// Proxiable: Cloudflare can proxy this record (A, AAAA and CNAME with a public target).
+	Proxiable bool `json:"proxiable"`
+	// Comment is the record's note; npme marks the records it created there (see internal/dnsmgmt).
+	Comment    string    `json:"comment"`
+	ModifiedOn time.Time `json:"modified_on"`
 }
 
 // ListRecords returns the records of the zone with exactly this name ("" = every record; at most 20 pages of 100).

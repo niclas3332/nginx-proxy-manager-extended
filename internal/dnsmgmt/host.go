@@ -1,0 +1,353 @@
+package dnsmgmt
+
+import (
+	"context"
+	"fmt"
+	"net/netip"
+	"strings"
+)
+
+// MaxHostRecords is the most records one host sync takes.
+const MaxHostRecords = 100
+
+// Actions of a host sync.
+const (
+	ActionCreate    = "create"
+	ActionUpdate    = "update"
+	ActionUnchanged = "unchanged"
+	ActionDelete    = "delete"
+	ActionSkip      = "skip"
+)
+
+// Reasons of a skipped host record.
+const (
+	ReasonNoZone    = "no_zone"    // no zone of a credential used for DNS management holds the domain
+	ReasonTunnel    = "tunnel"     // the name is served by a Cloudflare Tunnel
+	ReasonForeign   = "foreign"    // a record npme did not create is in the way (send replace to update it)
+	ReasonOtherHost = "other_host" // the record of another npme host is in the way (send replace to take it over)
+)
+
+// HostRecordInput is one wanted record of a host: the domain points at Content (an IPv4 address = A record, an IPv6
+// address = AAAA record). Replace lets the sync update a record npme did not create (it becomes npme's).
+type HostRecordInput struct {
+	Domain, Content  string
+	Proxied, Replace bool
+}
+
+// HostSync is the wanted DNS state of a host. Instance is the fleet ID of the instance that serves the host
+// ("local" = this one); it goes into the record comment. Prune deletes the host's records that are no longer wanted.
+type HostSync struct {
+	HostID, Instance string
+	Records          []HostRecordInput
+	Prune            bool
+}
+
+// HostChange is what the sync does (or did) for one record.
+type HostChange struct {
+	Domain    string
+	Type      string
+	Action    string
+	Reason    string    // skip only
+	Zone      *ZoneInfo // nil: no zone
+	Record    Record    // the record after the change, the deleted one, or the one in the way (skip)
+	Conflicts []Record  // records in the way (skip) or left next to the replaced one (update with replace)
+}
+
+func validRef(s string) bool {
+	if s == "" || len(s) > 36 {
+		return false
+	}
+	for _, r := range s {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Service) hostOwns(r Record, hostID string) bool {
+	_, h := r.Owner()
+	return hostID != "" && h == hostID
+}
+
+type step struct {
+	ch   HostChange
+	z    linkedZone
+	next Record
+	take bool // replace: the record becomes npme's (comment set)
+}
+
+// SyncHost makes the records of a host match in: it creates missing records, updates the host's records (content,
+// proxied) and, with Prune, deletes the host's records for domains it no longer has. It never changes a tunnel
+// record, and a record npme did not create (or that another host owns) only with Replace. A dry run (also without
+// host ID or contents) only plans; the plan of a real run is made on fresh records.
+func (s *Service) SyncHost(ctx context.Context, a Actor, in HostSync, dryRun bool) ([]HostChange, error) {
+	if in.HostID != "" && !validRef(in.HostID) {
+		return nil, invalid("host_id", "must be a host ID")
+	}
+	if in.HostID == "" && !dryRun {
+		return nil, invalid("host_id", "is required")
+	}
+	if in.Instance == "" {
+		in.Instance = "local"
+	}
+	if !validRef(in.Instance) {
+		return nil, invalid("host_instance", "must be an instance ID or local")
+	}
+	if len(in.Records) > MaxHostRecords {
+		return nil, invalid("records", "at most %d records", MaxHostRecords)
+	}
+	v, err := s.load(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !dryRun {
+		for _, z := range v.zones {
+			s.changed(z.ID)
+		}
+	}
+	all, zerrs, err := s.collect(ctx, v.zones)
+	if err != nil {
+		return nil, err
+	}
+	failed := map[string]string{}
+	for _, e := range zerrs {
+		failed[e.Zone.ID] = e.Error
+	}
+	byZone := map[string][]Record{}
+	for _, r := range all {
+		byZone[r.Zone.ID] = append(byZone[r.Zone.ID], r.Record)
+	}
+
+	var steps []step
+	wanted := map[string]bool{} // name + "\x00" + type
+	for i, it := range in.Records {
+		field := fmt.Sprintf("records[%d]", i)
+		domain := normName(it.Domain)
+		if !validName(domain, true) {
+			return nil, invalid(field+".domain", "must be a domain name")
+		}
+		typ := ""
+		content := strings.TrimSpace(it.Content)
+		if content != "" {
+			ad, err := netip.ParseAddr(content)
+			if err != nil || ad.Zone() != "" || ad.Is4In6() {
+				return nil, invalid(field+".content", "must be an IPv4 or IPv6 address")
+			}
+			content, typ = ad.String(), "A"
+			if ad.Is6() {
+				typ = "AAAA"
+			}
+		} else if !dryRun {
+			return nil, invalid(field+".content", "is required")
+		} else {
+			typ = "A"
+		}
+		ch := HostChange{Domain: domain, Type: typ}
+		z, ok := v.forName(domain)
+		if !ok {
+			ch.Action, ch.Reason = ActionSkip, ReasonNoZone
+			steps = append(steps, step{ch: ch})
+			continue
+		}
+		zi := z.ZoneInfo
+		ch.Zone = &zi
+		if msg, bad := failed[z.ID]; bad {
+			return nil, &ProviderError{Msg: "zone " + z.Name + ": " + msg}
+		}
+		wanted[domain+"\x00"+typ] = true
+		var at []Record
+		for _, r := range byZone[z.ID] {
+			if normName(r.Name) == domain && proxiable[strings.ToUpper(r.Type)] {
+				at = append(at, r)
+			}
+		}
+		var own *Record
+		var blockers []Record
+		tunnel := false
+		for i := range at {
+			r := at[i]
+			switch {
+			case r.Tunnel():
+				tunnel = true
+				blockers = append([]Record{r}, blockers...)
+			case s.hostOwns(r, in.HostID) && strings.EqualFold(r.Type, typ):
+				if own == nil {
+					own = &at[i]
+				}
+			case s.hostOwns(r, in.HostID):
+				// the host's record of the other address family
+			case strings.EqualFold(r.Type, typ) || strings.EqualFold(r.Type, "CNAME"):
+				blockers = append(blockers, r)
+			}
+		}
+		next := Record{Type: typ, Name: domain, Content: content, TTL: 1, Proxied: it.Proxied,
+			Comment: HostComment(in.Instance, in.HostID)}
+		switch {
+		case tunnel:
+			ch.Action, ch.Reason, ch.Record, ch.Conflicts = ActionSkip, ReasonTunnel, blockers[0], blockers
+			steps = append(steps, step{ch: ch})
+		case own != nil:
+			upd := *own
+			if content != "" {
+				upd.Content = content
+			}
+			upd.Proxied = it.Proxied
+			if upd.Content == own.Content && upd.Proxied == own.Proxied {
+				ch.Action, ch.Record = ActionUnchanged, *own
+			} else {
+				ch.Action, ch.Record = ActionUpdate, upd
+			}
+			steps = append(steps, step{ch: ch, z: z, next: upd})
+		case len(blockers) == 0:
+			ch.Action, ch.Record = ActionCreate, next
+			steps = append(steps, step{ch: ch, z: z, next: next})
+		case it.Replace:
+			upd := blockers[0]
+			upd.Type, upd.Content, upd.Proxied, upd.TTL, upd.Comment = typ, content, it.Proxied, 1, next.Comment
+			if upd.Content == "" {
+				upd.Content = blockers[0].Content
+			}
+			ch.Action, ch.Record, ch.Conflicts = ActionUpdate, upd, blockers[1:]
+			steps = append(steps, step{ch: ch, z: z, next: upd, take: true})
+		default:
+			ch.Action, ch.Record, ch.Conflicts = ActionSkip, blockers[0], blockers
+			ch.Reason = ReasonForeign
+			if _, h := blockers[0].Owner(); h != "" {
+				ch.Reason = ReasonOtherHost
+			}
+			steps = append(steps, step{ch: ch})
+		}
+	}
+	if in.Prune && in.HostID != "" {
+		zones := map[string]linkedZone{}
+		for _, z := range v.zones {
+			zones[z.ID] = z
+		}
+		for _, r := range all {
+			if !s.hostOwns(r.Record, in.HostID) || r.Tunnel() || wanted[normName(r.Name)+"\x00"+strings.ToUpper(r.Type)] {
+				continue
+			}
+			zi := r.Zone
+			steps = append(steps, step{ch: HostChange{Domain: normName(r.Name), Type: r.Type, Action: ActionDelete, Zone: &zi, Record: r.Record},
+				z: zones[r.Zone.ID]})
+		}
+	}
+
+	out := make([]HostChange, len(steps))
+	writes := 0
+	for i, st := range steps {
+		out[i] = st.ch
+		switch st.ch.Action {
+		case ActionCreate, ActionUpdate, ActionDelete:
+			writes++
+		}
+	}
+	if dryRun || writes == 0 {
+		return out, nil
+	}
+	if !s.take(writes) {
+		return nil, ErrRateLimited
+	}
+	for i, st := range steps {
+		var res Record
+		var err error
+		switch st.ch.Action {
+		case ActionCreate:
+			res, err = st.z.p.CreateRecord(ctx, st.z.ID, st.next)
+		case ActionUpdate:
+			res, err = st.z.p.UpdateRecord(ctx, st.z.ID, st.next, st.take)
+		case ActionDelete:
+			res, err = st.ch.Record, st.z.p.DeleteRecord(ctx, st.z.ID, st.ch.Record.ID)
+		default:
+			continue
+		}
+		s.changed(st.z.ID)
+		if err != nil {
+			perr := s.providerError(ctx, st.z.CredentialID, err)
+			if pe, ok := perr.(*ProviderError); ok {
+				return out[:i], &ProviderError{Msg: st.ch.Domain + ": " + pe.Msg}
+			}
+			return out[:i], perr
+		}
+		out[i].Record = res
+		action := map[string]string{ActionCreate: "dns_record.created", ActionUpdate: "dns_record.updated", ActionDelete: "dns_record.deleted"}[st.ch.Action]
+		d := details(st.z, res)
+		d["host_id"] = in.HostID
+		if st.take {
+			d["replaced"] = true
+		}
+		s.record(ctx, a, action, "dns_record", res.ID, d)
+	}
+	return out, nil
+}
+
+// HostRecords returns the records npme keeps for the host in every zone, and the zones whose records failed.
+func (s *Service) HostRecords(ctx context.Context, hostID string) ([]ZoneRecord, []ZoneError, error) {
+	if !validRef(hostID) {
+		return nil, nil, invalid("host_id", "must be a host ID")
+	}
+	all, errs, err := s.Records(ctx, "")
+	if err != nil {
+		return nil, nil, err
+	}
+	var out []ZoneRecord
+	for _, r := range all {
+		if s.hostOwns(r.Record, hostID) && !r.Tunnel() {
+			out = append(out, r)
+		}
+	}
+	return out, errs, nil
+}
+
+// DeleteHostRecords deletes every record npme keeps for the host (only records with the host's marker; never other
+// records). A dry run lists them.
+func (s *Service) DeleteHostRecords(ctx context.Context, a Actor, hostID string, dryRun bool) ([]ZoneRecord, error) {
+	if !validRef(hostID) {
+		return nil, invalid("host_id", "must be a host ID")
+	}
+	v, err := s.load(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !dryRun {
+		for _, z := range v.zones {
+			s.changed(z.ID)
+		}
+	}
+	all, zerrs, err := s.collect(ctx, v.zones)
+	if err != nil {
+		return nil, err
+	}
+	if len(zerrs) > 0 {
+		return nil, &ProviderError{Msg: "zone " + zerrs[0].Zone.Name + ": " + zerrs[0].Error}
+	}
+	var del []ZoneRecord
+	for _, r := range all {
+		if s.hostOwns(r.Record, hostID) && !r.Tunnel() {
+			del = append(del, r)
+		}
+	}
+	if dryRun || len(del) == 0 {
+		return del, nil
+	}
+	if !s.take(len(del)) {
+		return nil, ErrRateLimited
+	}
+	for i, r := range del {
+		z, _ := v.byID(r.Zone.ID)
+		err := z.p.DeleteRecord(ctx, z.ID, r.ID)
+		s.changed(z.ID)
+		if err != nil {
+			perr := s.providerError(ctx, z.CredentialID, err)
+			if pe, ok := perr.(*ProviderError); ok {
+				return del[:i], &ProviderError{Msg: r.Name + ": " + pe.Msg}
+			}
+			return del[:i], perr
+		}
+		d := details(z, r.Record)
+		d["host_id"] = hostID
+		s.record(ctx, a, "dns_record.deleted", "dns_record", r.ID, d)
+	}
+	return del, nil
+}

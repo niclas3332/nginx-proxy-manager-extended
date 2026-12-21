@@ -13,6 +13,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Analytics migration 6 rebuilds the keys of the rollup, daily visitor and top-list tables once at the first start (on SQLite every keyed table is copied, which takes a while on a large `analytics.db`; keep the free disk space of its size). Migrations 7 and 8 add the CrowdSec history and the system samples.
 - New block reasons: `rule:<rule id>` for every automatic block (`attack_paths`, `many_404s`, `host_sweep`, `default_server`, `no_user_agent`, `user_agents`, `rate_limit`), `honeypot:<domain>`, and for fleet block copies `fleet:<rule id>`, `fleet:honeypot:<domain>` and `fleet:manual`. Automatic blocks made before the update keep `auto`.
 
+### DNS management
+
+- New page **DNS** (menu group Routing): the zones and records of every DNS credential with the new switch **Use for DNS management** (Cloudflare only, off by default). Search, filters (type, proxied, created by npme, Cloudflare Tunnel), sorting and grouping by zone; add, edit and delete A, AAAA, CNAME and TXT records and switch Cloudflare's proxy in the row. Under All the page shows every instance; a zone that several instances reach is shown once.
+- npme marks its records in the record comment (`npme`, or `npme:<instance>:<host id>`) and changes other records only after you confirm. Cloudflare Tunnel records (CNAME to `*.cfargotunnel.com`) are shown with a badge and never changed.
+- Host form: a DNS line per domain in a managed zone (create the record, update it to the instance's address, Cloudflare proxy), applied on Save with **Manage DNS records for this host**; deleting a host offers to delete the records npme created for it.
+- REST and MCP: `list-dns-zones`, `list-dns-records`, `create-dns-record`, `update-dns-record`, `set-dns-record-proxied`, `delete-dns-record`, `sync-host-dns`, `list-host-dns-records`, `delete-host-dns-records`, `set-dns-credential-management` (MCP 231 tools); errors `dns_zone_not_found`, `dns_record_not_found`, `dns_record_protected`, `dns_provider_error`; audit `dns_record.created|updated|deleted|proxied_changed`, `dns_credential.dns_management_updated`; at most 30 record changes per minute per instance.
+
 ### Blocking rules
 
 - New page **Rules** (menu group Security) with every blocking rule, its switch, settings and 24-hour hit and block counters; the general scanner settings and **Never block private addresses** moved there from Settings → Scanner blocker. New operation `get-scanner-rules` (`GET /api/v1/scanner/rules`, `logs:read`, MCP `get_scanner_rules`).

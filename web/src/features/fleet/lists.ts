@@ -101,6 +101,8 @@ const livePaths = {
   "get-scanner-settings": "/api/v1/settings/scanner",
   "get-security-settings": "/api/v1/settings/security",
   "list-oauth-clients": "/api/v1/oauth/clients",
+  "list-dns-zones": "/api/v1/dns/zones",
+  "list-dns-records": "/api/v1/dns/records",
 } as const;
 
 export type LiveOpId = keyof typeof livePaths;

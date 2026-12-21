@@ -1613,6 +1613,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/dns-credentials/{id}/dns-management": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Use a DNS credential for DNS management
+         * @description Turns DNS management with this credential on or off on this instance (Cloudflare credentials only; also on a copy the fleet controller shares). Turning it on lists the zones once to check the token (502 dns_provider_error). Recorded as dns_credential.dns_management_updated.
+         */
+        put: operations["set-dns-credential-management"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/dns-credentials/{id}/test": {
         parameters: {
             query?: never;
@@ -1663,6 +1683,154 @@ export interface paths {
         /** Get a DNS provider */
         get: operations["get-dns-provider"];
         put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/dns/host-sync": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Keep the DNS records of a host
+         * @description Makes the records of a host match records: creates missing A/AAAA records (comment npme:<instance>:<host id>), updates the host's records (content, proxied) and with prune deletes the host's records that are no longer wanted. Never touches a tunnel record; a record npme did not create (or another host's) only with replace. Run it on the instance whose DNS credential reaches the zone; content is the public address of the instance that serves the host. dry_run=true only plans (the host form shows the plan). At most 30 record changes per minute on this instance (429 rate_limited).
+         */
+        post: operations["sync-host-dns"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/dns/hosts/{host_id}/records": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the DNS records npme keeps for a host
+         * @description The records whose comment names the host (npme:<instance>:<host id>), in every zone of the credentials used for DNS management.
+         */
+        get: operations["list-host-dns-records"];
+        put?: never;
+        post?: never;
+        /**
+         * Delete the DNS records npme keeps for a host
+         * @description Deletes only the records whose comment names the host; other records stay. Use it when the host is deleted. Recorded as dns_record.deleted per record. At most 30 record changes per minute on this instance (429 rate_limited).
+         */
+        delete: operations["delete-host-dns-records"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/dns/records": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List DNS records
+         * @description The records of one zone or of every zone (read from the provider, cached 15 s). managed = npme created it; tunnel = Cloudflare Tunnel record, never changed. DNS management uses the DNS credentials with "Use for DNS management" turned on (Cloudflare only). npme marks the records it creates in the record comment (npme, or npme:<instance>:<host id> for a host) and changes other records only with confirm=true; records of a Cloudflare Tunnel (CNAME to *.cfargotunnel.com) are never changed (409 dns_record_protected).
+         */
+        get: operations["list-dns-records"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/dns/zones": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the DNS zones
+         * @description The zones of every DNS credential used for DNS management (a zone two credentials reach is listed once). credentials names those credentials with the reason their zones are missing. DNS management uses the DNS credentials with "Use for DNS management" turned on (Cloudflare only). npme marks the records it creates in the record comment (npme, or npme:<instance>:<host id> for a host) and changes other records only with confirm=true; records of a Cloudflare Tunnel (CNAME to *.cfargotunnel.com) are never changed (409 dns_record_protected).
+         */
+        get: operations["list-dns-zones"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/dns/zones/{zone}/records": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create a DNS record
+         * @description Creates an A, AAAA, CNAME or TXT record marked as npme's (comment npme). Answers 201, or 200 with dry_run=true. Recorded in the audit log as dns_record.created. At most 30 record changes per minute on this instance (429 rate_limited). DNS management uses the DNS credentials with "Use for DNS management" turned on (Cloudflare only). npme marks the records it creates in the record comment (npme, or npme:<instance>:<host id> for a host) and changes other records only with confirm=true; records of a Cloudflare Tunnel (CNAME to *.cfargotunnel.com) are never changed (409 dns_record_protected).
+         */
+        post: operations["create-dns-record"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/dns/zones/{zone}/records/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Update a DNS record
+         * @description Replaces type, name, content, TTL and proxied; the comment stays. A record npme did not create needs confirm=true. Recorded as dns_record.updated. At most 30 record changes per minute on this instance (429 rate_limited). DNS management uses the DNS credentials with "Use for DNS management" turned on (Cloudflare only). npme marks the records it creates in the record comment (npme, or npme:<instance>:<host id> for a host) and changes other records only with confirm=true; records of a Cloudflare Tunnel (CNAME to *.cfargotunnel.com) are never changed (409 dns_record_protected).
+         */
+        put: operations["update-dns-record"];
+        post?: never;
+        /**
+         * Delete a DNS record
+         * @description A record npme did not create needs confirm=true. Recorded as dns_record.deleted. At most 30 record changes per minute on this instance (429 rate_limited). DNS management uses the DNS credentials with "Use for DNS management" turned on (Cloudflare only). npme marks the records it creates in the record comment (npme, or npme:<instance>:<host id> for a host) and changes other records only with confirm=true; records of a Cloudflare Tunnel (CNAME to *.cfargotunnel.com) are never changed (409 dns_record_protected).
+         */
+        delete: operations["delete-dns-record"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/dns/zones/{zone}/records/{id}/proxied": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Turn Cloudflare's proxy of a DNS record on or off
+         * @description A, AAAA and CNAME records only. A record npme did not create needs confirm=true. Recorded as dns_record.proxied_changed. At most 30 record changes per minute on this instance (429 rate_limited). DNS management uses the DNS credentials with "Use for DNS management" turned on (Cloudflare only). npme marks the records it creates in the record comment (npme, or npme:<instance>:<host id> for a host) and changes other records only with confirm=true; records of a Cloudflare Tunnel (CNAME to *.cfargotunnel.com) are never changed (409 dns_record_protected).
+         */
+        put: operations["set-dns-record-proxied"];
         post?: never;
         delete?: never;
         options?: never;
@@ -1985,7 +2153,7 @@ export interface paths {
         };
         /**
          * Ask every instance now
-         * @description Runs a live read operation (get-analytics-summary, get-analytics-timeseries, get-analytics-top, get-analytics-values, get-analytics-split, list-analytics-requests, list-audit, list-errors, list-error-groups, get-error-timeseries, list-notification-events, list-security-findings, list-uptime-incidents, get-uptime-overview, get-scanner-status, get-scanner-rules, list-scanner-blocks, check-ip-block, list-crowdsec-decisions, get-crowdsec-status, get-crowdsec-analytics, list-crowdsec-history, list-scanner-allow-list, list-tokens, list-builds, list-error-incidents, list-broken-endpoints, get-apps-system, list-runtimes, get-sites-settings, get-uptime-settings, list-backups, get-backup-settings, list-orphaned-apps, get-notification-settings, list-proxy-profile-suggestions, list-domain-expiry, get-system-status, get-system-history, get-threats, list-threat-addresses, get-threat-address, nginx-status, list-analytics-segments, get-admin-port-settings, get-analytics-settings, get-apps-settings, get-build-settings, get-crowdsec-settings, get-domain-expiry-settings, get-error-settings, get-oauth-settings, get-oidc-settings, get-scanner-settings, get-security-settings, list-oauth-clients) on this instance and, on a controller, on every selected online instance in parallel (errors instance_offline, instance_timeout, response_too_large). The controller keeps the instances' answers in its live cache (per instance, operation, query and the caller's rights): a fresh answer (15 s, slow-changing operations up to 10 min) is served without asking the instance, else the call waits at most 1.5 s: an instance that has not answered by then gets its last answer with stale true and as_of, or state pending without one (its fetch goes on, 5 s per instance, analytics 15 s; ask again in about 2 s). An offline instance gets its last answer with stale true. Writes through the controller and change notices of the instance end the fresh time early. On a controller the local entry goes through the same cache and budget (keyed by the caller's whole principal; writes and changes on the controller end its fresh time). Every query parameter except instance, cursors and dimension (and ip for get-threat-address, its {ip} path parameter) is passed to the operation. Remote instances run it with the caller's scopes on all resources. An instance of another npme version is not asked when the query has filter conditions (filter) or a traffic class (traffic): its entry has error instance_outdated.
+         * @description Runs a live read operation (get-analytics-summary, get-analytics-timeseries, get-analytics-top, get-analytics-values, get-analytics-split, list-analytics-requests, list-audit, list-errors, list-error-groups, get-error-timeseries, list-notification-events, list-security-findings, list-uptime-incidents, get-uptime-overview, get-scanner-status, get-scanner-rules, list-scanner-blocks, check-ip-block, list-crowdsec-decisions, get-crowdsec-status, get-crowdsec-analytics, list-crowdsec-history, list-scanner-allow-list, list-tokens, list-builds, list-error-incidents, list-broken-endpoints, get-apps-system, list-runtimes, get-sites-settings, get-uptime-settings, list-backups, get-backup-settings, list-orphaned-apps, get-notification-settings, list-proxy-profile-suggestions, list-domain-expiry, get-system-status, get-system-history, get-threats, list-threat-addresses, get-threat-address, nginx-status, list-analytics-segments, get-admin-port-settings, get-analytics-settings, get-apps-settings, get-build-settings, get-crowdsec-settings, get-domain-expiry-settings, get-error-settings, get-oauth-settings, get-oidc-settings, get-scanner-settings, get-security-settings, list-oauth-clients, list-dns-zones, list-dns-records) on this instance and, on a controller, on every selected online instance in parallel (errors instance_offline, instance_timeout, response_too_large). The controller keeps the instances' answers in its live cache (per instance, operation, query and the caller's rights): a fresh answer (15 s, slow-changing operations up to 10 min) is served without asking the instance, else the call waits at most 1.5 s: an instance that has not answered by then gets its last answer with stale true and as_of, or state pending without one (its fetch goes on, 5 s per instance, analytics 15 s; ask again in about 2 s). An offline instance gets its last answer with stale true. Writes through the controller and change notices of the instance end the fresh time early. On a controller the local entry goes through the same cache and budget (keyed by the caller's whole principal; writes and changes on the controller end its fresh time). Every query parameter except instance, cursors and dimension (and ip for get-threat-address, its {ip} path parameter) is passed to the operation. Remote instances run it with the caller's scopes on all resources. An instance of another npme version is not asked when the query has filter conditions (filter) or a traffic class (traffic): its entry has error instance_outdated.
          */
         get: operations["get-fleet-live"];
         put?: never;
@@ -7499,6 +7667,17 @@ export interface components {
             /** @description true when the decision was only checked and not deleted */
             dry_run: boolean;
         };
+        DeleteHostDNSRecordsOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/DeleteHostDNSRecordsOutputBody.json
+             */
+            readonly $schema?: string;
+            dry_run: boolean;
+            /** @description The deleted records */
+            records: components["schemas"]["DnsRecordBody"][] | null;
+        };
         DeleteOAuthClientOutputBody: {
             /**
              * Format: uri
@@ -7603,6 +7782,8 @@ export interface components {
             check: components["schemas"]["DnsCredentialCheckBody"];
             /** Format: date-time */
             created_at: string;
+            /** @description Used for DNS management on this instance (set-dns-credential-management): its zones show on the DNS page */
+            dns_management?: boolean;
             /** @description Names of the settings that are set; the values are never returned */
             fields: string[] | null;
             /** @description true for a copy shared by the fleet controller: change it there (else 409 fleet_managed) */
@@ -7658,6 +7839,13 @@ export interface components {
                 [key: string]: string;
             };
         };
+        DnsCredentialStateBody: {
+            /** @description Why the zones of this credential are missing (without credential values) */
+            error?: string;
+            id: string;
+            name: string;
+            provider: string;
+        };
         DnsFieldBody: {
             description: string;
             /**
@@ -7665,6 +7853,36 @@ export interface components {
              * @example CF_DNS_API_TOKEN
              */
             name: string;
+        };
+        DnsHostChangeBody: {
+            /** @enum {string} */
+            action: "create" | "update" | "unchanged" | "delete" | "skip";
+            /** @description Records in the way (skip), or records left next to the replaced one */
+            conflicts?: components["schemas"]["DnsRecordBody"][] | null;
+            domain: string;
+            /**
+             * @description skip: no_zone = no zone of a credential used for DNS management holds the domain; tunnel = served by a Cloudflare Tunnel, npme leaves it alone; foreign / other_host = a record npme did not create or another host's record is in the way (send replace=true to update it)
+             * @enum {string}
+             */
+            reason?: "no_zone" | "tunnel" | "foreign" | "other_host";
+            /** @description The record after the change, the deleted one, or the one in the way (skip) */
+            record?: components["schemas"]["DnsRecordBody"];
+            type: string;
+            zone_id?: string;
+            zone_name?: string;
+        };
+        DnsHostRecordInputBody: {
+            /**
+             * @description The public address of the instance that serves the host: IPv4 = A record, IPv6 = AAAA record. Required unless dry_run
+             * @example 192.0.2.10
+             */
+            content?: string;
+            /** @example www.example.com */
+            domain: string;
+            /** @description Through Cloudflare's proxy */
+            proxied?: boolean;
+            /** @description Update a record npme did not create (or another host's) that is in the way; it becomes this host's record. Tunnel records are never replaced */
+            replace?: boolean;
         };
         DnsProviderBody: {
             /** @description Optional settings */
@@ -7679,6 +7897,92 @@ export interface components {
             /** @example Cloudflare */
             name: string;
             url: string;
+        };
+        DnsRecordBody: {
+            comment?: string;
+            /** @example 192.0.2.10 */
+            content: string;
+            /** @description npme can change this record (A, AAAA, CNAME or TXT and no tunnel) */
+            editable: boolean;
+            /** @description The host the record belongs to (host records only) */
+            host_id?: string;
+            id: string;
+            /** @description The fleet instance that serves that host (local = the controller or a single instance) */
+            instance?: string;
+            /** @description npme created the record (its comment is npme's marker); only these are changed without confirm */
+            managed: boolean;
+            /** Format: date-time */
+            modified_at?: string;
+            /** @example www.example.com */
+            name: string;
+            /** @description Cloudflare can proxy this record */
+            proxiable: boolean;
+            /** @description Traffic goes through Cloudflare's proxy */
+            proxied: boolean;
+            /**
+             * Format: int64
+             * @description Seconds; 1 = automatic
+             */
+            ttl: number;
+            /** @description CNAME to *.cfargotunnel.com: served by a Cloudflare Tunnel, npme never changes it */
+            tunnel: boolean;
+            /** @example A */
+            type: string;
+            zone_id: string;
+            zone_name: string;
+        };
+        DnsRecordChangeOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/DnsRecordChangeOutputBody.json
+             */
+            readonly $schema?: string;
+            dry_run: boolean;
+            record: components["schemas"]["DnsRecordBody"];
+        };
+        DnsRecordInputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/DnsRecordInputBody.json
+             */
+            readonly $schema?: string;
+            /**
+             * @description IPv4 address (A), IPv6 address (AAAA), target name (CNAME) or text (TXT)
+             * @example 192.0.2.10
+             */
+            content: string;
+            /**
+             * @description Full name (www.example.com), a name inside the zone (www) or @ for the zone itself
+             * @example www
+             */
+            name: string;
+            /** @description Through Cloudflare's proxy (A, AAAA and CNAME only) */
+            proxied?: boolean;
+            /**
+             * Format: int64
+             * @description Seconds, 60–86400; 1 or omitted = automatic (proxied records are always automatic)
+             */
+            ttl?: number;
+            /** @enum {string} */
+            type: "A" | "AAAA" | "CNAME" | "TXT";
+        };
+        DnsZoneBody: {
+            /** @description The DNS credential that reaches the zone */
+            credential_id: string;
+            credential_name: string;
+            /** @description Zone ID of the provider */
+            id: string;
+            /** @example example.com */
+            name: string;
+            /** @description Zone status at the provider (active, pending, …) */
+            status?: string;
+        };
+        DnsZoneErrorBody: {
+            error: string;
+            zone_id: string;
+            zone_name: string;
         };
         DomainCheckOutputBody: {
             /**
@@ -8929,6 +9233,16 @@ export interface components {
             /** @description Problems that do not stop the save (create and update only) */
             warnings?: components["schemas"]["HostWarningBody"][] | null;
         };
+        HostDNSRecordsOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/HostDNSRecordsOutputBody.json
+             */
+            readonly $schema?: string;
+            errors: components["schemas"]["DnsZoneErrorBody"][] | null;
+            records: components["schemas"]["DnsRecordBody"][] | null;
+        };
         HostHoneypotBody: {
             /**
              * @description scanner (default): the block duration of the scanner blocker with its escalation; forever: until unblocked
@@ -9379,6 +9693,28 @@ export interface components {
              */
             readonly $schema?: string;
             providers: components["schemas"]["DnsProviderBody"][] | null;
+        };
+        ListDNSRecordsOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/ListDNSRecordsOutputBody.json
+             */
+            readonly $schema?: string;
+            /** @description Zones whose records could not be read */
+            errors: components["schemas"]["DnsZoneErrorBody"][] | null;
+            records: components["schemas"]["DnsRecordBody"][] | null;
+        };
+        ListDNSZonesOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/ListDNSZonesOutputBody.json
+             */
+            readonly $schema?: string;
+            /** @description The DNS credentials used for DNS management */
+            credentials: components["schemas"]["DnsCredentialStateBody"][] | null;
+            zones: components["schemas"]["DnsZoneBody"][] | null;
         };
         ListDomainExpiryOutputBody: {
             /**
@@ -12012,6 +12348,35 @@ export interface components {
              */
             username: string;
         };
+        SetDNSManagementInputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/SetDNSManagementInputBody.json
+             */
+            readonly $schema?: string;
+            /** @description Use this credential for DNS management: its zones and records show on the DNS page and hosts can keep their records there */
+            enabled: boolean;
+        };
+        SetDNSManagementOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/SetDNSManagementOutputBody.json
+             */
+            readonly $schema?: string;
+            dry_run: boolean;
+            enabled: boolean;
+        };
+        SetDNSRecordProxiedInputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/SetDNSRecordProxiedInputBody.json
+             */
+            readonly $schema?: string;
+            proxied: boolean;
+        };
         SetFleetRoleInputBody: {
             /**
              * Format: uri
@@ -12341,6 +12706,31 @@ export interface components {
             };
             /** @description off, starting (no sync yet), ok or failing (the current blocks stay) */
             state: string;
+        };
+        SyncHostDNSInputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/SyncHostDNSInputBody.json
+             */
+            readonly $schema?: string;
+            /** @description The host (required unless dry_run) */
+            host_id?: string;
+            /** @description Fleet ID of the instance that serves the host (local or omitted = this instance); it is written into the record comment */
+            host_instance?: string;
+            /** @description Also delete this host's records whose domain and type are not in records */
+            prune?: boolean;
+            records: components["schemas"]["DnsHostRecordInputBody"][] | null;
+        };
+        SyncHostDNSOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/SyncHostDNSOutputBody.json
+             */
+            readonly $schema?: string;
+            changes: components["schemas"]["DnsHostChangeBody"][] | null;
+            dry_run: boolean;
         };
         SystemHistoryOutputBody: {
             /**
@@ -18126,6 +18516,44 @@ export interface operations {
             };
         };
     };
+    "set-dns-credential-management": {
+        parameters: {
+            query?: {
+                /** @description Check the request without saving (the provider is not asked) */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetDNSManagementInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SetDNSManagementOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     "test-dns-credential": {
         parameters: {
             query?: {
@@ -18211,6 +18639,325 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["GetDNSProviderOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "sync-host-dns": {
+        parameters: {
+            query?: {
+                /** @description Only plan: nothing is changed (host_id and content may be empty) */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SyncHostDNSInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SyncHostDNSOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "list-host-dns-records": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                host_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HostDNSRecordsOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "delete-host-dns-records": {
+        parameters: {
+            query?: {
+                /** @description List the records that would be deleted */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path: {
+                host_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeleteHostDNSRecordsOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "list-dns-records": {
+        parameters: {
+            query?: {
+                /** @description Only this zone (ID from list-dns-zones); default every zone */
+                zone?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ListDNSRecordsOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "list-dns-zones": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ListDNSZonesOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "create-dns-record": {
+        parameters: {
+            query?: {
+                /** @description Check the record without creating it */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path: {
+                zone: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DnsRecordInputBody"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DnsRecordChangeOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "update-dns-record": {
+        parameters: {
+            query?: {
+                /** @description Check the change without making it */
+                dry_run?: boolean;
+                /** @description Change a record npme did not create (else 409 dns_record_protected) */
+                confirm?: boolean;
+            };
+            header?: never;
+            path: {
+                zone: string;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DnsRecordInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DnsRecordChangeOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "delete-dns-record": {
+        parameters: {
+            query?: {
+                /** @description Check the change without making it */
+                dry_run?: boolean;
+                /** @description Change a record npme did not create (else 409 dns_record_protected) */
+                confirm?: boolean;
+            };
+            header?: never;
+            path: {
+                zone: string;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DnsRecordChangeOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "set-dns-record-proxied": {
+        parameters: {
+            query?: {
+                /** @description Check the change without making it */
+                dry_run?: boolean;
+                /** @description Change a record npme did not create (else 409 dns_record_protected) */
+                confirm?: boolean;
+            };
+            header?: never;
+            path: {
+                zone: string;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetDNSRecordProxiedInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DnsRecordChangeOutputBody"];
                 };
             };
             /** @description Error */

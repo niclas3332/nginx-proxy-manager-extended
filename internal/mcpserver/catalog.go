@@ -123,6 +123,17 @@ var catalog = []catalogEntry{
 	{op: "update-dns-credential", notes: []string{noteReplace}},
 	{op: "delete-dns-credential", notes: []string{noteDelete}},
 	{op: "test-dns-credential"},
+	{op: "set-dns-credential-management"},
+
+	{op: "list-dns-zones"},
+	{op: "list-dns-records"},
+	{op: "create-dns-record"},
+	{op: "update-dns-record", notes: []string{noteReplace}},
+	{op: "set-dns-record-proxied"},
+	{op: "delete-dns-record", notes: []string{noteDelete}},
+	{op: "sync-host-dns"},
+	{op: "list-host-dns-records"},
+	{op: "delete-host-dns-records", notes: []string{noteDelete}},
 
 	{op: "get-analytics-summary"},
 	{op: "get-analytics-timeseries"},
@@ -318,30 +329,41 @@ var catalog = []catalogEntry{
 // openWorld are the operations that talk to an outside system (ACME CA, DNS provider, notification channel,
 // the target of an uptime monitor, GitHub, nodejs.org, a git repository, OSV.dev or the CrowdSec Local API).
 var openWorld = map[string]bool{
-	"create-certificate":        true,
-	"update-certificate":        true,
-	"renew-certificate":         true,
-	"create-dns-credential":     true,
-	"update-dns-credential":     true,
-	"test-dns-credential":       true,
-	"check-host-dns":            true, // DNS lookups and, with a linked credential, the Cloudflare API
-	"test-notification-channel": true,
-	"check-uptime-monitor":      true,
-	"check-site-release":        true,
-	"list-runtimes":             true,
-	"install-runtime":           true,
-	"test-git-source":           true,
-	"detect-git-source":         true,
-	"create-git-source":         true,
-	"update-git-source":         true, // apply_start_command without start_command reads the repository
-	"trigger-build":             true,
-	"scan-security":             true,
-	"update-crowdsec-settings":  true,
-	"sync-crowdsec":             true,
-	"delete-crowdsec-decision":  true,
-	"unblock-ip":                true, // deletes the CrowdSec decisions of the address while CrowdSec is on
-	"add-scanner-allow-entry":   true, // deletes the CrowdSec decisions of the entry while CrowdSec is on
-	"import-config":             true, // crowdsec and oidc settings, git sources with apply_start_command
+	"create-certificate":    true,
+	"update-certificate":    true,
+	"renew-certificate":     true,
+	"create-dns-credential": true,
+	"update-dns-credential": true,
+	"test-dns-credential":   true,
+	// DNS management: every operation calls the DNS provider (Cloudflare API)
+	"set-dns-credential-management": true,
+	"list-dns-zones":                true,
+	"list-dns-records":              true,
+	"create-dns-record":             true,
+	"update-dns-record":             true,
+	"set-dns-record-proxied":        true,
+	"delete-dns-record":             true,
+	"sync-host-dns":                 true,
+	"list-host-dns-records":         true,
+	"delete-host-dns-records":       true,
+	"check-host-dns":                true, // DNS lookups and, with a linked credential, the Cloudflare API
+	"test-notification-channel":     true,
+	"check-uptime-monitor":          true,
+	"check-site-release":            true,
+	"list-runtimes":                 true,
+	"install-runtime":               true,
+	"test-git-source":               true,
+	"detect-git-source":             true,
+	"create-git-source":             true,
+	"update-git-source":             true, // apply_start_command without start_command reads the repository
+	"trigger-build":                 true,
+	"scan-security":                 true,
+	"update-crowdsec-settings":      true,
+	"sync-crowdsec":                 true,
+	"delete-crowdsec-decision":      true,
+	"unblock-ip":                    true, // deletes the CrowdSec decisions of the address while CrowdSec is on
+	"add-scanner-allow-entry":       true, // deletes the CrowdSec decisions of the entry while CrowdSec is on
+	"import-config":                 true, // crowdsec and oidc settings, git sources with apply_start_command
 }
 
 // readOnlyPost are POST operations that change nothing (POST only for the body).

@@ -30,6 +30,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/builds"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/certs"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/crowdsec"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/dnsmgmt"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/domainexp"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/errorlog"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/events"
@@ -101,6 +102,8 @@ type Deps struct {
 	Fleet *fleet.Service
 	// Uptime serves the uptime monitors, incidents, status pages and uptime settings.
 	Uptime *uptime.Service
+	// DNS serves the DNS management (zones and records of the DNS credentials used for it); nil answers 503.
+	DNS *dnsmgmt.Service
 	// Domains serves the domain registration expiry (RDAP).
 	Domains *domainexp.Service
 	// Segments serves the saved analytics filters; nil answers 503 segments_unavailable.
@@ -196,6 +199,7 @@ func New(d Deps) (http.Handler, huma.API) {
 	registerProxyProfiles(h, d)
 	registerDNSProviders(h)
 	registerDNSCredentials(h, d)
+	registerDNS(h, d)
 	registerCertificates(h, d)
 	registerNginx(h, d)
 	registerAnalytics(h, d)

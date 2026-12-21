@@ -218,6 +218,22 @@ An admin host (`"kind":"admin"`) serves the admin API through nginx under your o
 
 nginx reaches the admin server through a unix socket in `NPME_RUN_DIR`. This only works if `npme` does not run as root (as root, the nginx workers run as another user and the admin host answers 502; `npme` logs a warning at start). The image runs as a non-root user by default.
 
+## DNS management
+
+npme can keep the DNS records of your domains at Cloudflare: the **DNS** page (Routing → DNS) lists the zones and records, and the host form creates the record of a new host on Save. Other DNS providers may follow; until then only DNS credentials with provider `cloudflare` work.
+
+**Turn it on per DNS credential.** npme never uses a DNS credential for DNS management by itself: switch on **Use for DNS management** on the credential (DNS credentials page, the credential dialog, or the DNS page). The token needs the permissions Zone → Zone → Read and Zone → DNS → Edit; npme lists the zones once to check it. With the fleet, the switch is per instance (also on a copy the controller shares).
+
+**DNS page.** One table of every record of every zone (A, AAAA, CNAME, TXT, MX and all other types; npme edits A, AAAA, CNAME and TXT): search, filter by type, proxied, created by npme and Cloudflare Tunnel, sort, group by zone. Add, edit and delete records, and switch Cloudflare's proxy (the orange cloud) on and off right in the row. Under **All** the page shows the zones of every instance; a zone that several instances reach through a shared credential is shown once.
+
+**Records npme created and other records.** npme writes its marker into the record's comment: `npme` for records added on the DNS page, `npme:<instance>:<host id>` for the record of a host. npme changes and deletes its own records without asking; for any other record the UI asks first (REST and MCP: `confirm=true`, else 409 `dns_record_protected`).
+
+**Cloudflare Tunnel.** A CNAME record that points to `*.cfargotunnel.com` belongs to a Cloudflare Tunnel. npme shows it with a **Cloudflare Tunnel** badge and never changes or deletes it (409 `dns_record_protected`, also with `confirm`), never creates one and never uses its name for a host record.
+
+**Hosts.** In the host form every domain in a managed zone gets a DNS line: **Create record → <address>** when the name has no record, **Update record to <address>** when another record is in the way (only when you tick it), nothing to do when the record already points there, and a switch for Cloudflare's proxy. **Manage DNS records for this host** (on by default when a zone is managed) applies it on Save; removed domains lose their npme record. The address is the public address of the instance that serves the host. When you delete a host, npme offers to delete the records it created for it (on by default); other records stay.
+
+**REST and MCP.** `GET /api/v1/dns/zones`, `GET /api/v1/dns/records?zone=`, `POST /api/v1/dns/zones/{zone}/records`, `PUT|DELETE /api/v1/dns/zones/{zone}/records/{id}` (`confirm`), `PUT /api/v1/dns/zones/{zone}/records/{id}/proxied`, `POST /api/v1/dns/host-sync` (body `host_id`, `host_instance`, `records[{domain, content, proxied, replace}]`, `prune`; `dry_run` plans), `GET|DELETE /api/v1/dns/hosts/{host_id}/records`, `PUT /api/v1/dns-credentials/{id}/dns-management`. Reads need `certs:read`, changes `certs:write`, deletes `certs:delete` (on all resources). Every change takes `dry_run`. At most 30 record changes per minute per instance (429 `rate_limited`). Errors: `dns_zone_not_found` (404), `dns_record_not_found` (404), `dns_record_protected` (409), `dns_provider_error` (502, the provider's message without credential values). Audit: `dns_record.created|updated|deleted|proxied_changed` with `zone`, `name` and `type`, `dns_credential.dns_management_updated`. Through the fleet, run the operations on the instance whose credential reaches the zone (MCP `instance`).
+
 ## Static sites
 
 npme can serve a static website, for example the build folder of a React, Vite, Astro or Next.js export project, without another web server. Open **Sites** in the web UI (needs `sites:read`; creating sites and changing their settings needs `sites:write`, uploading, activating and rolling back needs `sites:deploy`, deleting needs `sites:delete`). All four scopes can be limited to single sites, except creating a site, which needs `sites:write` on all sites.
@@ -2197,7 +2213,7 @@ The page loads the provider's script (the page's Content Security Policy allows 
 
 npme serves the Model Context Protocol at `/mcp` (Streamable HTTP, stateless, JSON responses, POST only), on the admin port and through the admin host. Every tool runs one REST operation in process, so permissions, validation, errors and the audit log are the same as for the REST API.
 
-npme has 221 tools. Tools by group (an agent only sees the tools its token allows):
+npme has 231 tools. Tools by group (an agent only sees the tools its token allows):
 
 | Group | Tools |
 |---|---|
@@ -2206,7 +2222,8 @@ npme has 221 tools. Tools by group (an agent only sees the tools its token allow
 | Networks | `list_networks`, `get_network`, `create_network`, `update_network`, `delete_network` |
 | Proxy profiles | `list_proxy_profiles`, `get_proxy_profile`, `create_proxy_profile`, `update_proxy_profile`, `delete_proxy_profile`, `list_proxy_profile_suggestions` |
 | Certificates | `list_certificates`, `get_certificate`, `create_certificate`, `update_certificate`, `delete_certificate`, `renew_certificate` |
-| DNS providers and credentials | `list_dns_providers`, `get_dns_provider`, `list_dns_credentials`, `get_dns_credential`, `create_dns_credential`, `update_dns_credential`, `delete_dns_credential`, `test_dns_credential` |
+| DNS providers and credentials | `list_dns_providers`, `get_dns_provider`, `list_dns_credentials`, `get_dns_credential`, `create_dns_credential`, `update_dns_credential`, `delete_dns_credential`, `test_dns_credential`, `set_dns_credential_management` |
+| DNS management | `list_dns_zones`, `list_dns_records`, `create_dns_record`, `update_dns_record`, `set_dns_record_proxied`, `delete_dns_record`, `sync_host_dns`, `list_host_dns_records`, `delete_host_dns_records` |
 | Analytics | `get_analytics_summary`, `get_analytics_timeseries`, `get_analytics_top`, `get_analytics_values`, `get_analytics_split`, `list_analytics_requests`, `get_analytics_settings`, `update_analytics_settings`, `list_analytics_segments`, `create_analytics_segment`, `update_analytics_segment`, `delete_analytics_segment` |
 | Domain expiry | `list_domain_expiry`, `get_domain_expiry_settings`, `update_domain_expiry_settings` |
 | Notifications | `list_notification_event_types`, `list_notification_channel_types`, `list_notification_channels`, `get_notification_channel`, `create_notification_channel`, `update_notification_channel`, `delete_notification_channel`, `test_notification_channel`, `list_notification_rules`, `get_notification_rule`, `create_notification_rule`, `update_notification_rule`, `delete_notification_rule`, `list_notification_events`, `get_notification_settings`, `update_notification_settings`, `get_update_status` |

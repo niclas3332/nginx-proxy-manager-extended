@@ -4734,6 +4734,29 @@ components:
         - decision
         - dry_run
       type: object
+    DeleteHostDNSRecordsOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/DeleteHostDNSRecordsOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        dry_run:
+          type: boolean
+        records:
+          description: The deleted records
+          items:
+            $ref: "#/components/schemas/DnsRecordBody"
+          type:
+            - array
+            - "null"
+      required:
+        - records
+        - dry_run
+      type: object
     DeleteOAuthClientOutputBody:
       additionalProperties: false
       properties:
@@ -4942,6 +4965,9 @@ components:
         created_at:
           format: date-time
           type: string
+        dns_management:
+          description: "Used for DNS management on this instance (set-dns-credential-management): its zones show on the DNS page"
+          type: boolean
         fields:
           description: Names of the settings that are set; the values are never returned
           items:
@@ -5040,6 +5066,23 @@ components:
         - name
         - provider
       type: object
+    DnsCredentialStateBody:
+      additionalProperties: false
+      properties:
+        error:
+          description: Why the zones of this credential are missing (without credential values)
+          type: string
+        id:
+          type: string
+        name:
+          type: string
+        provider:
+          type: string
+      required:
+        - id
+        - name
+        - provider
+      type: object
     DnsFieldBody:
       additionalProperties: false
       properties:
@@ -5053,6 +5096,71 @@ components:
       required:
         - name
         - description
+      type: object
+    DnsHostChangeBody:
+      additionalProperties: false
+      properties:
+        action:
+          enum:
+            - create
+            - update
+            - unchanged
+            - delete
+            - skip
+          type: string
+        conflicts:
+          description: Records in the way (skip), or records left next to the replaced one
+          items:
+            $ref: "#/components/schemas/DnsRecordBody"
+          type:
+            - array
+            - "null"
+        domain:
+          type: string
+        reason:
+          description: "skip: no_zone = no zone of a credential used for DNS management holds the domain; tunnel = served by a Cloudflare Tunnel, npme leaves it alone; foreign / other_host = a record npme did not create or another host's record is in the way (send replace=true to update it)"
+          enum:
+            - no_zone
+            - tunnel
+            - foreign
+            - other_host
+          type: string
+        record:
+          $ref: "#/components/schemas/DnsRecordBody"
+          description: The record after the change, the deleted one, or the one in the way (skip)
+        type:
+          type: string
+        zone_id:
+          type: string
+        zone_name:
+          type: string
+      required:
+        - domain
+        - type
+        - action
+      type: object
+    DnsHostRecordInputBody:
+      additionalProperties: false
+      properties:
+        content:
+          description: "The public address of the instance that serves the host: IPv4 = A record, IPv6 = AAAA record. Required unless dry_run"
+          examples:
+            - 192.0.2.10
+          maxLength: 64
+          type: string
+        domain:
+          examples:
+            - www.example.com
+          maxLength: 253
+          type: string
+        proxied:
+          description: Through Cloudflare's proxy
+          type: boolean
+        replace:
+          description: Update a record npme did not create (or another host's) that is in the way; it becomes this host's record. Tunnel records are never replaced
+          type: boolean
+      required:
+        - domain
       type: object
     DnsProviderBody:
       additionalProperties: false
@@ -5088,6 +5196,168 @@ components:
         - url
         - credentials
         - additional
+      type: object
+    DnsRecordBody:
+      additionalProperties: false
+      properties:
+        comment:
+          type: string
+        content:
+          examples:
+            - 192.0.2.10
+          type: string
+        editable:
+          description: npme can change this record (A, AAAA, CNAME or TXT and no tunnel)
+          type: boolean
+        host_id:
+          description: The host the record belongs to (host records only)
+          type: string
+        id:
+          type: string
+        instance:
+          description: The fleet instance that serves that host (local = the controller or a single instance)
+          type: string
+        managed:
+          description: npme created the record (its comment is npme's marker); only these are changed without confirm
+          type: boolean
+        modified_at:
+          format: date-time
+          type: string
+        name:
+          examples:
+            - www.example.com
+          type: string
+        proxiable:
+          description: Cloudflare can proxy this record
+          type: boolean
+        proxied:
+          description: Traffic goes through Cloudflare's proxy
+          type: boolean
+        ttl:
+          description: Seconds; 1 = automatic
+          format: int64
+          type: integer
+        tunnel:
+          description: "CNAME to *.cfargotunnel.com: served by a Cloudflare Tunnel, npme never changes it"
+          type: boolean
+        type:
+          examples:
+            - A
+          type: string
+        zone_id:
+          type: string
+        zone_name:
+          type: string
+      required:
+        - id
+        - zone_id
+        - zone_name
+        - type
+        - name
+        - content
+        - proxied
+        - proxiable
+        - ttl
+        - managed
+        - tunnel
+        - editable
+      type: object
+    DnsRecordChangeOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/DnsRecordChangeOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        dry_run:
+          type: boolean
+        record:
+          $ref: "#/components/schemas/DnsRecordBody"
+      required:
+        - record
+        - dry_run
+      type: object
+    DnsRecordInputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/DnsRecordInputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        content:
+          description: IPv4 address (A), IPv6 address (AAAA), target name (CNAME) or text (TXT)
+          examples:
+            - 192.0.2.10
+          maxLength: 2048
+          type: string
+        name:
+          description: Full name (www.example.com), a name inside the zone (www) or @ for the zone itself
+          examples:
+            - www
+          maxLength: 253
+          type: string
+        proxied:
+          description: Through Cloudflare's proxy (A, AAAA and CNAME only)
+          type: boolean
+        ttl:
+          description: Seconds, 60–86400; 1 or omitted = automatic (proxied records are always automatic)
+          format: int64
+          type: integer
+        type:
+          enum:
+            - A
+            - AAAA
+            - CNAME
+            - TXT
+          type: string
+      required:
+        - type
+        - name
+        - content
+      type: object
+    DnsZoneBody:
+      additionalProperties: false
+      properties:
+        credential_id:
+          description: The DNS credential that reaches the zone
+          type: string
+        credential_name:
+          type: string
+        id:
+          description: Zone ID of the provider
+          type: string
+        name:
+          examples:
+            - example.com
+          type: string
+        status:
+          description: Zone status at the provider (active, pending, …)
+          type: string
+      required:
+        - id
+        - name
+        - credential_id
+        - credential_name
+      type: object
+    DnsZoneErrorBody:
+      additionalProperties: false
+      properties:
+        error:
+          type: string
+        zone_id:
+          type: string
+        zone_name:
+          type: string
+      required:
+        - zone_id
+        - zone_name
+        - error
       type: object
     DomainCheckOutputBody:
       additionalProperties: false
@@ -7462,6 +7732,32 @@ components:
         - diff
         - dry_run
       type: object
+    HostDNSRecordsOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/HostDNSRecordsOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        errors:
+          items:
+            $ref: "#/components/schemas/DnsZoneErrorBody"
+          type:
+            - array
+            - "null"
+        records:
+          items:
+            $ref: "#/components/schemas/DnsRecordBody"
+          type:
+            - array
+            - "null"
+      required:
+        - records
+        - errors
+      type: object
     HostHoneypotBody:
       additionalProperties: false
       properties:
@@ -8334,6 +8630,60 @@ components:
             - "null"
       required:
         - providers
+      type: object
+    ListDNSRecordsOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/ListDNSRecordsOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        errors:
+          description: Zones whose records could not be read
+          items:
+            $ref: "#/components/schemas/DnsZoneErrorBody"
+          type:
+            - array
+            - "null"
+        records:
+          items:
+            $ref: "#/components/schemas/DnsRecordBody"
+          type:
+            - array
+            - "null"
+      required:
+        - records
+        - errors
+      type: object
+    ListDNSZonesOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/ListDNSZonesOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        credentials:
+          description: The DNS credentials used for DNS management
+          items:
+            $ref: "#/components/schemas/DnsCredentialStateBody"
+          type:
+            - array
+            - "null"
+        zones:
+          items:
+            $ref: "#/components/schemas/DnsZoneBody"
+          type:
+            - array
+            - "null"
+      required:
+        - zones
+        - credentials
       type: object
     ListDomainExpiryOutputBody:
       additionalProperties: false
@@ -13210,6 +13560,55 @@ components:
       required:
         - username
       type: object
+    SetDNSManagementInputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/SetDNSManagementInputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        enabled:
+          description: "Use this credential for DNS management: its zones and records show on the DNS page and hosts can keep their records there"
+          type: boolean
+      required:
+        - enabled
+      type: object
+    SetDNSManagementOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/SetDNSManagementOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        dry_run:
+          type: boolean
+        enabled:
+          type: boolean
+      required:
+        - enabled
+        - dry_run
+      type: object
+    SetDNSRecordProxiedInputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/SetDNSRecordProxiedInputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        proxied:
+          type: boolean
+      required:
+        - proxied
+      type: object
     SetFleetRoleInputBody:
       additionalProperties: false
       properties:
@@ -13765,6 +14164,59 @@ components:
         - skipped
         - protected_removed_24h
         - protected_error
+      type: object
+    SyncHostDNSInputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/SyncHostDNSInputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        host_id:
+          description: The host (required unless dry_run)
+          maxLength: 36
+          type: string
+        host_instance:
+          description: Fleet ID of the instance that serves the host (local or omitted = this instance); it is written into the record comment
+          maxLength: 36
+          type: string
+        prune:
+          description: Also delete this host's records whose domain and type are not in records
+          type: boolean
+        records:
+          items:
+            $ref: "#/components/schemas/DnsHostRecordInputBody"
+          maxItems: 100
+          type:
+            - array
+            - "null"
+      required:
+        - records
+      type: object
+    SyncHostDNSOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/SyncHostDNSOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        changes:
+          items:
+            $ref: "#/components/schemas/DnsHostChangeBody"
+          type:
+            - array
+            - "null"
+        dry_run:
+          type: boolean
+      required:
+        - changes
+        - dry_run
       type: object
     SystemHistoryOutputBody:
       additionalProperties: false
@@ -22303,6 +22755,48 @@ paths:
       summary: Update a DNS credential
       tags:
         - dns-credentials
+  /api/v1/dns-credentials/{id}/dns-management:
+    put:
+      description: Turns DNS management with this credential on or off on this instance (Cloudflare credentials only; also on a copy the fleet controller shares). Turning it on lists the zones once to check the token (502 dns_provider_error). Recorded as dns_credential.dns_management_updated.
+      operationId: set-dns-credential-management
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+        - description: Check the request without saving (the provider is not asked)
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Check the request without saving (the provider is not asked)
+            type: boolean
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SetDNSManagementInputBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SetDNSManagementOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Use a DNS credential for DNS management
+      tags:
+        - dns-credentials
   /api/v1/dns-credentials/{id}/test:
     post:
       description: Creates the TXT record _acme-challenge.<domain> with the stored values and removes it again (no propagation wait, at most 60 s). The result is stored and returned; a refused value is state invalid with the error, not an error answer. Without a domain and without a certificate that uses the credential the state is untested. At most 10 tests per minute (429 rate_limited); 503 issuance_busy while a certificate order holds the ACME lock.
@@ -22397,6 +22891,368 @@ paths:
       summary: Get a DNS provider
       tags:
         - dns-credentials
+  /api/v1/dns/host-sync:
+    post:
+      description: "Makes the records of a host match records: creates missing A/AAAA records (comment npme:<instance>:<host id>), updates the host's records (content, proxied) and with prune deletes the host's records that are no longer wanted. Never touches a tunnel record; a record npme did not create (or another host's) only with replace. Run it on the instance whose DNS credential reaches the zone; content is the public address of the instance that serves the host. dry_run=true only plans (the host form shows the plan). At most 30 record changes per minute on this instance (429 rate_limited)."
+      operationId: sync-host-dns
+      parameters:
+        - description: "Only plan: nothing is changed (host_id and content may be empty)"
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: "Only plan: nothing is changed (host_id and content may be empty)"
+            type: boolean
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SyncHostDNSInputBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SyncHostDNSOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Keep the DNS records of a host
+      tags:
+        - dns
+  /api/v1/dns/hosts/{host_id}/records:
+    delete:
+      description: Deletes only the records whose comment names the host; other records stay. Use it when the host is deleted. Recorded as dns_record.deleted per record. At most 30 record changes per minute on this instance (429 rate_limited).
+      operationId: delete-host-dns-records
+      parameters:
+        - in: path
+          name: host_id
+          required: true
+          schema:
+            maxLength: 36
+            type: string
+        - description: List the records that would be deleted
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: List the records that would be deleted
+            type: boolean
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeleteHostDNSRecordsOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Delete the DNS records npme keeps for a host
+      tags:
+        - dns
+    get:
+      description: The records whose comment names the host (npme:<instance>:<host id>), in every zone of the credentials used for DNS management.
+      operationId: list-host-dns-records
+      parameters:
+        - in: path
+          name: host_id
+          required: true
+          schema:
+            maxLength: 36
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HostDNSRecordsOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: List the DNS records npme keeps for a host
+      tags:
+        - dns
+  /api/v1/dns/records:
+    get:
+      description: The records of one zone or of every zone (read from the provider, cached 15 s). managed = npme created it; tunnel = Cloudflare Tunnel record, never changed. DNS management uses the DNS credentials with "Use for DNS management" turned on (Cloudflare only). npme marks the records it creates in the record comment (npme, or npme:<instance>:<host id> for a host) and changes other records only with confirm=true; records of a Cloudflare Tunnel (CNAME to *.cfargotunnel.com) are never changed (409 dns_record_protected).
+      operationId: list-dns-records
+      parameters:
+        - description: Only this zone (ID from list-dns-zones); default every zone
+          explode: false
+          in: query
+          name: zone
+          schema:
+            description: Only this zone (ID from list-dns-zones); default every zone
+            maxLength: 64
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListDNSRecordsOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: List DNS records
+      tags:
+        - dns
+  /api/v1/dns/zones:
+    get:
+      description: The zones of every DNS credential used for DNS management (a zone two credentials reach is listed once). credentials names those credentials with the reason their zones are missing. DNS management uses the DNS credentials with "Use for DNS management" turned on (Cloudflare only). npme marks the records it creates in the record comment (npme, or npme:<instance>:<host id> for a host) and changes other records only with confirm=true; records of a Cloudflare Tunnel (CNAME to *.cfargotunnel.com) are never changed (409 dns_record_protected).
+      operationId: list-dns-zones
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListDNSZonesOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: List the DNS zones
+      tags:
+        - dns
+  /api/v1/dns/zones/{zone}/records:
+    post:
+      description: Creates an A, AAAA, CNAME or TXT record marked as npme's (comment npme). Answers 201, or 200 with dry_run=true. Recorded in the audit log as dns_record.created. At most 30 record changes per minute on this instance (429 rate_limited). DNS management uses the DNS credentials with "Use for DNS management" turned on (Cloudflare only). npme marks the records it creates in the record comment (npme, or npme:<instance>:<host id> for a host) and changes other records only with confirm=true; records of a Cloudflare Tunnel (CNAME to *.cfargotunnel.com) are never changed (409 dns_record_protected).
+      operationId: create-dns-record
+      parameters:
+        - in: path
+          name: zone
+          required: true
+          schema:
+            maxLength: 64
+            type: string
+        - description: Check the record without creating it
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Check the record without creating it
+            type: boolean
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DnsRecordInputBody"
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DnsRecordChangeOutputBody"
+          description: Created
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Create a DNS record
+      tags:
+        - dns
+  /api/v1/dns/zones/{zone}/records/{id}:
+    delete:
+      description: A record npme did not create needs confirm=true. Recorded as dns_record.deleted. At most 30 record changes per minute on this instance (429 rate_limited). DNS management uses the DNS credentials with "Use for DNS management" turned on (Cloudflare only). npme marks the records it creates in the record comment (npme, or npme:<instance>:<host id> for a host) and changes other records only with confirm=true; records of a Cloudflare Tunnel (CNAME to *.cfargotunnel.com) are never changed (409 dns_record_protected).
+      operationId: delete-dns-record
+      parameters:
+        - in: path
+          name: zone
+          required: true
+          schema:
+            maxLength: 64
+            type: string
+        - in: path
+          name: id
+          required: true
+          schema:
+            maxLength: 64
+            type: string
+        - description: Check the change without making it
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Check the change without making it
+            type: boolean
+        - description: Change a record npme did not create (else 409 dns_record_protected)
+          explode: false
+          in: query
+          name: confirm
+          schema:
+            description: Change a record npme did not create (else 409 dns_record_protected)
+            type: boolean
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DnsRecordChangeOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Delete a DNS record
+      tags:
+        - dns
+    put:
+      description: Replaces type, name, content, TTL and proxied; the comment stays. A record npme did not create needs confirm=true. Recorded as dns_record.updated. At most 30 record changes per minute on this instance (429 rate_limited). DNS management uses the DNS credentials with "Use for DNS management" turned on (Cloudflare only). npme marks the records it creates in the record comment (npme, or npme:<instance>:<host id> for a host) and changes other records only with confirm=true; records of a Cloudflare Tunnel (CNAME to *.cfargotunnel.com) are never changed (409 dns_record_protected).
+      operationId: update-dns-record
+      parameters:
+        - in: path
+          name: zone
+          required: true
+          schema:
+            maxLength: 64
+            type: string
+        - in: path
+          name: id
+          required: true
+          schema:
+            maxLength: 64
+            type: string
+        - description: Check the change without making it
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Check the change without making it
+            type: boolean
+        - description: Change a record npme did not create (else 409 dns_record_protected)
+          explode: false
+          in: query
+          name: confirm
+          schema:
+            description: Change a record npme did not create (else 409 dns_record_protected)
+            type: boolean
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DnsRecordInputBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DnsRecordChangeOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Update a DNS record
+      tags:
+        - dns
+  /api/v1/dns/zones/{zone}/records/{id}/proxied:
+    put:
+      description: A, AAAA and CNAME records only. A record npme did not create needs confirm=true. Recorded as dns_record.proxied_changed. At most 30 record changes per minute on this instance (429 rate_limited). DNS management uses the DNS credentials with "Use for DNS management" turned on (Cloudflare only). npme marks the records it creates in the record comment (npme, or npme:<instance>:<host id> for a host) and changes other records only with confirm=true; records of a Cloudflare Tunnel (CNAME to *.cfargotunnel.com) are never changed (409 dns_record_protected).
+      operationId: set-dns-record-proxied
+      parameters:
+        - in: path
+          name: zone
+          required: true
+          schema:
+            maxLength: 64
+            type: string
+        - in: path
+          name: id
+          required: true
+          schema:
+            maxLength: 64
+            type: string
+        - description: Check the change without making it
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Check the change without making it
+            type: boolean
+        - description: Change a record npme did not create (else 409 dns_record_protected)
+          explode: false
+          in: query
+          name: confirm
+          schema:
+            description: Change a record npme did not create (else 409 dns_record_protected)
+            type: boolean
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SetDNSRecordProxiedInputBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DnsRecordChangeOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Turn Cloudflare's proxy of a DNS record on or off
+      tags:
+        - dns
   /api/v1/domains/expiry:
     get:
       description: "One row per registrable domain of the hosts you may read, the soonest expiry first. Privacy: the check sends only the registrable domain name (for example example.com) of your hosts, to the public RDAP server of its registry (found through data.iana.org) and to the registrar server the registry refers to. Nothing else is sent. Turn it off in the settings to stop all requests. Registries without an RDAP server or without an expiry date (for example .de) have state unknown."
@@ -23414,7 +24270,7 @@ paths:
         - fleet
   /api/v1/fleet/live/{operation}:
     get:
-      description: "Runs a live read operation (get-analytics-summary, get-analytics-timeseries, get-analytics-top, get-analytics-values, get-analytics-split, list-analytics-requests, list-audit, list-errors, list-error-groups, get-error-timeseries, list-notification-events, list-security-findings, list-uptime-incidents, get-uptime-overview, get-scanner-status, get-scanner-rules, list-scanner-blocks, check-ip-block, list-crowdsec-decisions, get-crowdsec-status, get-crowdsec-analytics, list-crowdsec-history, list-scanner-allow-list, list-tokens, list-builds, list-error-incidents, list-broken-endpoints, get-apps-system, list-runtimes, get-sites-settings, get-uptime-settings, list-backups, get-backup-settings, list-orphaned-apps, get-notification-settings, list-proxy-profile-suggestions, list-domain-expiry, get-system-status, get-system-history, get-threats, list-threat-addresses, get-threat-address, nginx-status, list-analytics-segments, get-admin-port-settings, get-analytics-settings, get-apps-settings, get-build-settings, get-crowdsec-settings, get-domain-expiry-settings, get-error-settings, get-oauth-settings, get-oidc-settings, get-scanner-settings, get-security-settings, list-oauth-clients) on this instance and, on a controller, on every selected online instance in parallel (errors instance_offline, instance_timeout, response_too_large). The controller keeps the instances' answers in its live cache (per instance, operation, query and the caller's rights): a fresh answer (15 s, slow-changing operations up to 10 min) is served without asking the instance, else the call waits at most 1.5 s: an instance that has not answered by then gets its last answer with stale true and as_of, or state pending without one (its fetch goes on, 5 s per instance, analytics 15 s; ask again in about 2 s). An offline instance gets its last answer with stale true. Writes through the controller and change notices of the instance end the fresh time early. On a controller the local entry goes through the same cache and budget (keyed by the caller's whole principal; writes and changes on the controller end its fresh time). Every query parameter except instance, cursors and dimension (and ip for get-threat-address, its {ip} path parameter) is passed to the operation. Remote instances run it with the caller's scopes on all resources. An instance of another npme version is not asked when the query has filter conditions (filter) or a traffic class (traffic): its entry has error instance_outdated."
+      description: "Runs a live read operation (get-analytics-summary, get-analytics-timeseries, get-analytics-top, get-analytics-values, get-analytics-split, list-analytics-requests, list-audit, list-errors, list-error-groups, get-error-timeseries, list-notification-events, list-security-findings, list-uptime-incidents, get-uptime-overview, get-scanner-status, get-scanner-rules, list-scanner-blocks, check-ip-block, list-crowdsec-decisions, get-crowdsec-status, get-crowdsec-analytics, list-crowdsec-history, list-scanner-allow-list, list-tokens, list-builds, list-error-incidents, list-broken-endpoints, get-apps-system, list-runtimes, get-sites-settings, get-uptime-settings, list-backups, get-backup-settings, list-orphaned-apps, get-notification-settings, list-proxy-profile-suggestions, list-domain-expiry, get-system-status, get-system-history, get-threats, list-threat-addresses, get-threat-address, nginx-status, list-analytics-segments, get-admin-port-settings, get-analytics-settings, get-apps-settings, get-build-settings, get-crowdsec-settings, get-domain-expiry-settings, get-error-settings, get-oauth-settings, get-oidc-settings, get-scanner-settings, get-security-settings, list-oauth-clients, list-dns-zones, list-dns-records) on this instance and, on a controller, on every selected online instance in parallel (errors instance_offline, instance_timeout, response_too_large). The controller keeps the instances' answers in its live cache (per instance, operation, query and the caller's rights): a fresh answer (15 s, slow-changing operations up to 10 min) is served without asking the instance, else the call waits at most 1.5 s: an instance that has not answered by then gets its last answer with stale true and as_of, or state pending without one (its fetch goes on, 5 s per instance, analytics 15 s; ask again in about 2 s). An offline instance gets its last answer with stale true. Writes through the controller and change notices of the instance end the fresh time early. On a controller the local entry goes through the same cache and budget (keyed by the caller's whole principal; writes and changes on the controller end its fresh time). Every query parameter except instance, cursors and dimension (and ip for get-threat-address, its {ip} path parameter) is passed to the operation. Remote instances run it with the caller's scopes on all resources. An instance of another npme version is not asked when the query has filter conditions (filter) or a traffic class (traffic): its entry has error instance_outdated."
       operationId: get-fleet-live
       parameters:
         - description: A live operation, for example get-analytics-summary

@@ -38,6 +38,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/certs"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/config"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/crowdsec"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/dnsmgmt"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/domainexp"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/errorlog"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/events"
@@ -686,6 +687,8 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	// the producers: it publishes events, so it stops before the notify service.
 	domainsSvc := domainexp.New(domainexp.Options{Store: st, Hosts: svc, Audit: auditLog, Events: notifySvc,
 		Version: version.Version, Now: now, Log: log})
+	// DNS management: zones and records of the DNS credentials used for it (Cloudflare API, on request only).
+	dnsSvc := dnsmgmt.New(dnsmgmt.Options{Store: st, Creds: certsSvc, Audit: auditLog, Now: now, Log: log})
 	// Saved analytics filters (kv analytics.segments) and their alerts: local segments on this instance, fleet segments
 	// (controller only) summed over the instances through the live fan-out of get-analytics-split. Its Run stops with
 	// the producers: it publishes events, so it stops before the notify service.
@@ -951,6 +954,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		Notify:   notifySvc,
 		Uptime:   up,
 		Domains:  domainsSvc,
+		DNS:      dnsSvc,
 		Segments: segmentsSvc,
 		Errors:   errs,
 		Scanner:  scan,

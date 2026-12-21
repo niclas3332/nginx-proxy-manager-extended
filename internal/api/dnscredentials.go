@@ -104,6 +104,8 @@ type dnsCredentialBody struct {
 	UpdatedAt time.Time              `json:"updated_at"`
 	// FleetManaged is set on list and get answers only.
 	FleetManaged bool `json:"fleet_managed,omitempty" doc:"true for a copy shared by the fleet controller: change it there (else 409 fleet_managed)"`
+	// DNSManagement is set on list and get answers only.
+	DNSManagement bool `json:"dns_management,omitempty" doc:"Used for DNS management on this instance (set-dns-credential-management): its zones show on the DNS page"`
 }
 
 type testDNSCredentialInput struct {
@@ -190,9 +192,11 @@ func registerDNSCredentials(h huma.API, d Deps) {
 		}
 		out := &listDNSCredentialsOutput{}
 		out.Body.DNSCredentials = make([]dnsCredentialBody, 0, len(all))
+		managed := dnsManaged(ctx, d)
 		for _, c := range all {
 			b := dnsCredentialResponse(c)
 			b.FleetManaged = d.Certs.FleetManaged(ctx, fleetapply.KindDNSCredential, c.ID)
+			b.DNSManagement = managed[c.ID]
 			out.Body.DNSCredentials = append(out.Body.DNSCredentials, b)
 		}
 		return out, nil
@@ -212,6 +216,7 @@ func registerDNSCredentials(h huma.API, d Deps) {
 		out := &getDNSCredentialOutput{}
 		out.Body.DNSCredential = dnsCredentialResponse(c)
 		out.Body.DNSCredential.FleetManaged = d.Certs.FleetManaged(ctx, fleetapply.KindDNSCredential, c.ID)
+		out.Body.DNSCredential.DNSManagement = dnsManaged(ctx, d)[c.ID]
 		return out, nil
 	})
 
