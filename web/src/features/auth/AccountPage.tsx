@@ -2,7 +2,7 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import QRCode from "qrcode";
 import { useEffect, useState } from "react";
 import { useForm } from "react-hook-form";
-import { api, unwrap, type Problem } from "../../api/client";
+import { api, clientFor, unwrap, type Problem } from "../../api/client";
 import { qk } from "../../api/keys";
 import { queryClient } from "../../api/queryClient";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
@@ -23,6 +23,8 @@ import { useAdminDomain } from "./useAdminDomain";
 import { OidcLinks } from "./OidcLinks";
 import { useMe } from "./useMe";
 import { RemoteOnly, useSelectedRemote } from "../fleet/RunsOn";
+import { ikey, InstanceProvider, useInstance, type InstanceRef } from "../fleet/instance";
+import { useFleetInstances, useSelection } from "../fleet/lists";
 
 function withHint(p: Problem): string {
   return `${p.detail ?? p.code} ${p.hint ?? ""}`.trim();
@@ -31,18 +33,19 @@ function withHint(p: Problem): string {
 type PasswordValues = { current_password: string; new_password: string; repeat: string };
 
 function PasswordCard({ username }: { username: string }) {
+  const inst = useInstance();
   const [problem, setProblem] = useState<Problem | null>(null);
   const { register, handleSubmit, setError, getValues, reset, formState } = useForm<PasswordValues>({
     defaultValues: { current_password: "", new_password: "", repeat: "" },
   });
   const change = useMutation({
     mutationFn: async (v: PasswordValues) =>
-      unwrap(await api.POST("/api/v1/auth/password", { body: { current_password: v.current_password, new_password: v.new_password } })),
+      unwrap(await clientFor(inst).POST("/api/v1/auth/password", { body: { current_password: v.current_password, new_password: v.new_password } })),
     onSuccess: () => {
       setProblem(null);
       reset();
-      void queryClient.invalidateQueries({ queryKey: qk.me });
-      toast({ title: "Password changed", description: "Other browsers were logged out." });
+      void queryClient.invalidateQueries({ queryKey: ikey(inst, qk.me) });
+      toast({ title: "Password changed", description: inst === null ? "Other browsers were logged out." : "Its other browsers were logged out." });
     },
     onError: (e) => {
       const p = toProblem(e);
@@ -61,7 +64,11 @@ function PasswordCard({ username }: { username: string }) {
     <Card>
       <CardHeader
         title="Password"
-        description="Changing the password logs out every other browser. API tokens keep working; revoke them on the Tokens page if needed."
+        description={
+          inst === null
+            ? "Changing the password logs out every other browser. API tokens keep working; revoke them on the Tokens page if needed."
+            : `The password of ${username} on this instance. Changing it logs out every browser there. API tokens keep working.`
+        }
       />
       <CardContent>
         <form onSubmit={handleSubmit((v) => change.mutate(v))} className="max-w-sm space-y-4" noValidate>
@@ -198,15 +205,16 @@ export function EnableTOTP() {
 }
 
 function DisableTOTP() {
+  const inst = useInstance();
   const [open, setOpen] = useState(false);
   const { register, handleSubmit, setError, reset, formState } = useForm<{ code: string }>({ defaultValues: { code: "" } });
   const [problem, setProblem] = useState<Problem | null>(null);
   const disable = useMutation({
-    mutationFn: async (code: string) => unwrap(await api.POST("/api/v1/auth/totp/disable", { body: { code } })),
+    mutationFn: async (code: string) => unwrap(await clientFor(inst).POST("/api/v1/auth/totp/disable", { body: { code } })),
     onSuccess: () => {
       setProblem(null);
       setOpen(false);
-      void queryClient.invalidateQueries({ queryKey: qk.me });
+      void queryClient.invalidateQueries({ queryKey: ikey(inst, qk.me) });
       toast({ title: "Two-factor login turned off" });
     },
     onError: (e) => {
@@ -261,15 +269,16 @@ function DisableTOTP() {
 type PasskeyItem = { id: string; name: string; rp_id: string; created_at: string; last_used_at: string | null };
 
 function RenamePasskey({ passkey }: { passkey: PasskeyItem }) {
+  const inst = useInstance();
   const [open, setOpen] = useState(false);
   const [problem, setProblem] = useState<Problem | null>(null);
   const { register, handleSubmit, reset, formState } = useForm<{ name: string }>({ defaultValues: { name: passkey.name } });
   const rename = useMutation({
     mutationFn: async (name: string) =>
-      unwrap(await api.PUT("/api/v1/auth/passkeys/{id}", { params: { path: { id: passkey.id } }, body: { name } })),
+      unwrap(await clientFor(inst).PUT("/api/v1/auth/passkeys/{id}", { params: { path: { id: passkey.id } }, body: { name } })),
     onSuccess: () => {
       setOpen(false);
-      void queryClient.invalidateQueries({ queryKey: qk.passkeys });
+      void queryClient.invalidateQueries({ queryKey: ikey(inst, qk.passkeys) });
       toast({ title: "Passkey renamed" });
     },
     onError: (e) => setProblem(toProblem(e)),
@@ -309,9 +318,10 @@ function RenamePasskey({ passkey }: { passkey: PasskeyItem }) {
 }
 
 function DeletePasskey({ passkey }: { passkey: PasskeyItem }) {
+  const inst = useInstance();
   const del = useMutation({
-    mutationFn: async () => unwrap(await api.DELETE("/api/v1/auth/passkeys/{id}", { params: { path: { id: passkey.id } } })),
-    onSettled: () => void queryClient.invalidateQueries({ queryKey: qk.passkeys }),
+    mutationFn: async () => unwrap(await clientFor(inst).DELETE("/api/v1/auth/passkeys/{id}", { params: { path: { id: passkey.id } } })),
+    onSettled: () => void queryClient.invalidateQueries({ queryKey: ikey(inst, qk.passkeys) }),
     onSuccess: () => toast({ title: "Passkey deleted" }),
   });
   return (
@@ -380,12 +390,13 @@ export function AddPasskey({ rpId }: { rpId: string }) {
 }
 
 function PasskeysCard() {
+  const inst = useInstance();
   const list = useQuery({
-    queryKey: qk.passkeys,
-    queryFn: async () => unwrap(await api.GET("/api/v1/auth/passkeys")),
+    queryKey: ikey(inst, qk.passkeys),
+    queryFn: async () => unwrap(await clientFor(inst).GET("/api/v1/auth/passkeys")),
   });
   // Only needed to link to the admin domain when passkeys are unavailable on this address.
-  const unavailable = list.data?.available === false;
+  const unavailable = inst === null && list.data?.available === false;
   const domain = useAdminDomain(unavailable);
   const passkeys = list.data?.passkeys ?? [];
   return (
@@ -415,7 +426,12 @@ function PasskeysCard() {
           </ul>
         )}
         {list.data && passkeys.length === 0 && <p className="text-sm text-muted">No passkeys yet.</p>}
-        {list.data?.available && <AddPasskey rpId={list.data.rp_id} />}
+        {inst === null && list.data?.available && <AddPasskey rpId={list.data.rp_id} />}
+        {inst !== null && (
+          <p className="text-sm text-muted">
+            A passkey is created by the browser for the admin domain of the instance, so add one in that instance&apos;s own UI.
+          </p>
+        )}
         {unavailable && (
           <p className="text-sm text-muted">
             Passkeys work only on your admin domain. Open npme there to add one.
@@ -434,17 +450,55 @@ function PasskeysCard() {
   );
 }
 
+/** The account of instance's user as the controller sees it (get-me through a controller session). */
+function useAccountMe(instance: InstanceRef) {
+  const local = useMe();
+  const remote = useQuery({
+    queryKey: ikey(instance, qk.me),
+    enabled: instance !== null,
+    queryFn: async () => unwrap(await clientFor(instance).GET("/api/v1/auth/me")),
+  });
+  return instance === null ? local : remote;
+}
+
+/**
+ * Account of the selected instance: this instance under All and for this instance; another instance through the
+ * controller (password, two-factor off, passkeys list/rename/delete, single sign-on links). Pairing steps (turning
+ * two-factor on, adding a passkey, linking single sign-on) happen in that instance's own UI.
+ */
 export function AccountPage() {
   const remote = useSelectedRemote();
-  const me = useMe().data;
+  const sel = useSelection();
+  const fleet = useFleetInstances();
+  const session = useMe().data?.kind === "session";
+  const q = useAccountMe(remote);
+  const me = q.data;
+  if (remote !== null && (!session || q.isError || (me && !me.username))) {
+    // Only a session login reaches another instance's account; an instance that does not answer with its user cannot.
+    return (
+      <>
+        <PageHeader title="Account" description="Login settings." />
+        {q.isError && <ProblemAlert problem={toProblem(q.error)} className="mb-4" />}
+        <RemoteOnly instance={remote} page="The account" />
+      </>
+    );
+  }
   if (!me) return null;
   const enabled = me.totp_enabled === true;
+  const name = me.username ?? me.label;
   return (
-    <>
-      <PageHeader title="Account" description={`Login settings of ${me.username ?? me.label}.`} />
-      <RemoteOnly instance={remote} page="The account" />
+    <InstanceProvider value={remote}>
+      <PageHeader
+        title="Account"
+        description={remote === null ? `Login settings of ${name}.` : `Login settings of ${name} on ${fleet.nameOf(remote)}.`}
+      />
+      {fleet.isController && sel.value === "all" && (
+        <p role="status" className="mb-4 rounded-lg border border-line bg-raised px-3.5 py-2.5 text-[13px]">
+          This is your account on {fleet.localName}. Pick another instance in the selector to change your login there.
+        </p>
+      )}
       <div className="max-w-3xl space-y-6">
-        <PasswordCard username={me.username ?? me.label} />
+        <PasswordCard username={name} />
         <PasskeysCard />
         <OidcLinks />
         <Card>
@@ -458,10 +512,16 @@ export function AccountPage() {
             }
           />
           <CardContent>
-            {enabled ? <DisableTOTP /> : <EnableTOTP />}
+            {enabled ? (
+              <DisableTOTP />
+            ) : remote === null ? (
+              <EnableTOTP />
+            ) : (
+              <p className="text-sm text-muted">The authenticator app is paired in the instance&apos;s own UI: it shows the secret key only there.</p>
+            )}
           </CardContent>
         </Card>
       </div>
-    </>
+    </InstanceProvider>
   );
 }

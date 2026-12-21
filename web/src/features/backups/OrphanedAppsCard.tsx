@@ -58,7 +58,7 @@ export function OrphanedAppsCard() {
                         destructive
                         pending={del.isPending}
                         problem={del.error ? toProblem(del.error) : null}
-                        onConfirm={() => del.mutateAsync(f.name)}
+                        onConfirm={() => del.mutateAsync({ name: f.name })}
                       />
                     </div>
                   </TD>

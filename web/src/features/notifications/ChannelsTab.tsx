@@ -116,9 +116,9 @@ function ChannelRow({
             <Badge className="mt-1">
               {subs.length === 1 ? "1 browser" : `${subs.length} browsers`}
             </Badge>
-            {/* Browsers subscribe on the admin domain of their own instance; the list of another instance is read-only here.
+            {/* Browsers subscribe on the admin domain of their own instance; another instance's browsers can be removed here.
                 The browsers of a shared channel are managed on the controller (409 fleet_managed here). */}
-            {inst === null && <WebPushDevices channel={c} write={write && !c.fleet_managed} />}
+            <WebPushDevices channel={c} write={write && !c.fleet_managed} />
           </>
         )}
       </TD>

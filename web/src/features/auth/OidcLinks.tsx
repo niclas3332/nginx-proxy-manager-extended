@@ -7,6 +7,7 @@ import { Card, CardContent, CardHeader } from "../../components/ui/card";
 import { toast } from "../../components/ui/toast";
 import { formatDateTime } from "../../lib/format";
 import { toProblem } from "../../lib/problem";
+import { useInstance } from "../fleet/instance";
 import { oidcErrorText, useBeginOidcLink, useDeleteOidcLink, useOidcInfo, useOidcLinks, type OidcLink } from "./oidc";
 
 function issuerHost(issuer: string): string {
@@ -18,7 +19,7 @@ function issuerHost(issuer: string): string {
 }
 
 function DeleteLink({ link, name }: { link: OidcLink; name: string }) {
-  const del = useDeleteOidcLink();
+  const del = useDeleteOidcLink(useInstance());
   return (
     <ConfirmDialog
       trigger={
@@ -37,10 +38,14 @@ function DeleteLink({ link, name }: { link: OidcLink; name: string }) {
   );
 }
 
-/** "Single sign-on" section of the Account page: linked identities and the link button. */
+/**
+ * "Single sign-on" section of the Account page: linked identities and the link button. Another instance (through the
+ * controller): the list with Delete; linking runs through that instance's admin domain (the provider redirects there).
+ */
 export function OidcLinks() {
-  const info = useOidcInfo();
-  const links = useOidcLinks();
+  const inst = useInstance();
+  const info = useOidcInfo(inst);
+  const links = useOidcLinks(inst);
   const begin = useBeginOidcLink();
   const [params, setParams] = useSearchParams();
   const name = info.data?.display_name || "Single sign-on";
@@ -94,7 +99,9 @@ export function OidcLinks() {
           </ul>
         )}
         {links.data && list.length === 0 && <p className="text-sm text-muted">No account linked yet.</p>}
-        {info.data.available ? (
+        {inst !== null ? (
+          <p className="text-sm text-muted">Link an account in the instance&apos;s own UI: the provider sends the sign-in back to its admin domain.</p>
+        ) : info.data.available ? (
           <div className="space-y-2">
             <ProblemAlert problem={begin.error ? toProblem(begin.error) : null} />
             <Button variant="secondary" pending={begin.isPending} onClick={() => begin.mutate()}>

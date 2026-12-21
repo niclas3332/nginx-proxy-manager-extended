@@ -20,15 +20,19 @@ import { useCan, useMe } from "../auth/useMe";
 import { useAnalyticsSettings } from "../hosts/api";
 import {
   backupDownloadPath,
+  backupSettingsLiveKey,
   backupsLiveKey,
+  orphanedLiveKey,
   uploadBackup,
   useBackups,
   useBackupSettings,
   useCreateBackup,
   useDeleteBackup,
+  useDeleteOrphaned,
   type Backup,
   type BackupList,
   type BackupSettingsOutput,
+  type OrphanedFolder,
 } from "./api";
 import { BackupSettingsForm } from "./BackupSettingsForm";
 import { canDownload } from "./model";
@@ -38,7 +42,8 @@ import { RestoreDialog } from "./RestoreDialog";
 import { InstanceBanners } from "../fleet/InstanceBanners";
 import { InstanceProvider, useInstance, type InstanceRef } from "../fleet/instance";
 import { useReadOnlyInstances } from "../fleet/listUtil";
-import { useFleetInstances, useLiveFleet, useSelection, type Tagged } from "../fleet/lists";
+import { rowKey, useFleetInstances, useLiveFleet, useSelection, type Tagged } from "../fleet/lists";
+import { Link } from "react-router";
 import { RunsOnField, useSelectedRemote } from "../fleet/RunsOn";
 
 const kindMeta: Record<Backup["kind"], { label: string; tone: BadgeTone }> = {
@@ -164,9 +169,9 @@ function UploadCard() {
 type Row = Tagged<Backup>;
 
 /**
- * The backups. showInstance: rows of every instance with an Instance column; download and delete act on the row's
- * instance (rows of an instance in readOnly keep only the download). onRestore absent: no Restore buttons (restore
- * needs a login session on the instance itself, so it is offered only for this instance alone).
+ * The backups. showInstance: rows of every instance with an Instance column; download, restore and delete act on the
+ * row's instance (rows of an instance in readOnly keep only the download). onRestore absent: no Restore buttons
+ * (restore needs a login session here; another instance accepts it through the controller).
  */
 function BackupsTable({
   rows,
@@ -178,7 +183,7 @@ function BackupsTable({
   rows: Row[];
   showInstance: boolean;
   readOnly: Set<string>;
-  onRestore?: (name: string) => void;
+  onRestore?: (b: Row) => void;
   download: boolean;
 }) {
   const del = useDeleteBackup();
@@ -247,8 +252,8 @@ function BackupsTable({
                         </a>
                       </Button>
                     )}
-                    {onRestore && b._instance === null && (
-                      <Button variant="secondary" size="sm" disabled={!b.valid} onClick={() => onRestore(b.name)} aria-label={`Restore ${b.name}`}>
+                    {onRestore && !readOnly.has(b._instance ?? "local") && (
+                      <Button variant="secondary" size="sm" disabled={!b.valid} onClick={() => onRestore(b)} aria-label={`Restore ${b.name}${where}`}>
                         <RotateCcw aria-hidden />
                         Restore
                       </Button>
@@ -293,7 +298,7 @@ const nginxWarnings: Record<string, string> = {
  * The result of the last restore when it needs attention: a failure, analytics not restored, nginx not running the
  * restored configuration, or app folders that were moved aside.
  */
-function LastRestoreNotice({ lr }: { lr: LastRestore }) {
+function LastRestoreNotice({ lr, instanceName }: { lr: LastRestore; instanceName?: string }) {
   const apps = lr.apps_moved_aside ?? [];
   if (lr.status === "ok" && !lr.warning && apps.length === 0) return null;
   const failed = lr.status === "failed";
@@ -303,7 +308,7 @@ function LastRestoreNotice({ lr }: { lr: LastRestore }) {
       className={`space-y-2 rounded-lg border px-3.5 py-3 text-sm ${failed ? "border-danger/40 bg-danger-soft" : "border-warn/40 bg-warn-soft"}`}
     >
       <p className="font-medium">
-        Last restore ({formatDateTime(lr.at)}, <span className="font-mono text-xs break-all">{lr.backup}</span>):{" "}
+        {instanceName ? `Last restore on ${instanceName}` : "Last restore"} ({formatDateTime(lr.at)}, <span className="font-mono text-xs break-all">{lr.backup}</span>):{" "}
         {failed ? "failed" : lr.status === "partial" ? "configuration restored, analytics not" : "restored"}
       </p>
       {failed && (
@@ -366,14 +371,11 @@ function BackupsContent() {
   const settings = useBackupSettings();
   const me = useMe();
   const [restoring, setRestoring] = useState<string | null>(null);
+  // Restore needs a login session (here; another instance accepts it through the controller), never an API token.
+  const session = me.data?.kind === "session";
   return (
     <>
       <PageHeader title="Backups" description="Copies of the whole instance: configuration, users, tokens, secrets, site files and optionally analytics." />
-      {remote !== null && (
-        <p role="status" className="mb-4 rounded-lg border border-line bg-raised px-3.5 py-2.5 text-[13px]">
-          Restoring needs a login on the instance itself.
-        </p>
-      )}
       <div className="space-y-6">
         {settings.data?.last_restore && <LastRestoreNotice lr={settings.data.last_restore} />}
         <QueryState query={backups} loading={<Skeleton className="h-40" />}>
@@ -393,7 +395,7 @@ function BackupsContent() {
                     rows={(list.backups ?? []).map((b) => ({ ...b, _instance: remote, _instanceName: "" }))}
                     showInstance={false}
                     readOnly={noReadOnly}
-                    onRestore={remote === null ? setRestoring : undefined}
+                    onRestore={session ? (b) => setRestoring(b.name) : undefined}
                     download={canDownload(me.data?.grants)}
                   />
                 </CardContent>
@@ -430,9 +432,181 @@ function PickedCards({ running }: { running: BackupList["running"] }) {
 
 const pickList = (b: unknown) => [b as BackupList];
 
-/** Backups under All on a controller: the list of every instance (live), create and upload with "Runs on". */
+const pickSettings = (b: unknown) => [b as BackupSettingsOutput];
+const pickOrphaned = (b: unknown) => (b as { folders?: OrphanedFolder[] | null }).folders ?? [];
+const weekdayNames = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+/** Zero time of Go ("0001-01-01…") means "never". */
+const realTime = (iso: string) => (iso && !iso.startsWith("0001") ? formatDateTime(iso) : null);
+
+function scheduleText(s: BackupSettingsOutput["settings"]): string {
+  if (s.schedule === "off") return "Off";
+  const when = s.schedule === "weekly" ? `Weekly on ${weekdayNames[s.weekday] ?? s.weekday} at ${s.time}` : `Daily at ${s.time}`;
+  return `${when}, keep ${s.keep}`;
+}
+
+/**
+ * Schedule, last result, remote copy and last restore of every instance (get-fleet-live get-backup-settings). Edit
+ * opens the Backups page of that instance, where its forms are.
+ */
+function FleetBackupSettings() {
+  const live = useLiveFleet<BackupSettingsOutput>("get-backup-settings", {}, pickSettings, { key: backupSettingsLiveKey, refetchInterval: 60_000 });
+  const rows = live.query.data ?? [];
+  return (
+    <Card>
+      <CardHeader title="Schedule and remote copy" description="The backup settings of every instance. Edit opens the instance's Backups page." />
+      <CardContent className="space-y-4">
+        <InstanceBanners instances={live.instances} what="backup settings" />
+        {live.query.isPending ? (
+          <Skeleton className="h-24" />
+        ) : live.query.isError ? (
+          <ProblemAlert problem={toProblem(live.query.error)} />
+        ) : (
+          <>
+            {rows.map((s) =>
+              s.last_restore ? <LastRestoreNotice key={`lr:${s._instance ?? "local"}`} lr={s.last_restore} instanceName={s._instanceName} /> : null,
+            )}
+            <div className="overflow-x-auto">
+              <Table>
+                <THead>
+                  <TR>
+                    <TH>Instance</TH>
+                    <TH>Schedule</TH>
+                    <TH>Last backup</TH>
+                    <TH>Next run</TH>
+                    <TH>Remote copy</TH>
+                    <TH>
+                      <span className="sr-only">Actions</span>
+                    </TH>
+                  </TR>
+                </THead>
+                <TBody>
+                  {rows.map((s) => {
+                    const st = s.state;
+                    const remote = s.settings.remote;
+                    return (
+                      <TR key={s._instance ?? "local"}>
+                        <TD className="max-w-40">
+                          <span className="block truncate text-[13px] font-medium">{s._instanceName}</span>
+                        </TD>
+                        <TD className="text-[13px]">{scheduleText(s.settings)}</TD>
+                        <TD className="text-[13px]">
+                          {st.last_error ? (
+                            <Badge tone="danger" dot>
+                              Failed: {st.last_error}
+                            </Badge>
+                          ) : (
+                            (realTime(st.last_success_at) ?? "Never")
+                          )}
+                        </TD>
+                        <TD className="text-[13px] whitespace-nowrap">{realTime(s.next_run_at) ?? "–"}</TD>
+                        <TD className="text-[13px]">
+                          {remote.type === "off" ? (
+                            "Off"
+                          ) : (
+                            <span className="flex flex-wrap items-center gap-1.5">
+                              {remote.type === "s3" ? "S3" : "SFTP"}
+                              {st.last_upload_error ? (
+                                <Badge tone="danger" dot>
+                                  Upload failed
+                                </Badge>
+                              ) : (
+                                realTime(st.last_upload_at) && <span className="text-muted">last copy {realTime(st.last_upload_at)}</span>
+                              )}
+                            </span>
+                          )}
+                        </TD>
+                        <TD className="text-right">
+                          <Button asChild variant="ghost" size="sm">
+                            <Link to={`/backups?instance=${encodeURIComponent(s._instance ?? "local")}`}>
+                              Edit<span className="sr-only"> the backup settings of {s._instanceName}</span>
+                            </Link>
+                          </Button>
+                        </TD>
+                      </TR>
+                    );
+                  })}
+                </TBody>
+              </Table>
+            </div>
+          </>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+/** The moved app folders of every instance (get-fleet-live list-orphaned-apps); hidden when there are none. */
+function FleetOrphanedApps({ readOnly }: { readOnly: Set<string> }) {
+  const live = useLiveFleet<OrphanedFolder>("list-orphaned-apps", {}, pickOrphaned, { key: orphanedLiveKey, refetchInterval: 60_000 });
+  const del = useDeleteOrphaned();
+  const folders = live.query.data ?? [];
+  if (folders.length === 0) return null;
+  return (
+    <Card>
+      <CardHeader
+        title="Moved app folders"
+        description="A restore moved the folders of apps the backup did not have, with their data, instead of deleting them. Delete a folder when you do not need its data any more."
+      />
+      <CardContent>
+        <div className="overflow-x-auto">
+          <Table>
+            <THead>
+              <TR>
+                <TH>Folder</TH>
+                <TH>Instance</TH>
+                <TH>Moved</TH>
+                <TH className="text-right">Size</TH>
+                <TH>
+                  <span className="sr-only">Actions</span>
+                </TH>
+              </TR>
+            </THead>
+            <TBody>
+              {folders.map((f) => (
+                <TR key={rowKey({ ...f, id: f.name })}>
+                  <TD className="font-mono text-xs break-all">{f.path}</TD>
+                  <TD className="max-w-40 truncate text-[13px]">{f._instanceName}</TD>
+                  <TD className="whitespace-nowrap">{formatDateTime(f.at)}</TD>
+                  <TD className="text-right whitespace-nowrap tabular-nums">{formatBytes(f.size_bytes)}</TD>
+                  <TD>
+                    {!readOnly.has(f._instance ?? "local") && (
+                      <div className="flex justify-end">
+                        <ConfirmDialog
+                          trigger={
+                            <Button variant="ghost" size="sm" aria-label={`Delete ${f.name} on ${f._instanceName}`}>
+                              <Trash2 aria-hidden />
+                              Delete
+                            </Button>
+                          }
+                          title={`Delete this folder and the app data in it on ${f._instanceName}?`}
+                          description={<span className="font-mono text-xs break-all">{f.path}</span>}
+                          confirmLabel="Delete folder"
+                          destructive
+                          pending={del.isPending}
+                          problem={del.error ? toProblem(del.error) : null}
+                          onConfirm={() => del.mutateAsync({ name: f.name, instance: f._instance })}
+                        />
+                      </div>
+                    )}
+                  </TD>
+                </TR>
+              ))}
+            </TBody>
+          </Table>
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
+/**
+ * Backups under All on a controller: the backups of every instance (live) with download, restore and delete on the
+ * row's instance, create and upload with "Runs on", the settings of every instance and their moved app folders.
+ */
 function AllBackups() {
   const me = useMe();
+  const [restoring, setRestoring] = useState<Row | null>(null);
+  const session = me.data?.kind === "session";
   const [running, setRunning] = useState(false);
   const live = useLiveFleet<BackupList>("list-backups", {}, pickList, { key: backupsLiveKey, refetchInterval: running ? 2_000 : 30_000 });
   const lists = live.query.data;
@@ -451,10 +625,6 @@ function AllBackups() {
   return (
     <>
       <PageHeader title="Backups" description="Copies of the whole instance: configuration, users, tokens, secrets, site files and optionally analytics." />
-      <p role="status" className="mb-4 rounded-lg border border-line bg-raised px-3.5 py-2.5 text-[13px]">
-        The schedule, the remote copy, moved app folders and restoring belong to one instance: pick it in the selector. Restoring another instance
-        needs a login on that instance itself.
-      </p>
       <InstanceBanners instances={live.instances} what="backups" />
       <div className="space-y-6">
         <div className="space-y-3">
@@ -484,11 +654,24 @@ function AllBackups() {
             ) : live.query.isError ? (
               <ProblemAlert problem={toProblem(live.query.error)} />
             ) : (
-              <BackupsTable rows={rows} showInstance readOnly={readOnly} download={canDownload(me.data?.grants)} />
+              <BackupsTable
+                rows={rows}
+                showInstance
+                readOnly={readOnly}
+                onRestore={session ? setRestoring : undefined}
+                download={canDownload(me.data?.grants)}
+              />
             )}
           </CardContent>
         </Card>
+        <FleetBackupSettings />
+        <FleetOrphanedApps readOnly={readOnly} />
       </div>
+      {restoring && (
+        <InstanceProvider value={restoring._instance}>
+          <RestoreDialog key={rowKey({ ...restoring, id: restoring.name })} name={restoring.name} onClose={() => setRestoring(null)} />
+        </InstanceProvider>
+      )}
     </>
   );
 }

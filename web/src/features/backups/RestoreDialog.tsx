@@ -9,6 +9,8 @@ import { Dialog, DialogContent, DialogFooter } from "../../components/ui/dialog"
 import { Input } from "../../components/ui/input";
 import { formatBytes, formatDateTime, formatNumber } from "../../lib/format";
 import { toProblem } from "../../lib/problem";
+import { ikey, useInstance } from "../fleet/instance";
+import { useFleetInstances } from "../fleet/lists";
 import { cancelRestore, confirmRestore, prepareRestore, useRestoreStatus, type RestoreSummary } from "./api";
 import { restoreStep } from "./model";
 import { RestartWait } from "./RestartWait";
@@ -89,13 +91,17 @@ function Summary({ s }: { s: RestoreSummary }) {
 }
 
 /**
- * Restore of one backup: prepare (the server checks it), summary + confirmation, then the restart wait. Closing before
- * the confirmation cancels the prepared restore.
+ * Restore of one backup on the current instance (InstanceProvider; another instance through the controller): prepare
+ * (the server checks it), summary + confirmation, then the restart wait. Closing before the confirmation cancels the
+ * prepared restore.
  */
 export function RestoreDialog({ name, onClose }: { name: string; onClose: () => void }) {
+  const inst = useInstance();
+  const fleet = useFleetInstances();
+  const where = inst === null ? "" : ` on ${fleet.nameOf(inst)}`;
   const [prepareProblem, setPrepareProblem] = useState<Problem | null>(null);
   const [started, setStarted] = useState(false);
-  const status = useRestoreStatus(started);
+  const status = useRestoreStatus(started, inst);
   const [confirmText, setConfirmText] = useState("");
   const [withAnalytics, setWithAnalytics] = useState(true);
   const [confirming, setConfirming] = useState(false);
@@ -108,10 +114,10 @@ export function RestoreDialog({ name, onClose }: { name: string; onClose: () => 
   useEffect(() => {
     if (ran.current) return;
     ran.current = true;
-    prepareRestore(name)
+    prepareRestore(name, inst)
       .then(() => setStarted(true))
       .catch((e) => setPrepareProblem(toProblem(e)));
-  }, [name]);
+  }, [name, inst]);
 
   const onFailed = useCallback((m: string) => setRestartFailed(m), []);
   const onNotApplied = useCallback(() => setNotApplied(true), []);
@@ -122,8 +128,8 @@ export function RestoreDialog({ name, onClose }: { name: string; onClose: () => 
 
   const close = () => {
     if (busyRestarting) return;
-    if (!restarting) void cancelRestore().catch(() => undefined);
-    queryClient.removeQueries({ queryKey: qk.restore });
+    if (!restarting) void cancelRestore(inst).catch(() => undefined);
+    queryClient.removeQueries({ queryKey: ikey(inst, qk.restore) });
     onClose();
   };
 
@@ -131,7 +137,7 @@ export function RestoreDialog({ name, onClose }: { name: string; onClose: () => 
     setConfirming(true);
     setConfirmProblem(null);
     try {
-      await confirmRestore(name, Boolean(s?.summary?.has_analytics) && withAnalytics);
+      await confirmRestore(name, Boolean(s?.summary?.has_analytics) && withAnalytics, inst);
       setRestarting(true);
     } catch (e) {
       setConfirmProblem(toProblem(e));
@@ -144,7 +150,7 @@ export function RestoreDialog({ name, onClose }: { name: string; onClose: () => 
   return (
     <Dialog open onOpenChange={(o) => !o && close()}>
       <DialogContent
-        title="Restore backup"
+        title={`Restore backup${where}`}
         description={<span className="font-mono text-xs break-all">{name}</span>}
         onInteractOutside={(e) => e.preventDefault()}
         onEscapeKeyDown={(e) => busyRestarting && e.preventDefault()}
@@ -170,8 +176,9 @@ export function RestoreDialog({ name, onClose }: { name: string; onClose: () => 
               </div>
             )}
             <p className="rounded-lg border border-warn/40 bg-warn-soft px-3 py-2.5 text-[13px]">
-              All current settings, hosts, users and tokens are replaced by the backup. A backup of the current state is made first. npme restarts; you
-              will log in again.
+              {inst === null
+                ? "All current settings, hosts, users and tokens are replaced by the backup. A backup of the current state is made first. npme restarts; you will log in again."
+                : `All current settings, hosts, users and tokens of ${fleet.nameOf(inst)} are replaced by the backup. A backup of its current state is made first. It restarts and is offline for a short time; its link to this controller stays.`}
             </p>
             <div className="space-y-1.5">
               <label htmlFor="restore-confirm" className="block text-sm font-medium">
@@ -187,11 +194,12 @@ export function RestoreDialog({ name, onClose }: { name: string; onClose: () => 
             <ProblemAlert problem={{ status: 500, code: "restore_failed", detail: restartFailed }} />
           ) : notApplied ? (
             <p role="status" className="text-sm">
-              npme restarted, but your session from before the restore still works, so the restore did not replace the data. Close this dialog: the result
-              is shown under “Last restore” on this page.
+              {inst === null
+                ? "npme restarted, but your session from before the restore still works, so the restore did not replace the data. Close this dialog: the result is shown under “Last restore” on this page."
+                : "The instance is back. Close this dialog: the result is shown under “Last restore” on this page."}
             </p>
           ) : (
-            <RestartWait onFailed={onFailed} onNotApplied={onNotApplied} />
+            <RestartWait instance={inst} onFailed={onFailed} onNotApplied={onNotApplied} />
           ))}
         {!busyRestarting && (
           <DialogFooter>

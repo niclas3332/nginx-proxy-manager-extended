@@ -16,6 +16,8 @@ import {
   unsubscribeBrowser,
 } from "../../lib/webpush";
 import { useAdminDomain } from "../auth/useAdminDomain";
+import { useInstance } from "../fleet/instance";
+import { useFleetInstances } from "../fleet/lists";
 import {
   addPushSubscription,
   deletePushSubscription,
@@ -24,8 +26,53 @@ import {
   type NotifyChannel,
 } from "./api";
 
+/**
+ * Subscribed browsers of a Web Push channel of another fleet instance: the list with Remove (through the controller).
+ * Subscribing works only on that instance's own admin domain: the browser's push subscription belongs to the service
+ * worker of the page's origin and the VAPID key of the instance that sends.
+ */
+function RemoteWebPushDevices({ channel, write }: { channel: NotifyChannel; write: boolean }) {
+  const inst = useInstance();
+  const fleet = useFleetInstances();
+  const [busy, setBusy] = useState(false);
+  const subs = channel.subscriptions ?? [];
+  const remove = async (id: string) => {
+    setBusy(true);
+    try {
+      await deletePushSubscription(channel.id, id, inst);
+    } catch (e) {
+      toast({ title: "Not removed", description: toProblem(e).detail, tone: "danger" });
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="mt-1 space-y-1.5 text-xs text-muted">
+      {subs.length === 0 && <p>No browser subscribed yet.</p>}
+      {subs.map((s) => (
+        <div key={s.id} className="flex flex-wrap items-center gap-x-2 gap-y-1">
+          <p className="min-w-0 truncate">
+            {s.label} ({s.endpoint_host}), added {formatDateTime(s.created_at)},{" "}
+            {s.last_success_at ? `last delivery ${formatDateTime(s.last_success_at)}` : "nothing delivered yet"}
+          </p>
+          {write && (
+            <Button variant="ghost" size="sm" disabled={busy} aria-label={`Remove ${s.label}`} onClick={() => void remove(s.id)}>
+              Remove
+            </Button>
+          )}
+        </div>
+      ))}
+      <p>A browser subscribes on the admin domain of {fleet.nameOf(inst)} itself.</p>
+    </div>
+  );
+}
+
 /** Subscribed browsers of a Web Push channel, with subscribe and remove. Endpoints never reach the UI, only their hash. */
-export function WebPushDevices({
+export function WebPushDevices(props: { channel: NotifyChannel; write: boolean }) {
+  return useInstance() === null ? <LocalWebPushDevices {...props} /> : <RemoteWebPushDevices {...props} />;
+}
+
+function LocalWebPushDevices({
   channel,
   write,
 }: {

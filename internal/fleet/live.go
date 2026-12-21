@@ -67,6 +67,8 @@ var LiveOps = []LiveOp{
 	{ID: "get-sites-settings", Path: "/api/v1/settings/sites", Timeout: liveTimeout},
 	{ID: "get-uptime-settings", Path: "/api/v1/settings/uptime", Timeout: liveTimeout},
 	{ID: "list-backups", Path: "/api/v1/backups", Timeout: liveTimeout},
+	{ID: "get-backup-settings", Path: "/api/v1/settings/backups", Timeout: liveTimeout},
+	{ID: "list-orphaned-apps", Path: "/api/v1/backups/orphaned-apps", Timeout: liveTimeout},
 	{ID: "list-proxy-profile-suggestions", Path: "/api/v1/proxy-profiles/suggestions", Timeout: liveTimeout},
 	{ID: "list-domain-expiry", Path: "/api/v1/domains/expiry", Timeout: liveTimeout},
 	{ID: "get-system-status", Path: "/api/v1/system/status", Timeout: liveTimeout},

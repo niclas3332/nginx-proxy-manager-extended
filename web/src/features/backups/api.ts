@@ -1,5 +1,5 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { api, clientFor, unwrap } from "../../api/client";
+import { clientFor, unwrap } from "../../api/client";
 import { qk } from "../../api/keys";
 import { queryClient } from "../../api/queryClient";
 import type { components } from "../../api/schema";
@@ -89,27 +89,30 @@ export async function saveBackupSettings(settings: BackupSettingsIn, instance: I
   }
 }
 
-/** Starts the check of a backup (202, state preparing). */
-export async function prepareRestore(name: string): Promise<RestoreStatus> {
-  const s = unwrap(await api.POST("/api/v1/backups/{name}/restore-preparation", { params: { path: { name } } }));
-  queryClient.setQueryData(qk.restore, s);
+/**
+ * Starts the check of a backup on instance (202, state preparing). Another instance restores through the controller
+ * while the user is logged in here with a session (the instance accepts a controller session for the restore).
+ */
+export async function prepareRestore(name: string, instance: InstanceRef = null): Promise<RestoreStatus> {
+  const s = unwrap(await clientFor(instance).POST("/api/v1/backups/{name}/restore-preparation", { params: { path: { name } } }));
+  queryClient.setQueryData(ikey(instance, qk.restore), s);
   return s;
 }
 
-/** The prepared restore; polled every 2 s while the backup is checked. */
-export function useRestoreStatus(enabled: boolean) {
+/** The prepared restore of instance; polled every 2 s while the backup is checked. */
+export function useRestoreStatus(enabled: boolean, instance: InstanceRef = null) {
   return useQuery({
-    queryKey: qk.restore,
+    queryKey: ikey(instance, qk.restore),
     enabled,
-    queryFn: async (): Promise<RestoreStatus> => unwrap(await api.GET("/api/v1/backups/restore")),
+    queryFn: async (): Promise<RestoreStatus> => unwrap(await clientFor(instance).GET("/api/v1/backups/restore")),
     refetchInterval: (q) => (q.state.data?.state === "preparing" ? 2000 : false),
     gcTime: 0,
   });
 }
 
-/** Starts the restore (202, state restarting). npme makes a backup of the current state, then restarts. */
-export async function confirmRestore(name: string, includeAnalytics: boolean): Promise<unknown> {
-  return unwrap(await api.POST("/api/v1/backups/restore/confirm", { body: { name, include_analytics: includeAnalytics } }));
+/** Starts the restore on instance (202, state restarting). npme makes a backup of the current state, then restarts. */
+export async function confirmRestore(name: string, includeAnalytics: boolean, instance: InstanceRef = null): Promise<unknown> {
+  return unwrap(await clientFor(instance).POST("/api/v1/backups/restore/confirm", { body: { name, include_analytics: includeAnalytics } }));
 }
 
 /** Connects to a remote target without saving it; secrets left out come from the stored settings. */
@@ -147,18 +150,25 @@ export function useOrphanedApps() {
   });
 }
 
+/** Deletes a moved app folder on instance (absent: the current instance). */
 export function useDeleteOrphaned() {
   const inst = useInstance();
+  const target = (v: { instance?: InstanceRef }) => (v.instance === undefined ? inst : v.instance);
   return useMutation({
-    mutationFn: async (name: string) => unwrap(await clientFor(inst).DELETE("/api/v1/backups/orphaned-apps/{name}", { params: { path: { name } } })),
-    onSettled: () => refreshBackups(inst),
+    mutationFn: async (v: { name: string; instance?: InstanceRef }) =>
+      unwrap(await clientFor(target(v)).DELETE("/api/v1/backups/orphaned-apps/{name}", { params: { path: { name: v.name } } })),
+    onSettled: (_d, _e, v) => refreshBackups(target(v)),
   });
 }
 
-export async function cancelRestore(): Promise<void> {
+/** Keys of the backup settings and moved app folders of every instance (get-fleet-live under All): under the plain keys, so refreshBackups refreshes them. */
+export const backupSettingsLiveKey = [...qk.backupSettings, "live"] as const;
+export const orphanedLiveKey = [...qk.backups, "orphaned-live"] as const;
+
+export async function cancelRestore(instance: InstanceRef = null): Promise<void> {
   try {
-    unwrap(await api.DELETE("/api/v1/backups/restore"));
+    unwrap(await clientFor(instance).DELETE("/api/v1/backups/restore"));
   } finally {
-    queryClient.removeQueries({ queryKey: qk.restore });
+    queryClient.removeQueries({ queryKey: ikey(instance, qk.restore) });
   }
 }

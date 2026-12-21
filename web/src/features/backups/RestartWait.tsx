@@ -4,6 +4,7 @@ import { useNavigate } from "react-router";
 import { queryClient } from "../../api/queryClient";
 import { Button } from "../../components/ui/button";
 import { formatDateTime } from "../../lib/format";
+import { instanceUrl, type InstanceRef } from "../fleet/instance";
 
 const pollMs = 2000;
 const maxWaitMs = 15 * 60_000;
@@ -29,8 +30,20 @@ async function probe(path: string): Promise<{ status: number; state?: string }> 
  * /auth/me answers 200 or 401. A restored configuration always ends every session, so 401 means the restore was
  * applied: the user logs in again with an account from the backup. A session that still works (200) means npme
  * runs with the data from before: onNotApplied, the Backups page shows the result.
+ *
+ * Another instance (instance non-null, through the controller): the controller's session stays, so step 1 waits until
+ * the proxy answers 502 (instance offline) or the instance answers state none, step 2 until it answers again; then
+ * onNotApplied (the page refetches and shows the instance's "Last restore").
  */
-export function RestartWait({ onFailed, onNotApplied }: { onFailed: (message: string) => void; onNotApplied: () => void }) {
+export function RestartWait({
+  instance = null,
+  onFailed,
+  onNotApplied,
+}: {
+  instance?: InstanceRef;
+  onFailed: (message: string) => void;
+  onNotApplied: () => void;
+}) {
   const navigate = useNavigate();
   const [phase, setPhase] = useState<"going-down" | "coming-up">("going-down");
   const [timedOut, setTimedOut] = useState(false);
@@ -40,6 +53,11 @@ export function RestartWait({ onFailed, onNotApplied }: { onFailed: (message: st
     let stop = false;
     let down = false;
     const finish = (applied: boolean) => {
+      if (instance !== null) {
+        void queryClient.invalidateQueries();
+        onNotApplied();
+        return;
+      }
       if (applied) {
         queryClient.clear();
         void navigate(`/login?restored=1&next=${encodeURIComponent("/backups")}`, { replace: true });
@@ -55,7 +73,7 @@ export function RestartWait({ onFailed, onNotApplied }: { onFailed: (message: st
         return;
       }
       if (!down) {
-        const r = await probe("/api/v1/backups/restore");
+        const r = await probe(instanceUrl(instance, "/api/v1/backups/restore"));
         if (stop) return;
         if (r.status === 200 && r.state === "failed") {
           onFailed("The restore did not start.");
@@ -70,7 +88,8 @@ export function RestartWait({ onFailed, onNotApplied }: { onFailed: (message: st
           return;
         }
       } else {
-        const r = await probe("/api/v1/auth/me");
+        // another instance: the restore status answers once it is back (its own login is not involved)
+        const r = await probe(instanceUrl(instance, instance === null ? "/api/v1/auth/me" : "/api/v1/backups/restore"));
         if (stop) return;
         if (r.status === 200 || r.status === 401) {
           finish(r.status === 401);
@@ -84,8 +103,18 @@ export function RestartWait({ onFailed, onNotApplied }: { onFailed: (message: st
       stop = true;
       clearTimeout(t);
     };
-  }, [navigate, onFailed, onNotApplied, startedAt]);
+  }, [navigate, onFailed, onNotApplied, startedAt, instance]);
 
+  if (timedOut && instance !== null) {
+    return (
+      <div role="alert" className="space-y-2 text-sm">
+        <p className="font-medium">The instance did not come back within 15 minutes.</p>
+        <p className="text-[13px] text-muted">
+          Check its container logs. Once it is online again, the Backups page shows the result of the restore. A backup of the state before the restore is in its backups folder.
+        </p>
+      </div>
+    );
+  }
   if (timedOut) {
     return (
       <div role="alert" className="space-y-3 text-sm">

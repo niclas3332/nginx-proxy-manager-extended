@@ -28,11 +28,11 @@ export function oidcErrorText(code: string, name: string): string {
   }
 }
 
-/** Whether the sign-in button is shown (OIDC on and the request came through the admin domain). */
-export function useOidcInfo() {
+/** Whether the sign-in button is shown (OIDC on and the request came through the admin domain), of instance. */
+export function useOidcInfo(instance: InstanceRef = null) {
   return useQuery({
-    queryKey: qk.oidcLoginInfo,
-    queryFn: async (): Promise<OidcLoginInfo> => unwrap(await api.GET("/api/v1/auth/oidc")),
+    queryKey: ikey(instance, qk.oidcLoginInfo),
+    queryFn: async (): Promise<OidcLoginInfo> => unwrap(await clientFor(instance).GET("/api/v1/auth/oidc")),
     staleTime: 60_000,
   });
 }
@@ -52,17 +52,17 @@ export function useBeginOidcLink() {
   });
 }
 
-export function useOidcLinks() {
+export function useOidcLinks(instance: InstanceRef = null) {
   return useQuery({
-    queryKey: qk.oidcLinks,
-    queryFn: async (): Promise<OidcLink[]> => unwrap(await api.GET("/api/v1/auth/oidc/links")).links ?? [],
+    queryKey: ikey(instance, qk.oidcLinks),
+    queryFn: async (): Promise<OidcLink[]> => unwrap(await clientFor(instance).GET("/api/v1/auth/oidc/links")).links ?? [],
   });
 }
 
-export function useDeleteOidcLink() {
+export function useDeleteOidcLink(instance: InstanceRef = null) {
   return useMutation({
-    mutationFn: async (id: string) => unwrap(await api.DELETE("/api/v1/auth/oidc/links/{id}", { params: { path: { id } } })),
-    onSettled: () => queryClient.invalidateQueries({ queryKey: qk.oidcLinks }),
+    mutationFn: async (id: string) => unwrap(await clientFor(instance).DELETE("/api/v1/auth/oidc/links/{id}", { params: { path: { id } } })),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: ikey(instance, qk.oidcLinks) }),
   });
 }
 
@@ -76,15 +76,13 @@ export function useOidcSettings(enabled = true) {
   });
 }
 
-/** Saves the OIDC settings of an instance (null = this one); the login info and links are this instance's only. */
+/** Saves the OIDC settings of an instance (null = this one); also refreshes its login info and links. */
 export async function saveOidcSettings(body: OidcSettingsInput, instance: InstanceRef = null) {
   try {
     return unwrap(await clientFor(instance).PUT("/api/v1/settings/oidc", { body }));
   } finally {
     await invalidateFor(instance, qk.oidcSettings);
-    if (instance === null) {
-      await queryClient.invalidateQueries({ queryKey: qk.oidcLoginInfo });
-      await queryClient.invalidateQueries({ queryKey: qk.oidcLinks });
-    }
+    await queryClient.invalidateQueries({ queryKey: ikey(instance, qk.oidcLoginInfo) });
+    await queryClient.invalidateQueries({ queryKey: ikey(instance, qk.oidcLinks) });
   }
 }

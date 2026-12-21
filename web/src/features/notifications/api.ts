@@ -310,18 +310,20 @@ export async function addPushSubscription(
   }
 }
 
+/** Removes a subscribed browser of a channel on instance (another instance through the controller). */
 export async function deletePushSubscription(
   channelId: string,
   subscriptionId: string,
+  instance: InstanceRef = null,
 ): Promise<void> {
   try {
     unwrap(
-      await api.DELETE(
+      await clientFor(instance).DELETE(
         "/api/v1/notifications/channels/{id}/push-subscriptions/{subscription_id}",
         { params: { path: { id: channelId, subscription_id: subscriptionId } } },
       ),
     );
   } finally {
-    await invalidateChannels();
+    await invalidateChannels(instance);
   }
 }
