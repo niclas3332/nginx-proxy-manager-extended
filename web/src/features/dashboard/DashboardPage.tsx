@@ -10,9 +10,8 @@ import {
   ShieldAlert,
   ShieldX,
   TriangleAlert,
-  type LucideIcon,
 } from "lucide-react";
-import { useMemo, type ReactNode } from "react";
+import { useMemo } from "react";
 import { Link } from "react-router";
 import { Area, AreaChart, Tooltip, XAxis, YAxis, type TooltipContentProps } from "recharts";
 import { qk } from "../../api/keys";
@@ -34,12 +33,13 @@ import { domainLabel, fineMs } from "../analytics/labels";
 import { AppsCard } from "../apps/AppsCard";
 import { useCan } from "../auth/useMe";
 import { analyticsOff, bodies, useAnalyticsLive } from "../analytics/api";
+import { useSegments } from "../analytics/segments/api";
 import { certificatesQuery } from "../certificates/api";
 import { openErrorIncidentsQuery } from "../errors/api";
 import { formatRate, hostKey, type ErrorIncident } from "../errors/model";
 import { InstanceBanners } from "../fleet/InstanceBanners";
 import { instancePath, listPath } from "../fleet/instance";
-import { selectionRef, useFleetInstances, useMergedList, useSelection, type Tagged } from "../fleet/lists";
+import { selectionRef, useFleetInstances, useLiveFleet, useMergedList, useSelection, type Tagged } from "../fleet/lists";
 import { sumSeries, sumSummary, sumTop } from "../fleet/merge";
 import { healthProblems, stateLabel, stateTone } from "../fleet/model";
 import { hostsQuery, type Host } from "../hosts/api";
@@ -50,6 +50,10 @@ import { SecurityCard } from "../security/SecurityCard";
 import { AnalyticsOff } from "../settings/AnalyticsSettingsForm";
 import { isNginxNotManaged, NginxNotManaged, useNginxStatus } from "../settings/NginxStatusCard";
 import { UptimeCard } from "../uptime/UptimeCard";
+import { brokenItems, type BrokenEndpoint } from "./attention/broken";
+import { domainItems, expiringDomains, type DomainList } from "./attention/domains";
+import type { Attention, Tone } from "./attention/types";
+import { SegmentCard } from "./SegmentCard";
 
 type Summary = components["schemas"]["AnalyticsSummaryBody"];
 type Totals = components["schemas"]["AnalyticsTotalsBody"];
@@ -335,10 +339,6 @@ function TrafficCard() {
 
 // ---- Needs attention ----
 
-type Tone = "danger" | "warn" | "accent";
-
-type Attention = { key: string; tone: Tone; icon: LucideIcon; title: string; detail?: ReactNode; code?: string; to: string; action: string };
-
 const toneOrder: Record<Tone, number> = { danger: 0, warn: 1, accent: 2 };
 const toneIcon: Record<Tone, string> = { danger: "text-danger bg-danger-soft", warn: "text-warn bg-warn-soft", accent: "text-accent bg-accent-soft" };
 
@@ -509,7 +509,15 @@ function AttentionCard({ canCerts, canHosts, canLogs }: { canCerts: boolean; can
     pick: (b) => ((b as { incidents?: ErrorIncident[] | null }).incidents ?? []) as ErrorIncident[],
     enabled: canLogs,
   }).query;
+  // Registration expiry of the domains (every 5 minutes) and broken endpoints (every minute) of every instance.
+  const domains = useLiveFleet<DomainList>("list-domain-expiry", {}, (b) => [b as DomainList], { key: qk.domainExpiry, enabled: canHosts, refetchInterval: 5 * 60_000 }).query;
+  const broken = useLiveFleet<BrokenEndpoint>("list-broken-endpoints", {}, (b) => (b as { items?: BrokenEndpoint[] | null }).items ?? [], {
+    key: qk.brokenEndpoints({}),
+    enabled: canLogs,
+    refetchInterval: 60_000,
+  }).query;
   const now = certs.dataUpdatedAt;
+  const hostNames = useMemo(() => new Map((hosts.data ?? []).map((h) => [`${h._instance ?? "local"}:${h.id}`, h.name])), [hosts.data]);
 
   const remoteNginx = useMemo(
     () =>
@@ -527,15 +535,19 @@ function AttentionCard({ canCerts, canHosts, canLogs }: { canCerts: boolean; can
       ...(canHosts && showLocal && nginx.data ? nginxItems(nginx.data, null) : []),
       ...remoteNginx,
       ...(canLogs && spikes.data ? spikeItems(spikes.data.filter((i) => !i.ended_at), hosts.data, several) : []),
+      ...(canHosts && domains.data ? domainItems(expiringDomains(domains.data), several, (inst, id) => hostNames.get(`${inst ?? "local"}:${id}`)) : []),
+      ...(canLogs && broken.data ? brokenItems(broken.data, several, broken.dataUpdatedAt) : []),
     ];
     return list.sort((a, b) => toneOrder[a.tone] - toneOrder[b.tone]);
-  }, [canCerts, canHosts, canLogs, certs.data, hosts.data, nginx.data, spikes.data, now, several, showLocal, remoteNginx]);
+  }, [canCerts, canHosts, canLogs, certs.data, hosts.data, nginx.data, spikes.data, domains.data, broken.data, broken.dataUpdatedAt, hostNames, now, several, showLocal, remoteNginx]);
 
   const sources = [
     canCerts && { what: "certificates", query: certs as UseQueryResult<unknown> },
     canHosts && { what: "hosts", query: hosts as UseQueryResult<unknown> },
     canHosts && showLocal && !isNginxNotManaged(nginx.error) && { what: "nginx", query: nginx as UseQueryResult<unknown> },
     canLogs && { what: "error spikes", query: spikes as UseQueryResult<unknown> },
+    canHosts && { what: "domain expiry", query: domains as UseQueryResult<unknown> },
+    canLogs && problemCode(broken.error) !== offCode && { what: "broken endpoints", query: broken as UseQueryResult<unknown> },
   ].filter((s): s is { what: string; query: UseQueryResult<unknown> } => !!s);
   if (sources.length === 0) return null;
   const loading = sources.some((s) => s.query.isPending);
@@ -543,7 +555,10 @@ function AttentionCard({ canCerts, canHosts, canLogs }: { canCerts: boolean; can
 
   return (
     <Card>
-      <CardHeader title="Needs attention" description="Certificates that fail or run out, error spikes on your hosts, and problems with nginx." />
+      <CardHeader
+        title="Needs attention"
+        description="Certificates that fail or run out, domains whose registration runs out, error spikes and broken endpoints on your hosts, and problems with nginx."
+      />
       <CardContent>
         <InstanceBanners instances={certInstances} what="certificates" />
         {items.length === 0 && failed.length === 0 && !loading ? (
@@ -572,6 +587,22 @@ function AttentionCard({ canCerts, canHosts, canLogs }: { canCerts: boolean; can
         )}
       </CardContent>
     </Card>
+  );
+}
+
+// ---- Pinned saved filters ----
+
+/** A card per saved filter pinned to the dashboard (analytics:read on all resources). */
+function PinnedSegments() {
+  const { query, allowed } = useSegments();
+  const pinned = (query.data ?? []).filter((s) => s.pinned);
+  if (!allowed || pinned.length === 0) return null;
+  return (
+    <div className="grid gap-6 md:grid-cols-2">
+      {pinned.map((s) => (
+        <SegmentCard key={s.id} segment={s} />
+      ))}
+    </div>
   );
 }
 
@@ -844,6 +875,7 @@ export function DashboardPage() {
         <InstancesCard />
         <ProxySuggestions className="space-y-2" />
         {canAnalytics && <TrafficCard />}
+        {canAnalytics && <PinnedSegments />}
         <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_20rem]">
           <div className="min-w-0 space-y-6">
             <AttentionCard canCerts={can("certs:read")} canHosts={canHosts} canLogs={can("logs:read", "*")} />

@@ -9,7 +9,7 @@ import { decodeCond, encodeCond, MAX_CONDS, MAX_COND_VALUES, normalizeValue, raw
 // The analytics page state lives in the URL only (shareable, bookmarkable, back button). Bad or stale values fall
 // back to the default of that part, so a hand-edited URL never crashes the page or sends a request the API rejects.
 
-export type RangeKey = "1h" | "24h" | "7d" | "30d" | "custom";
+export type RangeKey = "1h" | "24h" | "7d" | "30d" | "90d" | "custom";
 /** The single-value filter that stays a URL parameter of its own: the host (it may name its instance). */
 export type FilterKey = "host";
 export type Bots = "include" | "exclude" | "only";
@@ -33,7 +33,7 @@ export type AnalyticsState = {
   traffic: Traffic;
 };
 
-export const RANGE_KEYS: RangeKey[] = ["1h", "24h", "7d", "30d", "custom"];
+export const RANGE_KEYS: RangeKey[] = ["1h", "24h", "7d", "30d", "90d", "custom"];
 export const BOTS: Bots[] = ["include", "exclude", "only"];
 export const GROUPS: GroupBy[] = ["none", "domain", "host", "country", "status_class"];
 export const METRICS: Metric[] = ["requests", "bytes_out", "errors", "avg_response_ms"];
@@ -56,6 +56,7 @@ export const RANGE_MS: Record<Exclude<RangeKey, "custom">, number> = {
   "24h": DAY_MS,
   "7d": 7 * DAY_MS,
   "30d": 30 * DAY_MS,
+  "90d": 90 * DAY_MS,
 };
 
 /** Longest custom range: the API answers at most 5000 day buckets. */
@@ -280,28 +281,50 @@ export function clearFilters(s: AnalyticsState): AnalyticsState {
 }
 
 /**
- * The analytics state from the URL, and a setter that pushes a new history entry (back restores the previous
- * filters). A URL with bad or non-canonical parts is replaced by its cleaned form.
+ * Options of a state change: instance sets the instance selector ("all" removes it; absent keeps it), replace
+ * replaces the history entry instead of pushing one.
  */
-export function useAnalyticsState(): [AnalyticsState, (next: AnalyticsState) => void] {
+export type SetOpts = { instance?: Selection; replace?: boolean };
+
+/** A state change of an analytics view (the page's setter, with the options of useAnalyticsState). */
+export type ChangeState = (next: AnalyticsState, opts?: SetOpts) => void;
+
+/** URL parameter that opens a saved filter (?segment=<id>); the saved filters menu applies it and removes it. */
+export const SEGMENT_PARAM = "segment";
+
+/**
+ * The analytics state from the URL, and a setter that pushes a new history entry (back restores the previous
+ * filters). A URL with bad or non-canonical parts is replaced by its cleaned form. ?segment= stays until the setter
+ * runs (the saved filters menu applies it).
+ */
+export function useAnalyticsState(): [AnalyticsState, ChangeState] {
   const [sp, setSp] = useSearchParams();
   const raw = sp.toString();
   const state = useMemo(() => parseState(new URLSearchParams(raw)), [raw]);
   // The instance selector (?instance=) is not part of the analytics state and stays in the URL.
   const instance = new URLSearchParams(raw).get("instance");
+  const segment = new URLSearchParams(raw).get(SEGMENT_PARAM);
   const search = useCallback(
-    (s: AnalyticsState) => {
+    (s: AnalyticsState, inst: string | null) => {
       const q = toSearch(s);
-      if (instance) q.set("instance", instance);
+      if (inst) q.set("instance", inst);
       return q;
     },
-    [instance],
+    [],
   );
-  const canonical = search(state).toString();
+  const current = search(state, instance);
+  if (segment) current.set(SEGMENT_PARAM, segment);
+  const canonical = current.toString();
   useEffect(() => {
     if (canonical !== raw) setSp(new URLSearchParams(canonical), { replace: true });
   }, [canonical, raw, setSp]);
-  const set = useCallback((next: AnalyticsState) => setSp(search(next)), [setSp, search]);
+  const set = useCallback(
+    (next: AnalyticsState, opts: SetOpts = {}) => {
+      const inst = opts.instance === undefined ? instance : opts.instance === "all" ? null : opts.instance;
+      setSp(search(next, inst), { replace: opts.replace });
+    },
+    [setSp, search, instance],
+  );
   return [state, set];
 }
 

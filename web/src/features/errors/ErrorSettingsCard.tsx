@@ -18,22 +18,38 @@ import { useInstance } from "../fleet/instance";
 import { saveErrorSettings, useErrorSettings } from "./api";
 import type { ErrorSettings, ErrorSettingsInput } from "./model";
 
-const toValues = (s: ErrorSettings): ErrorSettingsInput => ({
+type Broken = NonNullable<ErrorSettingsInput["broken"]>;
+type Values = Omit<ErrorSettingsInput, "broken"> & { broken: Broken };
+
+/** The server's defaults of broken endpoint detection (used when an older server sends none). */
+const DEFAULT_BROKEN: Broken = { enabled: true, include_5xx: true, min_failures: 5, min_visitors: 3, min_success: 20, window_days: 7 };
+
+const toValues = (s: ErrorSettings): Values => ({
   spike_detection: s.spike_detection,
   min_errors: s.min_errors,
   min_rate_percent: s.min_rate_percent,
   factor: s.factor,
   window_minutes: s.window_minutes,
+  broken: { ...DEFAULT_BROKEN, ...s.broken },
 });
 
-const fields = ["min_errors", "min_rate_percent", "factor", "window_minutes"];
+const fields = [
+  "min_errors",
+  "min_rate_percent",
+  "factor",
+  "window_minutes",
+  "broken.min_failures",
+  "broken.min_visitors",
+  "broken.min_success",
+  "broken.window_days",
+];
 
 function intIn(min: number, max: number, what: string) {
   return (v: number) => (Number.isInteger(v) && v >= min && v <= max) || `Enter a whole number from ${min} to ${max}${what}.`;
 }
 
 function SettingsForm({ saved, readOnly }: { saved: ErrorSettings; readOnly: boolean }) {
-  const form = useForm<ErrorSettingsInput>({ defaultValues: toValues(saved) });
+  const form = useForm<Values>({ defaultValues: toValues(saved) });
   const [problem, setProblem] = useState<Problem | null>(null);
   const [pending, setPending] = useState(false);
   // The settings have no updated_at; their values are the version.
@@ -42,6 +58,7 @@ function SettingsForm({ saved, readOnly }: { saved: ErrorSettings; readOnly: boo
   const serverErrors = problem ? fieldErrors(problem) : {};
   const errors = form.formState.errors;
   const switchId = useId();
+  const brokenId = useId();
 
   const submit = form.handleSubmit(async (v) => {
     setProblem(null);
@@ -116,6 +133,75 @@ function SettingsForm({ saved, readOnly }: { saved: ErrorSettings; readOnly: boo
           </FormField>
         </div>
       </fieldset>
+      <fieldset disabled={readOnly} className="min-w-0 space-y-5 border-t border-line pt-5">
+        <div className="flex items-start justify-between gap-4">
+          <div className="min-w-0">
+            <label htmlFor={brokenId} className="text-sm font-medium">
+              Broken endpoints
+            </label>
+            <p id={`${brokenId}-help`} className="mt-0.5 text-[13px] text-muted">
+              Finds paths that answered successfully for real visitors and now fail for several of them, for example a page that was removed. Needs analytics storage.
+            </p>
+          </div>
+          <Controller
+            control={form.control}
+            name="broken.enabled"
+            render={({ field }) => <Switch id={brokenId} checked={field.value} onCheckedChange={field.onChange} aria-describedby={`${brokenId}-help`} className="mt-0.5" />}
+          />
+        </div>
+        {saved.broken_unavailable && (
+          <p role="status" className="rounded-lg border border-warn/40 bg-warn-soft px-3.5 py-2.5 text-[13px]">
+            Broken endpoint detection cannot run: {saved.broken_unavailable}
+          </p>
+        )}
+        <div className="grid gap-5 sm:grid-cols-2">
+          <FormField
+            label="Minimum failures"
+            required
+            error={errors.broken?.min_failures?.message ?? serverErrors["broken.min_failures"]}
+            help="Failed answers (404, 410, and 5xx when counted) in the last hour (2 to 1,000)."
+          >
+            <Input type="number" inputMode="numeric" min={2} max={1000} className="sm:max-w-40" {...form.register("broken.min_failures", { ...num, validate: intIn(2, 1000, "") })} />
+          </FormField>
+          <FormField
+            label="Minimum visitors"
+            required
+            error={errors.broken?.min_visitors?.message ?? serverErrors["broken.min_visitors"]}
+            help="Different visitors with a failed answer in the last hour (1 to 100)."
+          >
+            <Input type="number" inputMode="numeric" min={1} max={100} className="sm:max-w-40" {...form.register("broken.min_visitors", { ...num, validate: intIn(1, 100, "") })} />
+          </FormField>
+          <FormField
+            label="Known good after"
+            required
+            error={errors.broken?.min_success?.message ?? serverErrors["broken.min_success"]}
+            help="Successful answers to real visitors in the known-good range (5 to 10,000)."
+          >
+            <Input type="number" inputMode="numeric" min={5} max={10000} className="sm:max-w-40" {...form.register("broken.min_success", { ...num, validate: intIn(5, 10000, "") })} />
+          </FormField>
+          <FormField
+            label="Known-good range"
+            required
+            error={errors.broken?.window_days?.message ?? serverErrors["broken.window_days"]}
+            help="Days, ending one hour ago (1 to 30)."
+          >
+            <Input type="number" inputMode="numeric" min={1} max={30} className="sm:max-w-40" {...form.register("broken.window_days", { ...num, validate: intIn(1, 30, " days") })} />
+          </FormField>
+        </div>
+        <Controller
+          control={form.control}
+          name="broken.include_5xx"
+          render={({ field }) => (
+            <label className="flex items-start gap-2.5 text-sm" htmlFor={`${brokenId}-5xx`}>
+              <Switch id={`${brokenId}-5xx`} checked={field.value} onCheckedChange={field.onChange} className="mt-0.5" />
+              <span>
+                Count 5xx answers as failures
+                <span className="block text-[13px] text-muted">Off: only 404 and 410 count. Error spikes already cover 5xx answers.</span>
+              </span>
+            </label>
+          )}
+        />
+      </fieldset>
       <ProblemAlert problem={problem} fields={fields} />
       {readOnly ? (
         <p className="text-[13px] text-muted">You can see these settings, but changing them needs the settings:write permission.</p>
@@ -150,7 +236,7 @@ export function ErrorSettingsCard() {
     <Card>
       <CardHeader
         title="Error reporting"
-        description="Errors and spike incidents are on the Errors page. Notification rules can tell you when a spike starts or ends. Saved changes are recorded in the audit log."
+        description="Errors, spike incidents and broken endpoints are on the Errors page. Notification rules can tell you when a spike starts or ends and when an endpoint breaks. Saved changes are recorded in the audit log."
       />
       <CardContent>
         <QueryState query={settings} loading={<Skeleton className="h-48" />}>

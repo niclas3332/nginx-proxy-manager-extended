@@ -20,6 +20,8 @@ export const qk = {
   /** Prefix of every analytics query (summary, timeseries, top lists). */
   analytics: ["analytics"] as const,
   analyticsQuery: (endpoint: string, params: Record<string, string | string[]>) => ["analytics", endpoint, params] as const,
+  /** Saved analytics filters (segments) of this instance; on a controller also the fleet ones. */
+  analyticsSegments: ["analytics-segments"] as const,
   /** Country shapes of the analytics world map (a static asset, loaded once). */
   worldAtlas: ["world-atlas"] as const,
   nginxStatus: ["nginx", "status"] as const,
@@ -62,6 +64,11 @@ export const qk = {
   errorTimeseries: (params: Record<string, string>) => ["errors", "timeseries", params] as const,
   errorIncidents: (params: Record<string, string>) => ["errors", "incidents", params] as const,
   errorSettings: ["settings", "errors"] as const,
+  /** Broken endpoints (list-broken-endpoints) of a host filter. */
+  brokenEndpoints: (params: Record<string, string>) => ["errors", "broken", params] as const,
+  /** Registration expiry of the domains of the hosts (list-domain-expiry). */
+  domainExpiry: ["domains", "expiry"] as const,
+  domainExpirySettings: ["settings", "domains"] as const,
   /** Prefix of the scanner status and block lists. */
   scanner: ["scanner"] as const,
   scannerStatus: ["scanner", "status"] as const,

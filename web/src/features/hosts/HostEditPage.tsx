@@ -1,4 +1,4 @@
-import { ArrowLeft, FileDown, Lock, SearchX } from "lucide-react";
+import { ArrowLeft, CalendarClock, FileDown, Lock, SearchX } from "lucide-react";
 import { useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router";
 import { ApiError, type Problem } from "../../api/client";
@@ -8,6 +8,9 @@ import { QueryState } from "../../components/QueryState";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { cn } from "../../lib/cn";
+import { formatDateTime } from "../../lib/format";
+import { CRITICAL_DAYS, expiryText } from "../dashboard/attention/domains";
+import { useDomainExpiry } from "../settings/DomainExpiryCard";
 import { useCan } from "../auth/useMe";
 import { useInstance, useInstancePath, useListPath } from "../fleet/instance";
 import { downloadYaml, exportConfig, safeFileName } from "../config/api";
@@ -56,6 +59,40 @@ function ExportYamlButton({ host }: { host: { id: string; name: string; domains?
       </Button>
       {problem && <ProblemAlert problem={problem} className="basis-full" />}
     </>
+  );
+}
+
+/**
+ * The registration expiry of the registrable domains of a host ("example.com expires on …", or "unknown"), from the
+ * domain expiry check of the host's instance. Nothing for a host without domains in the list (streams, IPs).
+ */
+function DomainExpiryLine({ hostId }: { hostId: string }) {
+  const list = useDomainExpiry(useInstance(), true).data;
+  const items = (list?.items ?? []).filter((d) => d.hosts?.some((h) => h.id === hostId));
+  if (!list || items.length === 0) return null;
+  return (
+    <ul className="-mt-2 mb-5 space-y-0.5 text-[13px] text-muted">
+      {items.map((d) => {
+        const days = d.days_left;
+        const known = d.expires_at && days !== undefined;
+        return (
+          <li key={d.domain} className="flex flex-wrap items-center gap-1.5">
+            <CalendarClock className="size-3.5 shrink-0" aria-hidden />
+            <span>
+              Registration of <span className="font-mono text-ink">{d.domain}</span>
+              {known ? (
+                <>
+                  {": "}
+                  <span className={cn(days <= CRITICAL_DAYS ? "font-medium text-danger" : days <= list.warn_days && "font-medium text-warn")}>{expiryText(days)}</span> ({formatDateTime(d.expires_at!)})
+                </>
+              ) : (
+                <>: expiry unknown{!list.enabled ? " (the domain expiry check is off)" : d.note ? ` (${d.note})` : ""}</>
+              )}
+            </span>
+          </li>
+        );
+      })}
+    </ul>
   );
 }
 
@@ -234,6 +271,7 @@ function EditHost({ id }: { id: string }) {
                   </>
                 }
               />
+              {kind !== "stream" && can("hosts:read", "host", h.id) && <DomainExpiryLine hostId={h.id} />}
               {kind === "admin" && !can("settings:write", "host", "*") ? (
                 <NeedsSettingsWrite />
               ) : (

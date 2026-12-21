@@ -42,7 +42,7 @@ export function condText(c: Cond): { field: string; op: string; values: string }
   return { field: fieldNames[c.field], op: opNames[c.op], values: c.op === "between" ? vals.join(" and ") : vals.join(" or ") };
 }
 
-export const rangeNames: Record<RangeKey, string> = { "1h": "1 hour", "24h": "24 hours", "7d": "7 days", "30d": "30 days", custom: "Custom" };
+export const rangeNames: Record<RangeKey, string> = { "1h": "1 hour", "24h": "24 hours", "7d": "7 days", "30d": "30 days", "90d": "90 days", custom: "Custom" };
 
 const tenths = new Intl.NumberFormat("en-GB", { maximumFractionDigits: 1 });
 

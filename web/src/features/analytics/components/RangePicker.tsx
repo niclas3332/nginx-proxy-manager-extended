@@ -5,8 +5,8 @@ import { cn } from "../../../lib/cn";
 import { formatDateTime } from "../../../lib/format";
 import { MAX_CUSTOM_MS, RANGE_KEYS, resolveRange, type AnalyticsState, type RangeKey } from "../state";
 
-const short: Record<RangeKey, string> = { "1h": "1h", "24h": "24h", "7d": "7d", "30d": "30d", custom: "Custom" };
-const long: Record<RangeKey, string> = { "1h": "Last hour", "24h": "Last 24 hours", "7d": "Last 7 days", "30d": "Last 30 days", custom: "Custom range" };
+const short: Record<RangeKey, string> = { "1h": "1h", "24h": "24h", "7d": "7d", "30d": "30d", "90d": "90d", custom: "Custom" };
+const long: Record<RangeKey, string> = { "1h": "Last hour", "24h": "Last 24 hours", "7d": "Last 7 days", "30d": "Last 30 days", "90d": "Last 90 days", custom: "Custom range" };
 
 const pad = (n: number) => String(n).padStart(2, "0");
 
@@ -30,7 +30,7 @@ function fromLocalInput(v: string): number {
 }
 
 /**
- * Range presets (1h, 24h, 7d, 30d) and a custom range with two local date-time fields.
+ * Range presets (1h, 24h, 7d, 30d, 90d) and a custom range with two local date-time fields.
  * <RangePicker state={s} onChange={set} now={now} />
  */
 export function RangePicker({ state, onChange, now }: { state: AnalyticsState; onChange: (next: AnalyticsState) => void; now: number }) {

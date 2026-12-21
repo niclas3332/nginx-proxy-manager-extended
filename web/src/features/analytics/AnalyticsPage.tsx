@@ -20,7 +20,7 @@ import { RangePicker } from "./components/RangePicker";
 import { TimeseriesChart } from "./components/TimeseriesChart";
 import { TopTable } from "./components/TopTable";
 import { WorldMap } from "./components/WorldMap";
-import { DAY_MS, hasRawFilter, resolveRange, useAnalyticsNow, useAnalyticsState, type AnalyticsState, type Bots } from "./state";
+import { DAY_MS, hasRawFilter, resolveRange, useAnalyticsNow, useAnalyticsState, type AnalyticsState, type SetOpts, type Bots } from "./state";
 
 const botOptions: { value: Bots; label: string }[] = [
   { value: "include", label: "All requests" },
@@ -71,10 +71,10 @@ export function AnalyticsPage() {
 
   // A new range starts at the current time; filter changes keep it unless it is older than a minute.
   const change = useCallback(
-    (next: AnalyticsState) => {
+    (next: AnalyticsState, opts?: SetOpts) => {
       if (next.range !== state.range || next.from !== state.from || next.to !== state.to) reset();
       else freshen();
-      setState(next);
+      setState(next, opts);
     },
     [setState, reset, freshen, state.range, state.from, state.to],
   );

@@ -17,6 +17,7 @@ import { useAnalyticsSettings } from "../hosts/api";
 import { useFleetInstances, useMergedList, useSelection } from "../fleet/lists";
 import { hostsQuery, type Host } from "../hosts/api";
 import { useErrorSettings, useErrorTimeseries } from "./api";
+import { BrokenEndpoints } from "./BrokenEndpoints";
 import { ErrorFilters } from "./ErrorFilters";
 import { ErrorsChart } from "./ErrorsChart";
 import { GroupsTab } from "./GroupsTab";
@@ -24,15 +25,16 @@ import { IncidentsTab } from "./IncidentsTab";
 import { DEFAULT_RAW_DAYS, errorParams, errorRange, errorSearch, hostKey, hostSelection, parseErrorSearch, timerMayMoveRange, withSelection, type ErrorFilters as Filters } from "./model";
 import { RawTab } from "./RawTab";
 
-type Tab = "groups" | "raw" | "incidents";
+type Tab = "groups" | "raw" | "incidents" | "broken";
 
 const tabs: { value: Tab; label: string; to: string }[] = [
   { value: "groups", label: "Groups", to: "/errors" },
   { value: "raw", label: "Raw", to: "/errors/raw" },
   { value: "incidents", label: "Incidents", to: "/errors/incidents" },
+  { value: "broken", label: "Broken endpoints", to: "/errors/broken" },
 ];
 
-/** /errors, /errors/raw and /errors/incidents (the tab follows the URL; the filters are in the search string). */
+/** /errors, /errors/raw, /errors/incidents and /errors/broken (the tab follows the URL; the filters are in the search string). */
 export function ErrorsPage() {
   const can = useCan();
   const { pathname } = useLocation();
@@ -40,7 +42,7 @@ export function ErrorsPage() {
   const raw = sp.toString();
   const filters = useMemo(() => parseErrorSearch(new URLSearchParams(raw)), [raw]);
   const openOnly = sp.get("open") === "1";
-  const current: Tab = pathname.endsWith("/raw") ? "raw" : pathname.endsWith("/incidents") ? "incidents" : "groups";
+  const current: Tab = pathname.endsWith("/raw") ? "raw" : pathname.endsWith("/incidents") ? "incidents" : pathname.endsWith("/broken") ? "broken" : "groups";
 
   // Relative ranges end at the next minute boundary; now moves on with a filter change, tab focus, Refresh, and every
   // 30 s in a new minute (so the 30 s refetches cover the newest errors) except while the Raw tab holds pages loaded
@@ -88,7 +90,7 @@ export function ErrorsPage() {
   const ready = !canAnalytics || !analytics.isPending;
   const params = errorParams(filters, now, days ?? DEFAULT_RAW_DAYS);
   // Shares the chart's query; only used to see whether error reports are available.
-  const series = useErrorTimeseries(params, allowed && ready && current !== "incidents", liveSelection);
+  const series = useErrorTimeseries(params, allowed && ready && current !== "incidents" && current !== "broken", liveSelection);
 
   const search = (f: Filters, open = false) => {
     const s = withSelection(errorSearch(f), selection.value);
@@ -110,7 +112,7 @@ export function ErrorsPage() {
   const header = (
     <PageHeader
       title="Errors"
-      description="5xx responses, stream errors and failed nginx reloads or certificate orders, grouped by cause. An incident opens when the error rate of a host jumps."
+      description="5xx responses, stream errors and failed nginx reloads or certificate orders, grouped by cause. An incident opens when the error rate of a host jumps; a broken endpoint is a path that worked and now fails."
     />
   );
   if (!allowed) {
@@ -139,6 +141,13 @@ export function ErrorsPage() {
           onOpenOnlyChange={(v) => setSp(search(filters, v), { replace: true })}
           hostNames={hostNames}
         />
+      </div>
+    );
+  } else if (current === "broken") {
+    body = (
+      <div className="space-y-4">
+        <ErrorFilters filters={filters} onChange={change} hostNames={hostChoices} causes={undefined} onlyHost />
+        <BrokenEndpoints host={filters.host ?? ""} hostNames={hostNames} showInstance={showInstance} />
       </div>
     );
   } else if (reportsOff) {

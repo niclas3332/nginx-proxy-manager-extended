@@ -24,7 +24,7 @@ import { fieldNames, type CondField } from "./conds";
 import { countryName } from "./isoNumeric";
 import { condValueLabel, deviceLabel, domainLabel, durationText, longLivedKind } from "./labels";
 import { requestTime, requestTimeFull, RequestDetail, statusTone } from "./RequestDetail";
-import { cleanFilter, clearFilters, DAY_MS, filterSelection, hasFilters, isValue, resolveRange, toggleIs, useAnalyticsNow, useAnalyticsState, type AnalyticsState } from "./state";
+import { cleanFilter, clearFilters, DAY_MS, filterSelection, hasFilters, isValue, resolveRange, toggleIs, useAnalyticsNow, useAnalyticsState, type AnalyticsState, type SetOpts } from "./state";
 
 type Change = (next: AnalyticsState) => void;
 
@@ -214,10 +214,10 @@ export function ExplorerPage() {
   const error = requests.error ?? (result.items.length === 0 && !requests.isPending ? noAnswer(result.instances) : null);
 
   const change = useCallback(
-    (next: AnalyticsState) => {
+    (next: AnalyticsState, opts?: SetOpts) => {
       if (next.range !== state.range || next.from !== state.from || next.to !== state.to) reset();
       else freshen();
-      setState(next);
+      setState(next, opts);
     },
     [setState, reset, freshen, state.range, state.from, state.to],
   );

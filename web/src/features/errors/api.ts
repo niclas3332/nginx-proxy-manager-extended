@@ -151,3 +151,14 @@ export async function saveErrorSettings(body: ErrorSettingsInput, instance: Inst
     await invalidateFor(instance, qk.errorSettings);
   }
 }
+
+export type BrokenList = components["schemas"]["ListBrokenEndpointsOutputBody"];
+
+/**
+ * The open broken endpoints of every selected instance (host = plain host ID for the API, "" = all hosts), one answer
+ * per instance (enabled and unavailable_reason count per instance). Refetched every 30 s.
+ */
+export function useBrokenEndpoints(host: string, selection?: Selection) {
+  const query: Record<string, string> = host ? { host } : {};
+  return useLiveFleet<BrokenList>("list-broken-endpoints", query, (b) => [b as BrokenList], { key: qk.brokenEndpoints(query), refetchInterval, selection });
+}

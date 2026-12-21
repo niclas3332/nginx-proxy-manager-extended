@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { mergeTagged, nextCursors, pageSources, rowKey, sumErrorSeries, sumSeries, sumSummary, sumTop, sumValues, visibleMerged } from "./merge";
+import { dedupeDomains, mergeTagged, nextCursors, pageSources, rowKey, sumErrorSeries, sumSeries, sumSummary, sumTop, sumValues, visibleMerged } from "./merge";
 
 describe("visibleMerged", () => {
   test("holds items older than a source that has more", () => {
@@ -161,5 +161,29 @@ describe("sumValues", () => {
       { key: "/a", label: "/a", requests: 3 },
       { key: "/c", label: "/c", requests: 1 },
     ]);
+  });
+});
+
+describe("dedupeDomains", () => {
+  const item = (domain: string, expires_at: string, ref: string | null, name: string) => ({
+    domain,
+    expires_at,
+    days_left: 10,
+    state: "ok" as const,
+    hosts: [{ id: "h", domains: [domain] }],
+    _instance: ref,
+    _instanceName: name,
+  });
+  test("one entry per domain with every instance, the earliest expiry wins", () => {
+    const out = dedupeDomains([
+      item("example.com", "2027-03-01T00:00:00Z", null, "here"),
+      item("other.org", "2027-01-01T00:00:00Z", null, "here"),
+      item("Example.com", "2027-02-01T00:00:00Z", "b", "b1"),
+    ]);
+    expect(out.map((d) => d.domain.toLowerCase())).toEqual(["other.org", "example.com"]);
+    const ex = out[1];
+    expect(ex.instances.map((i) => i.name)).toEqual(["here", "b1"]);
+    expect(ex.expires_at).toBe("2027-02-01T00:00:00Z");
+    expect(ex._instance).toBe("b");
   });
 });

@@ -1,7 +1,8 @@
 import { EyeOff } from "lucide-react";
 import { useHostName } from "../api";
 import { condText } from "../labels";
-import { clearFilters, withoutCond, withoutFilter, type AnalyticsState } from "../state";
+import { SegmentsMenu } from "../segments/SegmentsMenu";
+import { clearFilters, withoutCond, withoutFilter, type AnalyticsState, type ChangeState } from "../state";
 import { FilterBuilder } from "./FilterBuilder";
 import { FilterChip } from "./FilterChip";
 
@@ -46,8 +47,8 @@ export function HiddenTraffic({ state, hidden, onChange }: { state: AnalyticsSta
 }
 
 /**
- * The filters of an analytics view: "+ Filter" (field, condition, values), the active filters as chips (a click
- * edits, × removes), "Clear all", and the hidden-traffic line.
+ * The filters of an analytics view: the saved filters ("Saved"), "+ Filter" (field, condition, values), the active
+ * filters as chips (a click edits, × removes), "Clear all", and the hidden-traffic line.
  * <FilterBar state={s} now={now} onChange={set} hidden={summary.data?.hidden} />
  */
 export function FilterBar({
@@ -60,7 +61,7 @@ export function FilterBar({
 }: {
   state: AnalyticsState;
   now: number;
-  onChange: (next: AnalyticsState) => void;
+  onChange: ChangeState;
   /** Some answer of the view says hidden: true. */
   hidden?: boolean;
   /** Note under raw-only conditions in the editor ("which are kept for 7 days"). */
@@ -75,6 +76,7 @@ export function FilterBar({
   return (
     <div className="space-y-2">
       <div className="flex flex-wrap items-center gap-2" aria-label="Active filters" role="group">
+        <SegmentsMenu state={state} onChange={onChange} />
         <FilterBuilder state={state} now={now} onChange={onChange} rawNote={rawNote} />
         {host && (
           <FilterChip

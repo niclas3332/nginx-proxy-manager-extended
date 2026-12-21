@@ -130,7 +130,7 @@ export function errorRange(f: ErrorFilters, now: number, rawDays?: number): { fr
  * "Load more": a new range is a new list that starts again at page 1. Filter changes, tab focus and Refresh still
  * move it.
  */
-export function timerMayMoveRange(tab: "groups" | "raw" | "incidents", rawPages: number): boolean {
+export function timerMayMoveRange(tab: "groups" | "raw" | "incidents" | "broken", rawPages: number): boolean {
   return tab !== "raw" || rawPages <= 1;
 }
 

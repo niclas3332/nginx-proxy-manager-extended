@@ -18,7 +18,7 @@ import { FilterBar } from "./components/FilterBar";
 import { countryName } from "./isoNumeric";
 import { domainLabel, durationText, longLivedKind } from "./labels";
 import { requestClock, requestTimeFull, RequestDetail, statusTone } from "./RequestDetail";
-import { filterSelection, queryString, useAnalyticsState, type AnalyticsParams, type AnalyticsState, type Traffic } from "./state";
+import { filterSelection, queryString, useAnalyticsState, type AnalyticsParams, type AnalyticsState, type ChangeState, type Traffic } from "./state";
 import { LIVE_MAX_ROWS, liveRowKey, useLiveStream, type LiveSource, type LiveStream } from "./useLiveStream";
 
 const TOO_MANY = "too_many_live_streams";
@@ -163,7 +163,7 @@ function LiveView({
   sources: LiveSource[];
   selection: Selection;
   state: AnalyticsState;
-  onChange: (next: AnalyticsState) => void;
+  onChange: ChangeState;
 }) {
   const live = useLiveStream(params, sources);
   const showInstance = sources.length > 1;

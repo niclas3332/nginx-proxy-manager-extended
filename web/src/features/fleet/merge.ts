@@ -297,3 +297,95 @@ export function loadMoreState<T>(
   }
   return { sources, next: Object.keys(next).length ? next : undefined };
 }
+
+type Split = Omit<components["schemas"]["AnalyticsSplitBody"], "$schema">;
+type SplitPart = components["schemas"]["AnalyticsSplitPart"];
+type SplitPoint = components["schemas"]["AnalyticsSplitPointBody"];
+
+/** Adds nullable counts: null as soon as one of them is null (unknown on one instance = unknown in the sum). */
+const addNullable = (a: number | null, b: number | null) => (a === null || b === null ? null : a + b);
+
+function sumSplitPart(list: SplitPart[]): SplitPart {
+  const points = new Map<number, SplitPoint>();
+  for (const s of list) {
+    for (const p of s.points ?? []) {
+      const q = points.get(p.t);
+      if (!q) points.set(p.t, { ...p });
+      else {
+        q.requests += p.requests;
+        q.s2xx += p.s2xx;
+        q.s3xx += p.s3xx;
+        q.s4xx += p.s4xx;
+        q.s5xx += p.s5xx;
+      }
+    }
+  }
+  const first = list[0];
+  let visitors: number | null = 0;
+  const status = { s2xx: 0, s3xx: 0, s4xx: 0, s5xx: 0, s403: 0 as number | null, s404: 0 as number | null };
+  for (const s of list) {
+    visitors = addNullable(visitors, s.visitors);
+    status.s2xx += s.status.s2xx;
+    status.s3xx += s.status.s3xx;
+    status.s4xx += s.status.s4xx;
+    status.s5xx += s.status.s5xx;
+    status.s403 = addNullable(status.s403, s.status.s403);
+    status.s404 = addNullable(status.s404, s.status.s404);
+  }
+  return {
+    from: list.length ? Math.min(...list.map((s) => s.from)) : 0,
+    to: list.length ? Math.max(...list.map((s) => s.to)) : 0,
+    step: first?.step ?? "",
+    source: list.some((s) => s.source === "raw") ? "raw" : (first?.source ?? "rollup"),
+    requests: list.reduce((n, s) => n + s.requests, 0),
+    visitors,
+    status,
+    points: [...points.values()].sort((a, b) => a.t - b.t),
+  };
+}
+
+/**
+ * Status splits of several instances (a fleet saved filter under All): counts and points of the same bucket added,
+ * visitors, 403 and 404 null when one instance does not know them, previous only when every split has one.
+ */
+export function sumSplit(list: Split[]): Split {
+  const out: Split = { ...sumSplitPart(list) };
+  if (list.some((s) => s.hidden)) out.hidden = true;
+  if (list.length && list.every((s) => s.previous)) out.previous = sumSplitPart(list.map((s) => s.previous as SplitPart));
+  return out;
+}
+
+type DomainItem = components["schemas"]["DomainItemBody"];
+
+/** A registrable domain over several instances: the entry with the earliest expiry and every instance that has it. */
+export type DedupedDomain = DomainItem & { _instance: InstanceRef; _instanceName: string; instances: { ref: InstanceRef; name: string }[] };
+
+/** Expiry of an entry for the comparison (unknown = latest). */
+function expiryOf(d: DomainItem): number {
+  if (d.expires_at) {
+    const t = Date.parse(d.expires_at);
+    if (!Number.isNaN(t)) return t;
+  }
+  return d.days_left !== undefined ? Date.now() + d.days_left * 86_400_000 : Infinity;
+}
+
+/**
+ * The domain expiry lists of several instances, one entry per registrable domain (lower case): the entry with the
+ * earliest expiry wins (its instance stays its link target), instances lists every instance that has the domain in
+ * list order. Sorted by expiry, the soonest first.
+ */
+export function dedupeDomains(items: Tagged<DomainItem>[]): DedupedDomain[] {
+  const byDomain = new Map<string, DedupedDomain>();
+  for (const d of items) {
+    const key = d.domain.toLowerCase();
+    const inst = { ref: d._instance, name: d._instanceName };
+    const e = byDomain.get(key);
+    if (!e) {
+      byDomain.set(key, { ...d, instances: [inst] });
+      continue;
+    }
+    if (!e.instances.some((i) => i.ref === inst.ref)) e.instances.push(inst);
+    if (expiryOf(d) < expiryOf(e)) byDomain.set(key, { ...d, instances: e.instances });
+  }
+  return [...byDomain.values()].sort((a, b) => expiryOf(a) - expiryOf(b) || (a.domain < b.domain ? -1 : a.domain > b.domain ? 1 : 0));
+}

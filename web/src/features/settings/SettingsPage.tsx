@@ -26,6 +26,7 @@ import { SecuritySettingsCard } from "../security/SecuritySettingsCard";
 import { UptimeSettingsCard } from "../uptime/UptimeSettingsCard";
 import { useUpdateWizard } from "../wizard/api";
 import { AdminPortCard } from "./AdminPortCard";
+import { DomainExpiryCard } from "./DomainExpiryCard";
 import { AnalyticsSettingsForm } from "./AnalyticsSettingsForm";
 import { NginxConfigViewer } from "./NginxConfigViewer";
 import { CrowdSecCard } from "./CrowdSecCard";
@@ -132,6 +133,7 @@ function FeatureCards({ afterAnalytics }: { afterAnalytics?: ReactNode }) {
       {afterAnalytics}
       {can("notifications:read") && <NotificationSettingsCard />}
       {can("uptime:read", "*") && <UptimeSettingsCard />}
+      {can("hosts:read", "*") && <DomainExpiryCard />}
       {can("logs:read", "*") && <ErrorSettingsCard />}
       {can("logs:read", "*") && <ScannerSettingsCard />}
       {can("apps:read", "app", "*") && <AppsSettingsCard />}
@@ -181,7 +183,7 @@ function SettingsContent() {
     <>
       <PageHeader
         title="Settings"
-        description="Analytics privacy and retention, notification, uptime, error reporting, scanner blocker, apps and security scanning settings, the admin port, the state of nginx, the setup wizard, the version of this npme and the update status."
+        description="Analytics privacy and retention, notification, uptime, domain expiry, error reporting, scanner blocker, apps and security scanning settings, the admin port, the state of nginx, the setup wizard, the version of this npme and the update status."
       />
       {fleet.isController && sel.value === "all" && (
         <p role="status" className="mb-4 rounded-lg border border-line bg-raised px-3.5 py-2.5 text-[13px]">
