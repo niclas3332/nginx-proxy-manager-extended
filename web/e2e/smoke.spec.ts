@@ -103,6 +103,20 @@ test.describe.serial("smoke", () => {
     for (let i = 0; i < 5; i++) await request("/e2e-path");
 
     await login(page);
+    // The runner reaches nginx from a Docker bridge address (private): such "special" traffic is hidden by default, so
+    // show it for this instance (the class is stored with each request, the setting only filters the answers).
+    const settings = await (await page.request.get("/api/v1/settings/analytics")).json();
+    const saved = await page.request.put("/api/v1/settings/analytics", {
+      headers: { "X-NPME-Request": "1" },
+      data: {
+        privacy: settings.privacy,
+        anonymize_days: settings.anonymize_days,
+        raw_retention_days: settings.raw_retention_days,
+        bots: settings.bots,
+        hide: { ...settings.hide, special: false },
+      },
+    });
+    expect(saved.status()).toBe(200);
     await page.goto("/analytics?range=1h");
     // The card title also holds the source badge ("Pages raw").
     const pages = page.locator("section").filter({ has: page.getByRole("heading", { name: /^Pages/ }) });
@@ -122,7 +136,7 @@ test.describe.serial("smoke", () => {
       .toBe(true);
 
     await row.click();
-    await expect(page).toHaveURL(/path=%2Fe2e-path/);
+    await expect(page).toHaveURL(/filter=path%3Ais%3A%2Fe2e-path/);
 
     await page.goto("/analytics/requests");
     await expect(page.getByRole("table").getByRole("button", { name: "/e2e-path" }).first()).toBeVisible();
@@ -516,13 +530,14 @@ test.describe.serial("smoke", () => {
       .toBe(true);
 
     // The runner reaches nginx through a Docker bridge address (private), so private addresses must be blockable.
+    // The setting moved from Settings → Scanner blocker to the Rules page (F6).
     const neverPrivate = async (on: boolean) => {
-      await page.goto("/settings");
+      await page.goto("/rules");
       const toggle = page.getByRole("switch", { name: "Never block private addresses" });
       await expect(toggle).toHaveAttribute("aria-checked", String(!on));
       await toggle.click();
-      await page.getByRole("button", { name: "Save scanner settings" }).click();
-      await expect(page.getByText("Scanner settings saved", { exact: true })).toBeVisible();
+      await page.getByRole("button", { name: "Save rules" }).click();
+      await expect(page.getByText("Rules saved", { exact: true })).toBeVisible();
     };
     let restored = false;
     try {
@@ -542,7 +557,8 @@ test.describe.serial("smoke", () => {
       await page.goto("/blocked-ips");
       const row = page.getByRole("region", { name: "Blocks" }).getByRole("row").filter({ hasText: "/.env*" });
       await expect(row).toHaveCount(1);
-      await expect(row).toContainText("auto");
+      // F6: an automatic block shows the rule that made it ("Rule: Attack paths" or "Rule: Default server").
+      await expect(row).toContainText(/Rule: (Attack paths|Default server)/);
       await row.getByRole("button", { name: /^Unblock / }).click();
       await page.getByRole("dialog").getByRole("button", { name: "Unblock", exact: true }).click();
       // exact: Radix also renders the toast text for screen readers ("Notification Address unblocked…", 1 s).
