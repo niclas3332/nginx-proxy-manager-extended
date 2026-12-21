@@ -51,6 +51,8 @@ var (
 	ErrFleetBlocksFull = errors.New("fleet: 10000 fleet blocks are active")
 	// fleetRulesActor makes the fleet blocks of reported automatic blocks.
 	fleetRulesActor = authz.Principal{Kind: authz.PrincipalSystem, Label: "fleet rules"}
+	// fleetCheckActor ends fleet blocks the controller's never-block set covers.
+	fleetCheckActor = authz.Principal{Kind: authz.PrincipalSystem, Label: "fleet never-block check"}
 	// blockRuleRe matches the rule of a fleet block: manual, a rule ID or honeypot:<domain>.
 	blockRuleRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_.:-]{0,299}$`)
 )
@@ -219,6 +221,9 @@ func (s *Service) CreateFleetBlock(ctx context.Context, actor authz.Principal, i
 		}
 	}
 	if active >= MaxFleetBlocks {
+		if s.o.Scanner != nil {
+			s.o.Scanner.FleetBlockSkipped()
+		}
 		if s.once(&s.lastFullWarn, time.Hour) {
 			s.o.Log.Warn("fleet: 10000 fleet blocks are active; more blocks stay local to their instance")
 		}
@@ -271,13 +276,19 @@ func (s *Service) EndFleetBlock(ctx context.Context, actor authz.Principal, id s
 		if _, err := s.o.Repo.DeleteFleetBlock(ctx, id); err != nil {
 			return b, err
 		}
-		s.applyHere(ctx, nil, []string{id})
+		s.SharesChanged()
+		// the controller's own row is released whatever its reason (a local block may have taken it over); a failure
+		// is returned, so the API never answers "released" while the controller still blocks
+		if s.o.Scanner != nil {
+			if _, err := s.o.Scanner.ApplyFleetBlocks(context.WithoutCancel(ctx), nil, []string{id}, s.Name(ctx)); err != nil {
+				return b, fmt.Errorf("release the controller's block: %w", err)
+			}
+		}
 		return b, nil
 	}()
 	if err != nil {
 		return fleetstore.FleetBlock{}, err
 	}
-	s.SharesChanged()
 	details := map[string]any{"target": b.Target, "rule": b.Rule}
 	if after != nil {
 		for k, v := range after(b) {
@@ -369,7 +380,31 @@ func (s *Service) acceptBlocks(ctx context.Context, instanceID string, reports [
 		}
 		return
 	}
+	if !s.takesBlocks(ctx, instanceID) {
+		return
+	}
 	s.acceptReports(ctx, inst.Name, reports, received)
+}
+
+// takesBlocks reports whether reports of the instance may become fleet blocks: the fleet_blocks share includes it
+// and at its last reconcile it took fleet blocks (its fleet token held scanner:write; the marker copy). An instance
+// whose state is unknown since the controller started counts as not taking them.
+func (s *Service) takesBlocks(ctx context.Context, instanceID string) bool {
+	row, ok, err := s.o.Repo.GetShare(ctx, KindFleetBlocks, FleetBlocksObject)
+	if err != nil {
+		return false
+	}
+	var sp *fleetstore.Share
+	if ok {
+		sp = &row
+	}
+	if !SharedWith(sp, KindFleetBlocks, instanceID) || s.o.Controller == nil {
+		return false
+	}
+	copies, known := s.o.Controller.CopyStates(instanceID)
+	return known && slices.ContainsFunc(copies, func(c CopyState) bool {
+		return c.Kind == KindFleetBlocks && c.OriginID == FleetBlocksObject
+	})
 }
 
 // acceptReports makes a fleet block of every valid report (Ruling R3): the source is the instance name, the end is
@@ -441,7 +476,67 @@ func (s *Service) runBlocks(ctx context.Context) {
 			s.acceptLocal(ctx, q)
 		case <-t.C:
 			s.expireBlocks(ctx)
+			s.withdrawNeverBlocked(ctx)
+		case <-s.recheck:
+			s.withdrawNeverBlocked(ctx)
 		}
+	}
+}
+
+// RecheckFleetBlocks asks the controller to withdraw the fleet blocks its never-block set now covers (the scanner's
+// SetOnRecheck: allow list, automatic fleet addresses, a hostname that resolves anew). It never waits.
+func (s *Service) RecheckFleetBlocks() {
+	select {
+	case s.recheck <- struct{}{}:
+	default:
+	}
+}
+
+// withdrawNeverBlocked ends every fleet block whose target the controller's never-block set covers now (controller
+// role only): the row goes, the instances release their copies at the next sync (also those without the fleet allow
+// list), audited as scanner.fleet_block_ended with reason never_blocked.
+func (s *Service) withdrawNeverBlocked(ctx context.Context) {
+	if s.o.Scanner == nil {
+		return
+	}
+	if role, err := s.o.Repo.Role(ctx); err != nil || role != RoleController {
+		return
+	}
+	var gone []fleetstore.FleetBlock
+	err := func() error {
+		s.blockMu.Lock()
+		defer s.blockMu.Unlock()
+		list, err := s.o.Repo.FleetBlocks(ctx)
+		if err != nil {
+			return err
+		}
+		for _, b := range list {
+			if s.blockable(b.Target) {
+				continue
+			}
+			if _, err := s.o.Repo.DeleteFleetBlock(ctx, b.ID); err != nil {
+				return err
+			}
+			gone = append(gone, b)
+		}
+		return nil
+	}()
+	if err != nil && ctx.Err() == nil {
+		s.o.Log.Error("fleet: withdraw never-blocked fleet blocks", "error", err)
+	}
+	if len(gone) == 0 {
+		return
+	}
+	ids := make([]string, len(gone))
+	for i, b := range gone {
+		ids[i] = b.ID
+	}
+	s.applyHere(ctx, nil, ids)
+	s.SharesChanged()
+	for _, b := range gone {
+		s.blockAudit(ctx, fleetCheckActor, "scanner.fleet_block_ended", b.ID, map[string]any{
+			"target": b.Target, "rule": b.Rule, "reason": "never_blocked",
+		})
 	}
 }
 
@@ -471,6 +566,7 @@ type FleetScanner interface {
 	FleetBlockTarget
 	Blockable(netip.Addr) bool
 	BlockableNet(netip.Prefix) bool
+	FleetBlockSkipped()
 }
 
 // blockSink is the controller's handler of blocks notices (set by NewService).
@@ -496,6 +592,8 @@ func blocksAllowed(st sharesState) bool { return st.BlocksAllowed != nil && *st.
 type FleetBlockTarget interface {
 	ApplyFleetBlocks(ctx context.Context, upserts []scanner.FleetBlockCopy, deleteIDs []string, controller string) (int, error)
 	FleetCopies() map[string]int64
+	// FleetFullSkips counts the copies skipped because the instance blocks 50000 addresses.
+	FleetFullSkips() int64
 }
 
 // Fleet blocks decide what this instance blocks, so it takes them only while the fleet token holds scanner:write on all
@@ -642,14 +740,19 @@ func (a *ShareApplier) applyBlocks(ctx context.Context, blocks []SharedBlock, de
 		}
 		copies = append(copies, c)
 	}
+	full := a.o.Blocks.FleetFullSkips()
 	n, err := a.o.Blocks.ApplyFleetBlocks(ctx, copies, deleteIDs, name)
 	if err != nil {
 		return nil, err
 	}
+	var out []string
 	if n += bad; n > 0 {
-		return []string{fmt.Sprintf("%d fleet blocks are not applied: %s", n, notAppliedSuffix)}, nil
+		out = append(out, fmt.Sprintf("%d fleet blocks are not applied: %s", n, notAppliedSuffix))
 	}
-	return nil, nil
+	if f := a.o.Blocks.FleetFullSkips() - full; f > 0 {
+		out = append(out, fmt.Sprintf("Fleet blocks: %d are not applied: this instance already blocks 50000 addresses.", f))
+	}
+	return out, nil
 }
 
 // ---- member: reports to the controller ----

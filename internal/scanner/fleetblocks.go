@@ -88,6 +88,14 @@ func (s *Service) fleetCovers(addr netip.Addr, net netip.Prefix) bool {
 	return false
 }
 
+// FleetFullSkips returns how many fleet block copies were skipped because this instance already blocks 50000
+// addresses (since the start; ApplyFleetBlocks does not count them as not applied).
+func (s *Service) FleetFullSkips() int64 { return s.fleetFull.Load() }
+
+// FleetBlockSkipped counts a fleet block the controller did not make because 10000 fleet blocks are active (metric
+// npme_fleet_blocks_skipped_total{reason="fleet_full"}).
+func (s *Service) FleetBlockSkipped() { s.m.FleetBlockSkipped("fleet_full") }
+
 // FleetCopies returns the fleet copies this instance holds: ID → end of the block in unix ms (0 = until unblocked).
 // It is the copy state the instance reports to the controller; a copy past its end that the expiry has not released
 // yet is listed too, so the controller's delete releases it at the next sync.
@@ -149,7 +157,9 @@ func (s *Service) ApplyFleetBlocks(ctx context.Context, upserts []FleetBlockCopy
 		if err != nil {
 			return notApplied, err
 		}
-		if !b.ReleasedAt.IsZero() || !IsFleetReason(b.Reason) {
+		// also a row whose reason is no longer fleet:*: on the controller a local block of the address took over the
+		// copy's row (Block updates the active row), and ending the fleet block must release it too
+		if !b.ReleasedAt.IsZero() {
 			continue
 		}
 		if err := s.repo.Release(ctx, db, b.ID, now, releasedByFleet); err != nil && !errors.Is(err, hosts.ErrNotFound) {
@@ -197,6 +207,8 @@ func (s *Service) ApplyFleetBlocks(ctx context.Context, upserts []FleetBlockCopy
 				if s.once(&s.lastCapWarn, time.Hour) {
 					s.log.Warn("scanner: 50000 addresses are blocked; fleet blocks are skipped")
 				}
+				s.fleetFull.Add(1)
+				s.m.FleetBlockSkipped("instance_full")
 				continue
 			}
 			err := s.repo.Reactivate(ctx, db, b)
@@ -232,4 +244,15 @@ func (s *Service) ApplyFleetBlocks(ctx context.Context, upserts []FleetBlockCopy
 		s.changed()
 	}
 	return notApplied, nil
+}
+
+// SetOnRecheck sets fn, called by Run after every re-check of the never-block set (a settings save, a change of the
+// shared or automatic allow entries, a hostname that resolves anew, new trusted proxies). The fleet controller then
+// withdraws fleet blocks its never-block set covers. fn must not block and must not call the service. nil removes it.
+func (s *Service) SetOnRecheck(fn func()) {
+	if fn == nil {
+		s.onRecheck.Store(nil)
+		return
+	}
+	s.onRecheck.Store(&fn)
 }

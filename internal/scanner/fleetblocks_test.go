@@ -126,3 +126,33 @@ func TestApplyFleetBlocks(t *testing.T) {
 		}
 	})
 }
+
+// Fix round 1 (review Important 1): on the controller a local block of an address held by a fleet copy takes over the
+// copy's row; ending the fleet block (delete of its ID) must still release that row.
+func TestFleetDeleteReleasesTakenOverRow(t *testing.T) {
+	storetest.ForEachDialect(t, func(t *testing.T, st *store.Store) {
+		ctx := context.Background()
+		clk := &fakeClock{t: time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)}
+		s := New(Options{Store: st, BlockDir: filepath.Join(t.TempDir(), "blocks"), Now: clk.now})
+		if err := s.Load(ctx); err != nil {
+			t.Fatal(err)
+		}
+		admin := authz.SessionPrincipal("u1", "admin")
+		const fid = "019b0000-0000-7000-8000-000000000003"
+		if _, err := s.ApplyFleetBlocks(ctx, []FleetBlockCopy{{ID: fid, Target: "203.0.113.9", Rule: "manual"}}, nil, "home"); err != nil {
+			t.Fatal(err)
+		}
+		if _, replaced, err := s.Block(ctx, admin, "192.0.2.1", BlockInput{IP: "203.0.113.9", Note: "local"}, false); err != nil || !replaced {
+			t.Fatalf("local block over the copy: %v %v", replaced, err)
+		}
+		if _, err := s.ApplyFleetBlocks(ctx, nil, []string{fid}, "home"); err != nil {
+			t.Fatal(err)
+		}
+		if active, err := s.ListBlocks(ctx, BlockFilter{State: "active"}); err != nil || len(active) != 0 {
+			t.Fatalf("the address is still blocked after the fleet block ended: %+v %v", active, err)
+		}
+		if !s.Blockable(netip.MustParseAddr("203.0.113.9")) {
+			t.Fatal("not blockable")
+		}
+	})
+}

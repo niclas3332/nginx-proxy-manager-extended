@@ -160,6 +160,10 @@ type Service struct {
 	onAutoBlock  atomic.Pointer[func(BlockReport)]
 	// fleetBlocker makes the fleet blocks of the controller's union host sweep (SetFleetBlocker; nil = blocked here).
 	fleetBlocker atomic.Pointer[FleetBlocker]
+	// onRecheck is called after every re-check of the never-block set (SetOnRecheck); fleetFull counts fleet copies
+	// skipped at the block cap (FleetFullSkips).
+	onRecheck atomic.Pointer[func()]
+	fleetFull atomic.Int64
 
 	queue chan Suspect
 	// recheck (capacity 1) tells Run that the never-block set changed: SetHosts and UpdateSettings send without waiting.
@@ -606,6 +610,9 @@ func (s *Service) Run(ctx context.Context) {
 			s.autoBlock(ctx, sus)
 		case <-s.recheck:
 			retry = !s.releaseAllowed(ctx)
+			if fn := s.onRecheck.Load(); fn != nil {
+				(*fn)()
+			}
 		case <-expiry.C:
 			s.sweep(ctx)
 			s.flushAggregate(ctx)

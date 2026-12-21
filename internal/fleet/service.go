@@ -91,8 +91,10 @@ type Service struct {
 	shareMu sync.Mutex
 	// blockMu serializes fleet block changes (check and write).
 	blockMu sync.Mutex
-	// local queues the controller's own automatic blocks (ReportBlock runs under the scanner's lock).
-	local chan queuedReport
+	// local queues the controller's own automatic blocks (ReportBlock runs under the scanner's lock); recheck asks
+	// for the never-block check of the fleet blocks (RecheckFleetBlocks).
+	local   chan queuedReport
+	recheck chan struct{}
 	// warnMu guards the times of the last rate-limited warnings.
 	warnMu                      sync.Mutex
 	lastFullWarn, lastLocalWarn int64
@@ -109,7 +111,7 @@ func NewService(o ServiceOptions) *Service {
 	if o.BlockExpiryEvery <= 0 {
 		o.BlockExpiryEvery = defaultBlockExpiry
 	}
-	s := &Service{o: o, local: make(chan queuedReport, maxBlockReports)}
+	s := &Service{o: o, local: make(chan queuedReport, maxBlockReports), recheck: make(chan struct{}, 1)}
 	if o.Controller != nil {
 		sink := blockSink(s.acceptBlocks)
 		o.Controller.blocks.Store(&sink)

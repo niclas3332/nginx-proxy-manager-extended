@@ -159,6 +159,8 @@ func newFleet(ctx context.Context, d fleetDeps) *fleet.Service {
 	// an address whose union host sweep reaches the threshold becomes a fleet block (on other roles the blocker fails
 	// with ErrWrongRole and the scanner blocks it here; only a controller has a union)
 	d.scanner.SetFleetBlocker(svc.SweepBlocker())
+	// a change of the controller's never-block set withdraws the fleet blocks it now covers
+	d.scanner.SetOnRecheck(svc.RecheckFleetBlocks)
 	d.notify.SetOnChange(svc.SharesChanged)
 	// a change of the controller's scanner settings (the blocking rules) reconciles the instances; on other roles
 	// SharesChanged does nothing

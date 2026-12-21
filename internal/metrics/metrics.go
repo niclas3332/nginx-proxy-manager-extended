@@ -56,6 +56,7 @@ type Metrics struct {
 
 	scannerHits    prometheus.Counter
 	scannerBlocks  *prometheus.CounterVec
+	fleetSkipped   *prometheus.CounterVec
 	scannerBlocked prometheus.Counter
 	scannerFull    prometheus.Counter
 
@@ -176,6 +177,10 @@ func New() *Metrics {
 		scannerBlocks: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "npme_scanner_blocks_total",
 			Help: "Addresses blocked by the scanner blocker, by reason (auto, manual).",
+		}, []string{"reason"}),
+		fleetSkipped: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "npme_fleet_blocks_skipped_total",
+			Help: "Fleet blocks not made or not applied because a list is full, by reason (fleet_full: 10000 fleet blocks on the controller; instance_full: 50000 blocks on this instance).",
 		}, []string{"reason"}),
 		scannerFull: prometheus.NewCounter(prometheus.CounterOpts{
 			Name: "npme_scanner_tracker_full_total",
@@ -333,6 +338,9 @@ func New() *Metrics {
 	for _, r := range []string{"auto", "manual"} {
 		m.scannerBlocks.WithLabelValues(r)
 	}
+	for _, r := range []string{"fleet_full", "instance_full"} {
+		m.fleetSkipped.WithLabelValues(r)
+	}
 	for _, r := range []string{"queue_full", "parse", "write", "shutdown"} {
 		m.ingestDropped.WithLabelValues(r)
 	}
@@ -354,7 +362,7 @@ func New() *Metrics {
 		m.notifyEvents, m.notifyDropped, m.notifyDeliveries, m.uptimeChecks, m.uptimeDropped,
 		m.errorLogLines, m.errorCauses, m.errorsDropped,
 		m.backupRuns, m.backupLastSuccess, m.backupLastSize, m.backupsBytes,
-		m.scannerHits, m.scannerBlocks, m.scannerBlocked, m.scannerFull,
+		m.scannerHits, m.scannerBlocks, m.scannerBlocked, m.scannerFull, m.fleetSkipped,
 		m.siteDeploys, m.siteReleaseChecks,
 		m.appRestarts, m.appBuilds, m.appGuardStops,
 		m.builds, m.buildDuration, m.gitPolls, m.gitWebhooks,
@@ -519,6 +527,10 @@ func (m *Metrics) ScannerHit() { m.scannerHits.Inc() }
 
 // ScannerBlock counts one new block: reason is auto or manual.
 func (m *Metrics) ScannerBlock(reason string) { m.scannerBlocks.WithLabelValues(reason).Inc() }
+
+// FleetBlockSkipped counts one fleet block that was not made (fleet_full) or not applied (instance_full) because a
+// list is full.
+func (m *Metrics) FleetBlockSkipped(reason string) { m.fleetSkipped.WithLabelValues(reason).Inc() }
 
 // ScannerBlockedRequest counts one request from a blocked address (status 444).
 func (m *Metrics) ScannerBlockedRequest() { m.scannerBlocked.Inc() }

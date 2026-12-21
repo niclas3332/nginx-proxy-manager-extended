@@ -129,3 +129,34 @@ func TestBlockIPFleet(t *testing.T) {
 		t.Fatalf("local block of a copied address: %v", m)
 	}
 }
+
+// Fix round 1 (review Important 1): on the controller a local block of an address with a fleet block, then
+// "Unblock (all instances)" of the fleet block: the controller does not block the address afterwards.
+func TestBlockIPFleetLocalOverride(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	cookie, csrf := f.sessionCookie(t), map[string]string{"X-NPME-Request": "1"}
+	do := func(method, path, body string, want int) map[string]any {
+		t.Helper()
+		rec := f.do(method, path, body, csrf, cookie)
+		if rec.Code != want {
+			t.Fatalf("%s %s: %d %s", method, path, rec.Code, rec.Body)
+		}
+		return decode(t, rec)
+	}
+	repo := fleetstore.NewRepo(f.deps.Store, nil)
+	if err := repo.SetRole(ctx, fleet.RoleController); err != nil {
+		t.Fatal(err)
+	}
+	f.deps.Fleet = fleet.NewService(fleet.ServiceOptions{Repo: repo, Scanner: f.deps.Scanner, Audit: f.deps.Audit,
+		Controller: fleet.NewController(fleet.ControllerOptions{Repo: repo})})
+	f.handler, _ = New(f.deps)
+	id := do("POST", "/api/v1/scanner/blocks", `{"ip":"203.0.113.9","fleet":true}`, 201)["block"].(map[string]any)["id"].(string)
+	if m := do("POST", "/api/v1/scanner/blocks", `{"ip":"203.0.113.9","note":"local"}`, 201); m["replaced"] != true {
+		t.Fatalf("local block: %v", m)
+	}
+	do("DELETE", "/api/v1/scanner/blocks/"+id, "", 200)
+	if rows := do("GET", "/api/v1/scanner/blocks", "", 200)["blocks"].([]any); len(rows) != 0 {
+		t.Fatalf("the controller still blocks after the fleet unblock: %v", rows)
+	}
+}

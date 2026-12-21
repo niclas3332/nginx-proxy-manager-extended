@@ -189,7 +189,7 @@ function UnblockButton({ b, crowdsec }: { b: ScannerBlock; crowdsec: boolean | n
       title={`Unblock ${b.ip}?`}
       description={
         b.fleet
-          ? "This is a fleet block: on the fleet controller, unblocking ends it on every instance at the next sync. A managed instance cannot unblock it (end it on the controller)."
+          ? "This is a fleet block: unblocking ends it here at once and on every instance at the next sync."
           : crowdsec !== false
           ? "The scanner blocker releases this address from its next request on, and its scanner score starts from zero. With the CrowdSec machine login, npme also removes the CrowdSec decisions of exactly this address; other CrowdSec bans stay, check the CrowdSec tab."
           : "nginx answers this address again from its next request on, and its scanner score starts from zero."
@@ -213,10 +213,14 @@ type BlockRow = ScannerBlock & { _instance: InstanceRef; _instanceName?: string 
 /** Unblock and Allow of one row: rights and the request follow the row's instance (InstanceProvider of the row). */
 function BlockActions({ b, crowdsec, readOnly }: { b: BlockRow; crowdsec: boolean | null; readOnly: boolean }) {
   const can = useCan();
+  const inst = useInstance();
+  const fleet = useFleetInstances();
   if (readOnly) return null;
+  // a fleet block ends only on the fleet controller itself: other instances answer 409 fleet_managed
+  const canEnd = !b.fleet || (inst === null && fleet.query.data?.role === "controller");
   return (
     <span className="inline-flex gap-2">
-      {can("scanner:write", "*") && <UnblockButton b={b} crowdsec={crowdsec} />}
+      {can("scanner:write", "*") && canEnd && <UnblockButton b={b} crowdsec={crowdsec} />}
       {can("settings:write", "*") && <AllowButton cidr={b.ip} />}
     </span>
   );

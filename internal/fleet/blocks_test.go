@@ -21,6 +21,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/fleet"
 	fleetstore "github.com/niclas3332/nginx-proxy-manager-extended/internal/fleet/store"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hostwatch"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/scanner"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
 )
@@ -299,5 +300,99 @@ func TestFleetBlocks(t *testing.T) {
 	// an address the controller never blocks
 	if _, _, err := svc.CreateFleetBlock(ctx, userActor.Principal, fleet.FleetBlockInput{Target: "10.0.0.1", Rule: "manual"}); !errors.Is(err, scanner.ErrNotBlockable) {
 		t.Fatalf("never-blocked address: %v", err)
+	}
+}
+
+// Fix round 1 (review Important 2): a hostname of the controller's allow_hosts that newly resolves into an address of
+// an active fleet block withdraws that fleet block fleet-wide at once (the scanner's re-check hook, not the 30 s
+// pass), so an instance without settings:write (no fleet allow list) releases its copy too. Reports of an instance
+// the fleet_blocks share excludes make no fleet block (Minor 1).
+func TestFleetBlocksWithdrawnWhenNeverBlocked(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	tmp := httptest.NewTLSServer(http.NotFoundHandler())
+	client := tmp.Client()
+	tmp.Close()
+
+	a := newBlockInstance(t, ctx, "alpha")
+
+	cs := open(t)
+	cn, _, crepo := notifyOn(t, cs, nil)
+	if err := crepo.SetRole(ctx, fleet.RoleController); err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	answer := "192.0.2.200"
+	w := hostwatch.New(cs, func(_ context.Context, name string) ([]netip.Addr, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		return []netip.Addr{netip.MustParseAddr(answer)}, nil
+	}, nil, quiet())
+	csc := scanner.New(scanner.Options{Store: cs, BlockDir: t.TempDir(), Log: quiet()})
+	csc.SetWatcher(w)
+	if err := csc.Load(ctx); err != nil {
+		t.Fatal(err)
+	}
+	ctrlKey := testKey(t)
+	ctrl := fleet.NewController(fleet.ControllerOptions{
+		Repo: crepo, Identity: ctrlKey, Version: "dev", HTTPClient: client, Log: quiet(),
+		Name:   func(context.Context) string { return "home" },
+		Shares: fleet.NewShareSource(fleet.ShareSourceOptions{Notify: cn, Repo: crepo, HostKeys: fleet.HostKeysFunc(hostList(nil)), Identity: ctrlKey, Log: quiet()}),
+	})
+	// the 30 s pass is off for the test (1 h): only the re-check hook can withdraw
+	svc := fleet.NewService(fleet.ServiceOptions{Repo: crepo, Identity: ctrlKey, Controller: ctrl, Scanner: csc, BlockExpiryEvery: time.Hour, Log: quiet()})
+	csc.SetOnRecheck(svc.RecheckFleetBlocks)
+	cctx, cstop := context.WithCancel(ctx)
+	var wg sync.WaitGroup
+	wg.Go(func() { svc.Run(cctx) })
+	wg.Go(func() { csc.Run(cctx) })
+	defer func() { cstop(); wg.Wait() }()
+
+	ia := a.pair(t, ctx, ctrl)
+	// alpha takes fleet blocks but has no settings:write, so it gets neither the fleet allow list nor its hostnames
+	if err := a.m.SetPreset(ctx, userActor.Principal, "ai-agent"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, _, err := csc.AddAllowHost(ctx, userActor.Principal, "192.0.2.1", "home.example.org", false); err != nil {
+		t.Fatal(err)
+	}
+	fb, _, err := svc.CreateFleetBlock(ctx, userActor.Principal, fleet.FleetBlockInput{Target: "203.0.113.60", Rule: "manual"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctrl.SharesChanged()
+	waitFor(t, ctx, "the block on alpha", func() bool { return a.holds(fb.ID) })
+
+	// the name now resolves into the blocked address
+	mu.Lock()
+	answer = "203.0.113.60"
+	mu.Unlock()
+	w.ResolveNow(ctx, []string{"home.example.org"})
+	waitFor(t, ctx, "the fleet block withdrawn", func() bool {
+		list, _ := svc.FleetBlocks(ctx)
+		return len(list) == 0
+	})
+	waitFor(t, ctx, "alpha released its copy", func() bool { return !a.holds(fb.ID) })
+	if rows, err := a.sc.ListBlocks(ctx, scanner.BlockFilter{State: "active", IP: "203.0.113.60"}); err != nil || len(rows) != 0 {
+		t.Fatalf("alpha still blocks the address: %+v %v", rows, err)
+	}
+
+	// alpha excluded from the fleet_blocks share: its automatic blocks stay local
+	if err := crepo.PutShare(ctx, fleetstore.Share{Kind: fleet.KindFleetBlocks, ObjectID: fleet.FleetBlocksObject, Mode: fleet.ShareSelected,
+		Instances: []string{}}); err != nil {
+		t.Fatal(err)
+	}
+	ctrl.SharesChanged()
+	auto := netip.MustParseAddr("203.0.113.70")
+	for range 5 {
+		a.sc.Observe(&analytics.Request{TS: time.Now().UnixMilli(), Path: "/", Status: 200, UA: "x", IP: auto})
+	}
+	waitFor(t, ctx, "alpha's local block", func() bool {
+		rows, _ := a.sc.ListBlocks(ctx, scanner.BlockFilter{State: "active", IP: auto.String()})
+		return len(rows) == 1
+	})
+	time.Sleep(500 * time.Millisecond) // the report is sent at once; give the controller time to (wrongly) store it
+	if list, _ := svc.FleetBlocks(ctx); len(list) != 0 {
+		t.Fatalf("a report of an excluded instance became a fleet block: %+v (instance %s)", list, ia.ID)
 	}
 }
