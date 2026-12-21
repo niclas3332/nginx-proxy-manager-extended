@@ -25,9 +25,9 @@ export type UpdateStatus = components["schemas"]["UpdateStatusOutputBody"];
 
 // Channels and rules work on an instance (null = this one); invalidateFor also refreshes the merged lists of every
 // instance, which live under the plain keys.
-const invalidateChannels = (instance: InstanceRef = null) =>
+export const invalidateChannels = (instance: InstanceRef = null) =>
   invalidateFor(instance, qk.notifyChannels);
-const invalidateRules = (instance: InstanceRef = null) =>
+export const invalidateRules = (instance: InstanceRef = null) =>
   invalidateFor(instance, qk.notifyRules);
 
 /** The event types are part of the binary: loaded once per session. */

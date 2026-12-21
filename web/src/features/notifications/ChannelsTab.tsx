@@ -1,5 +1,5 @@
 import { Bell, MoreHorizontal, Pencil, Plus, Send, Trash2 } from "lucide-react";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
 import { EmptyState } from "../../components/EmptyState";
 import { QueryState } from "../../components/QueryState";
@@ -12,6 +12,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "../../components/ui/dropdown-menu";
+import { DataTableRows, DataTableToolbar, NoMatch, SortTH, useDataTable } from "../../components/ui/data-table";
 import { Switch } from "../../components/ui/switch";
 import { Table, TBody, TD, TH, THead, TR } from "../../components/ui/table";
 import { toast } from "../../components/ui/toast";
@@ -21,11 +22,16 @@ import { toProblem } from "../../lib/problem";
 import { useCan } from "../auth/useMe";
 import { InstanceBanners } from "../fleet/InstanceBanners";
 import { InstanceProvider, useInstance } from "../fleet/instance";
-import { InstanceGroupSelect, InstanceRows, useGroupedByInstance, useReadOnlyInstances } from "../fleet/listUtil";
+import { useReadOnlyInstances } from "../fleet/listUtil";
 import { rowKey, useFleetInstances, useMergedList, useSelection, type Tagged } from "../fleet/lists";
 import { SharedBadge } from "../fleet/ShareCard";
+import { InstancesCell, PerInstanceToggle, useFleetGrouping, type FleetEntry } from "../fleet/FleetGrouping";
+import { instanceNames } from "../fleet/fleetGroup";
+import { InstanceChooserButton, useInstanceSkip } from "../fleet/InstanceChooser";
 import {
   channelsQuery,
+  invalidateChannels,
+  invalidateRules,
   pickChannels,
   useChannelTypes,
   useDeleteChannel,
@@ -67,17 +73,21 @@ function Status({ c }: { c: NotifyChannel }) {
 function ChannelRow({
   c,
   typeName,
-  showInstance,
+  instanceCell,
   readOnly,
   onEdit,
   onDelete,
+  actions,
 }: {
   c: Row;
   typeName: (id: string) => string;
-  showInstance: boolean;
+  /** The Instance cell (under All); absent = no Instance column. */
+  instanceCell?: ReactNode;
   readOnly: boolean;
   onEdit: () => void;
   onDelete: () => void;
+  /** Actions of an entry on several independent instances (instead of the menu of c); the switch is then read-only. */
+  actions?: ReactNode;
 }) {
   const can = useCan();
   const inst = useInstance();
@@ -122,16 +132,12 @@ function ChannelRow({
           </>
         )}
       </TD>
-      {showInstance && (
-        <TD className="max-w-28 sm:max-w-40">
-          <span className="block truncate text-[13px]">{c._instanceName}</span>
-        </TD>
-      )}
+      {instanceCell !== undefined && <TD className="max-w-28 sm:max-w-44">{instanceCell}</TD>}
       <TD className="hidden sm:table-cell">{typeName(c.type)}</TD>
       <TD>
         <Switch
           checked={c.enabled}
-          disabled={!write || c.fleet_managed || toggle.isPending}
+          disabled={!write || c.fleet_managed || toggle.isPending || actions !== undefined}
           aria-label={`${c.name} enabled`}
           onCheckedChange={(enabled) =>
             toggle.mutate(
@@ -152,7 +158,9 @@ function ChannelRow({
         <Status c={c} />
       </TD>
       <TD className="w-10 pr-2 text-right">
-        {c.fleet_managed ? (
+        {actions !== undefined ? (
+          actions
+        ) : c.fleet_managed ? (
           <Tooltip content="Shared by the fleet controller. Change it there.">
             <span tabIndex={0} className="rounded-sm text-xs text-muted">
               Read only
@@ -203,9 +211,24 @@ function ChannelRow({
 }
 
 /**
- * The channels of the selected instance; with All on a controller those of every instance in one list (instance
- * column, copies shared by the controller marked). Add asks "Runs on" under All; edit, test and delete work on the
- * row's instance.
+ * The row a grouped entry shows and acts on: the one channel that is not a copy shared by the controller (editing it
+ * changes the copies too), else the first; alone = its actions cover the whole entry.
+ */
+function primaryOf(e: FleetEntry<NotifyChannel>): { row: Row; alone: boolean } {
+  const own = e.rows.filter((r) => !r.fleet_managed);
+  if (own.length === 1) return { row: own[0], alone: true };
+  return { row: e.row, alone: e.rows.length === 1 };
+}
+
+/** Channels are the same on several instances when name, type, configuration and state match (secrets are never sent). */
+const sameChannel = (c: Row) => JSON.stringify([c.name, c.type, c.enabled, c.config ?? null]);
+
+/**
+ * The channels of the selected instance; with All on a controller those of every instance in one list: a channel
+ * that is the same on several instances (for example the controller's channel and its shared copies) is one row with
+ * "All instances" or "2 of 4"; "Show per instance" lists every copy. Search, filters, sorting and grouping run in the
+ * browser. Add asks "Runs on" under All; edit, test and delete work on the row's instance (several independent copies:
+ * the instance chooser).
  */
 export function ChannelsTab() {
   const can = useCan();
@@ -217,15 +240,34 @@ export function ChannelsTab() {
     pick: pickChannels,
   });
   const readOnlyInstances = useReadOnlyInstances(instances);
-  const grouped = useGroupedByInstance();
   const showInstance = fleet.isController && selection.value === "all";
   const types = useChannelTypes();
   const [editing, setEditing] = useState<Row | "new" | null>(null);
   const [deleting, setDeleting] = useState<Row | null>(null);
   const del = useDeleteChannel(deleting ? deleting._instance : null);
   const write = can("notifications:write");
+  const writeSkip = useInstanceSkip("notifications:write", readOnlyInstances);
+  const deleteSkip = useInstanceSkip("notifications:delete", readOnlyInstances);
   const typeName = (id: string) =>
     types.data?.find((t) => t.id === id)?.name ?? id;
+  const grouping = useFleetGrouping(channels.data, sameChannel, instances);
+  const table = useDataTable(grouping.entries, {
+    search: (e) => [e.row.name, typeName(e.row.type), ...instanceNames(e)],
+    filters: [
+      { key: "type", label: "Type", value: (e) => e.row.type, labelOf: typeName },
+      { key: "enabled", label: "State", value: (e) => (e.row.enabled ? "on" : "off"), labelOf: (v) => (v === "on" ? "Enabled" : "Disabled") },
+      ...(showInstance ? [grouping.instanceFilter] : []),
+    ],
+    sorts: {
+      name: (e) => e.row.name,
+      type: (e) => typeName(e.row.type),
+      enabled: (e) => e.row.enabled,
+      sent: { value: (e) => primaryOf(e).row.last_success_at ?? "", desc: true },
+      ...(showInstance ? { instance: (e: FleetEntry<NotifyChannel>) => (e.all ? "" : e.instances.map((i) => i.name).join(", ")) } : {}),
+    },
+    groups: [...(showInstance ? [grouping.instanceGroup] : []), { key: "type", label: "Group by type", value: (e) => typeName(e.row.type) }],
+    initial: { sort: { key: "name", dir: "asc" } },
+  });
   // The newest stored version, so the dialog notices a change made elsewhere while it is open.
   const edited =
     editing === "new" || editing === null
@@ -240,15 +282,51 @@ export function ChannelsTab() {
     </Button>
   );
 
+  /** Send test and Delete on picked copies of an entry on several independent instances. */
+  const multiActions = (e: FleetEntry<NotifyChannel>) => {
+    const own = e.rows.filter((r) => !r.fleet_managed);
+    return (
+      <div className="flex flex-wrap justify-end gap-1.5">
+        <InstanceChooserButton
+          label="Test"
+          ariaLabel={`Send a test to ${e.row.name}`}
+          title={`Send a test to "${e.row.name}"`}
+          actionLabel="Send test"
+          targets={own.map((r) => ({ ref: r._instance, name: r._instanceName, row: r, skip: writeSkip(r._instance) }))}
+          run={async (r, client) => {
+            const res = unwrapTest(await client.POST("/api/v1/notifications/channels/{id}/test", { params: { path: { id: r.id } } }));
+            if (!res.ok) throw new Error(res.detail || "Test failed");
+            return "sent";
+          }}
+          onFinished={() => own.forEach((r) => void invalidateChannels(r._instance))}
+        />
+        <InstanceChooserButton
+          label="Delete"
+          ariaLabel={`Delete ${e.row.name}`}
+          title={`Delete channel "${e.row.name}"`}
+          description="The stored settings are deleted on the picked instances; this cannot be undone. A channel that a rule uses cannot be deleted."
+          actionLabel="Delete"
+          destructive
+          targets={own.map((r) => ({ ref: r._instance, name: r._instanceName, row: r, skip: deleteSkip(r._instance) }))}
+          run={async (r, client) => {
+            const res = await client.DELETE("/api/v1/notifications/channels/{id}", { params: { path: { id: r.id } } });
+            if (res.error) throw res.error;
+          }}
+          onFinished={() =>
+            own.forEach((r) => {
+              void invalidateChannels(r._instance);
+              void invalidateRules(r._instance);
+            })
+          }
+        />
+      </div>
+    );
+  };
+
   return (
     <>
       <InstanceBanners instances={instances} what="notification channels" />
-      {((channels.data && channels.data.length > 0 && write) || fleet.isController) && (
-        <div className="mb-4 flex flex-wrap justify-end gap-2">
-          <InstanceGroupSelect />
-          {channels.data && channels.data.length > 0 && addButton}
-        </div>
-      )}
+      {channels.data && channels.data.length > 0 && write && <div className="mb-4 flex flex-wrap justify-end gap-2">{addButton}</div>}
       <QueryState
         query={channels}
         empty={
@@ -260,40 +338,64 @@ export function ChannelsTab() {
           />
         }
       >
-        {(list) => (
-          <Table>
-            <THead>
-              <tr>
-                <TH>Name</TH>
-                {showInstance && <TH>Instance</TH>}
-                <TH className="hidden sm:table-cell">Type</TH>
-                <TH>Enabled</TH>
-                <TH className="hidden md:table-cell">Last sent</TH>
-                <TH>
-                  <span className="sr-only">Actions</span>
-                </TH>
-              </tr>
-            </THead>
-            <TBody>
-              <InstanceRows
-                items={[...list].sort((a, b) => a.name.localeCompare(b.name) || a._instanceName.localeCompare(b._instanceName))}
-                grouped={grouped}
-                colSpan={columns}
-                row={(c) => (
-                  <InstanceProvider key={rowKey(c)} value={c._instance}>
-                    <ChannelRow
-                      c={c}
-                      typeName={typeName}
-                      showInstance={showInstance}
-                      readOnly={readOnlyInstances.has(c._instance ?? "local")}
-                      onEdit={() => setEditing(c)}
-                      onDelete={() => setDeleting(c)}
-                    />
-                  </InstanceProvider>
-                )}
-              />
-            </TBody>
-          </Table>
+        {() => (
+          <>
+            <DataTableToolbar table={table} label="Search channels">
+              {showInstance && <PerInstanceToggle grouping={grouping} />}
+            </DataTableToolbar>
+            {table.empty ? (
+              <NoMatch table={table} what="channels" />
+            ) : (
+              <Table>
+                <THead>
+                  <tr>
+                    <SortTH table={table} sortKey="name">
+                      Name
+                    </SortTH>
+                    {showInstance && (
+                      <SortTH table={table} sortKey="instance">
+                        Instance
+                      </SortTH>
+                    )}
+                    <SortTH table={table} sortKey="type" className="hidden sm:table-cell">
+                      Type
+                    </SortTH>
+                    <SortTH table={table} sortKey="enabled">
+                      Enabled
+                    </SortTH>
+                    <SortTH table={table} sortKey="sent" className="hidden md:table-cell">
+                      Last sent
+                    </SortTH>
+                    <TH>
+                      <span className="sr-only">Actions</span>
+                    </TH>
+                  </tr>
+                </THead>
+                <TBody>
+                  <DataTableRows
+                    table={table}
+                    colSpan={columns}
+                    row={(e) => {
+                      const { row, alone } = primaryOf(e);
+                      return (
+                        <InstanceProvider key={e.key} value={row._instance}>
+                          <ChannelRow
+                            c={row}
+                            typeName={typeName}
+                            instanceCell={showInstance ? <InstancesCell entry={e} total={grouping.total} /> : undefined}
+                            readOnly={readOnlyInstances.has(row._instance ?? "local")}
+                            onEdit={() => setEditing(row)}
+                            onDelete={() => setDeleting(row)}
+                            actions={alone ? undefined : multiActions(e)}
+                          />
+                        </InstanceProvider>
+                      );
+                    }}
+                  />
+                </TBody>
+              </Table>
+            )}
+          </>
         )}
       </QueryState>
 
@@ -326,4 +428,10 @@ export function ChannelsTab() {
       />
     </>
   );
+}
+
+/** The body of a test answer (ok, detail); a problem answer throws it. */
+function unwrapTest(r: { data?: { ok: boolean; detail?: string }; error?: unknown }): { ok: boolean; detail?: string } {
+  if (r.error || !r.data) throw r.error ?? new Error("No answer");
+  return r.data;
 }

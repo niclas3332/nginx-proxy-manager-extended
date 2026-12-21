@@ -1,5 +1,5 @@
 import { BellRing, MoreHorizontal, Pencil, Plus, Trash2 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
 import { EmptyState } from "../../components/EmptyState";
 import { QueryState } from "../../components/QueryState";
@@ -12,6 +12,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "../../components/ui/dropdown-menu";
+import { DataTableRows, DataTableToolbar, NoMatch, SortTH, useDataTable } from "../../components/ui/data-table";
 import { Switch } from "../../components/ui/switch";
 import { Table, TBody, TD, TH, THead, TR } from "../../components/ui/table";
 import { toast } from "../../components/ui/toast";
@@ -20,13 +21,17 @@ import { toProblem } from "../../lib/problem";
 import { useCan } from "../auth/useMe";
 import { InstanceBanners } from "../fleet/InstanceBanners";
 import { InstanceProvider, useInstance, type InstanceRef } from "../fleet/instance";
-import { InstanceGroupSelect, InstanceRows, useGroupedByInstance, useReadOnlyInstances } from "../fleet/listUtil";
+import { useReadOnlyInstances } from "../fleet/listUtil";
+import { InstancesCell, PerInstanceToggle, useFleetGrouping, type FleetEntry } from "../fleet/FleetGrouping";
+import { instanceNames } from "../fleet/fleetGroup";
+import { InstanceChooserButton, useInstanceSkip } from "../fleet/InstanceChooser";
 import { rowKey, useFleetInstances, useMergedList, useSelection, type Tagged } from "../fleet/lists";
 import { SharedBadge } from "../fleet/ShareCard";
 import { hostsQuery, type Host } from "../hosts/api";
 import {
   channelsQuery,
   pickChannels,
+  invalidateRules,
   pickRules,
   rulesQuery,
   useDeleteRule,
@@ -50,19 +55,23 @@ function RuleRow({
   eventName,
   hostName,
   channelName,
-  showInstance,
+  instanceCell,
   readOnly,
   onEdit,
   onDelete,
+  actions,
 }: {
   r: Row;
   eventName: (id: string) => string;
   hostName: (id: string) => string;
   channelName: (id: string) => string;
-  showInstance: boolean;
+  /** The Instance cell (under All); absent = no Instance column. */
+  instanceCell?: ReactNode;
   readOnly: boolean;
   onEdit: () => void;
   onDelete: () => void;
+  /** Actions of an entry on several independent instances (instead of the menu of r); the switch is then read-only. */
+  actions?: ReactNode;
 }) {
   const can = useCan();
   const inst = useInstance();
@@ -75,11 +84,7 @@ function RuleRow({
         <span className="block truncate">{r.name}</span>
         {r.fleet_managed && <SharedBadge className="mt-1" />}
       </TD>
-      {showInstance && (
-        <TD className="max-w-28 sm:max-w-40">
-          <span className="block truncate text-[13px] font-normal">{r._instanceName}</span>
-        </TD>
-      )}
+      {instanceCell !== undefined && <TD className="max-w-28 font-normal sm:max-w-44">{instanceCell}</TD>}
       <TD className="max-w-64">
         <span className="flex flex-wrap gap-1">
           {(r.event_types ?? []).map((id) => (
@@ -104,7 +109,7 @@ function RuleRow({
       <TD>
         <Switch
           checked={r.enabled}
-          disabled={!write || r.fleet_managed || toggle.isPending}
+          disabled={!write || r.fleet_managed || toggle.isPending || actions !== undefined}
           aria-label={`${r.name} enabled`}
           onCheckedChange={(enabled) =>
             toggle.mutate(
@@ -122,7 +127,9 @@ function RuleRow({
         />
       </TD>
       <TD className="w-10 pr-2 text-right">
-        {r.fleet_managed ? (
+        {actions !== undefined ? (
+          actions
+        ) : r.fleet_managed ? (
           <Tooltip content="Shared by the fleet controller. Change it there.">
             <span tabIndex={0} className="rounded-sm text-xs text-muted">
               Read only
@@ -161,9 +168,19 @@ function RuleRow({
   );
 }
 
+/** The row a grouped entry shows and acts on: the one rule that is not a shared copy, else the first (see ChannelsTab). */
+function primaryOf(e: FleetEntry<NotifyRule>): { row: Row; alone: boolean } {
+  const own = e.rows.filter((r) => !r.fleet_managed);
+  if (own.length === 1) return { row: own[0], alone: true };
+  return { row: e.row, alone: e.rows.length === 1 };
+}
+
 /**
- * The rules of the selected instance; with All on a controller those of every instance in one list (instance column,
- * copies shared by the controller marked). Add asks "Runs on" under All; edit and delete work on the row's instance.
+ * The rules of the selected instance; with All on a controller those of every instance in one list: a rule that is
+ * the same on several instances (same name, events, host and channel names, repeat, quiet hours and state) is one
+ * row with "All instances" or "2 of 4"; "Show per instance" lists every copy. Search, filters, sorting and grouping
+ * run in the browser. Add asks "Runs on" under All; edit and delete work on the row's instance (several independent
+ * copies: the instance chooser).
  */
 export function RulesTab() {
   const can = useCan();
@@ -189,7 +206,7 @@ export function RulesTab() {
   });
   const events = useEventTypes();
   const readOnlyInstances = useReadOnlyInstances(instances);
-  const grouped = useGroupedByInstance();
+  const deleteSkip = useInstanceSkip("notifications:delete", readOnlyInstances);
   const showInstance = fleet.isController && selection.value === "all";
   const [editing, setEditing] = useState<Row | "new" | null>(null);
   const [deleting, setDeleting] = useState<Row | null>(null);
@@ -213,6 +230,42 @@ export function RulesTab() {
   const hostNameOf = (instance: InstanceRef) => (id: string) =>
     hostNames && hostsKnown.has(instance ?? "local") ? (hostNames.get(scoped(instance, id)) ?? "deleted host") : id;
   const channelNameOf = (instance: InstanceRef) => (id: string) => channelNames.get(scoped(instance, id)) ?? id;
+  // IDs differ per instance: two rules are the same when their names and settings are.
+  const sameRule = (r: Row) =>
+    JSON.stringify([
+      r.name,
+      [...(r.event_types ?? [])].sort(),
+      (r.host_ids ?? []).map(hostNameOf(r._instance)).sort(),
+      (r.channel_ids ?? []).map(channelNameOf(r._instance)).sort(),
+      r.repeat_minutes,
+      r.quiet_start,
+      r.quiet_end,
+      r.enabled,
+    ]);
+  const grouping = useFleetGrouping(rules.data, sameRule, instances);
+  const table = useDataTable(grouping.entries, {
+    search: (e) => [
+      e.row.name,
+      ...(e.row.event_types ?? []).map(eventName),
+      ...(e.row.channel_ids ?? []).map(channelNameOf(e.row._instance)),
+      ...(e.row.host_ids ?? []).map(hostNameOf(e.row._instance)),
+      ...instanceNames(e),
+    ],
+    filters: [
+      { key: "event", label: "Event", value: (e) => e.row.event_types ?? [], labelOf: eventName },
+      { key: "channel", label: "Channel", value: (e) => (e.row.channel_ids ?? []).map(channelNameOf(e.row._instance)) },
+      { key: "enabled", label: "State", value: (e) => (e.row.enabled ? "on" : "off"), labelOf: (v) => (v === "on" ? "Enabled" : "Disabled") },
+      ...(showInstance ? [grouping.instanceFilter] : []),
+    ],
+    sorts: {
+      name: (e) => e.row.name,
+      enabled: (e) => e.row.enabled,
+      repeat: (e) => e.row.repeat_minutes,
+      ...(showInstance ? { instance: (e: FleetEntry<NotifyRule>) => (e.all ? "" : e.instances.map((i) => i.name).join(", ")) } : {}),
+    },
+    groups: showInstance ? [grouping.instanceGroup] : [],
+    initial: { sort: { key: "name", dir: "asc" } },
+  });
   const edited =
     editing === "new" || editing === null
       ? undefined
@@ -229,12 +282,7 @@ export function RulesTab() {
   return (
     <>
       <InstanceBanners instances={instances} what="notification rules" />
-      {((rules.data && rules.data.length > 0 && write) || fleet.isController) && (
-        <div className="mb-4 flex flex-wrap justify-end gap-2">
-          <InstanceGroupSelect />
-          {rules.data && rules.data.length > 0 && addButton}
-        </div>
-      )}
+      {rules.data && rules.data.length > 0 && write && <div className="mb-4 flex flex-wrap justify-end gap-2">{addButton}</div>}
       <QueryState
         query={rules}
         empty={
@@ -246,45 +294,85 @@ export function RulesTab() {
           />
         }
       >
-        {(list) => (
-          <Table>
-            <THead>
-              <tr>
-                <TH>Name</TH>
-                {showInstance && <TH>Instance</TH>}
-                <TH>Events</TH>
-                <TH className="hidden md:table-cell">Hosts</TH>
-                <TH className="hidden sm:table-cell">Channels</TH>
-                <TH className="hidden lg:table-cell">Repeat</TH>
-                <TH className="hidden lg:table-cell">Quiet hours</TH>
-                <TH>Enabled</TH>
-                <TH>
-                  <span className="sr-only">Actions</span>
-                </TH>
-              </tr>
-            </THead>
-            <TBody>
-              <InstanceRows
-                items={[...list].sort((a, b) => a.name.localeCompare(b.name) || a._instanceName.localeCompare(b._instanceName))}
-                grouped={grouped}
-                colSpan={columns}
-                row={(r) => (
-                  <InstanceProvider key={rowKey(r)} value={r._instance}>
-                    <RuleRow
-                      r={r}
-                      eventName={eventName}
-                      hostName={hostNameOf(r._instance)}
-                      channelName={channelNameOf(r._instance)}
-                      showInstance={showInstance}
-                      readOnly={readOnlyInstances.has(r._instance ?? "local")}
-                      onEdit={() => setEditing(r)}
-                      onDelete={() => setDeleting(r)}
-                    />
-                  </InstanceProvider>
-                )}
-              />
-            </TBody>
-          </Table>
+        {() => (
+          <>
+            <DataTableToolbar table={table} label="Search rules">
+              {showInstance && <PerInstanceToggle grouping={grouping} />}
+            </DataTableToolbar>
+            {table.empty ? (
+              <NoMatch table={table} what="rules" />
+            ) : (
+              <Table>
+                <THead>
+                  <tr>
+                    <SortTH table={table} sortKey="name">
+                      Name
+                    </SortTH>
+                    {showInstance && (
+                      <SortTH table={table} sortKey="instance">
+                        Instance
+                      </SortTH>
+                    )}
+                    <TH>Events</TH>
+                    <TH className="hidden md:table-cell">Hosts</TH>
+                    <TH className="hidden sm:table-cell">Channels</TH>
+                    <SortTH table={table} sortKey="repeat" className="hidden lg:table-cell">
+                      Repeat
+                    </SortTH>
+                    <TH className="hidden lg:table-cell">Quiet hours</TH>
+                    <SortTH table={table} sortKey="enabled">
+                      Enabled
+                    </SortTH>
+                    <TH>
+                      <span className="sr-only">Actions</span>
+                    </TH>
+                  </tr>
+                </THead>
+                <TBody>
+                  <DataTableRows
+                    table={table}
+                    colSpan={columns}
+                    row={(e) => {
+                      const { row: r, alone } = primaryOf(e);
+                      const own = e.rows.filter((x) => !x.fleet_managed);
+                      return (
+                        <InstanceProvider key={e.key} value={r._instance}>
+                          <RuleRow
+                            r={r}
+                            eventName={eventName}
+                            hostName={hostNameOf(r._instance)}
+                            channelName={channelNameOf(r._instance)}
+                            instanceCell={showInstance ? <InstancesCell entry={e} total={grouping.total} /> : undefined}
+                            readOnly={readOnlyInstances.has(r._instance ?? "local")}
+                            onEdit={() => setEditing(r)}
+                            onDelete={() => setDeleting(r)}
+                            actions={
+                              alone ? undefined : (
+                                <InstanceChooserButton
+                                  label="Delete"
+                                  ariaLabel={`Delete ${r.name}`}
+                                  title={`Delete rule "${r.name}"`}
+                                  description="Events that only this rule sent are no longer sent anywhere on the picked instances. To edit one copy, turn on Show per instance."
+                                  actionLabel="Delete"
+                                  destructive
+                                  targets={own.map((x) => ({ ref: x._instance, name: x._instanceName, row: x, skip: deleteSkip(x._instance) }))}
+                                  run={async (x, client) => {
+                                    const res = await client.DELETE("/api/v1/notifications/rules/{id}", { params: { path: { id: x.id } } });
+                                    if (res.error) throw res.error;
+                                  }}
+                                  onFinished={() => own.forEach((x) => void invalidateRules(x._instance))}
+                                />
+                              )
+                            }
+                          />
+                        </InstanceProvider>
+                      );
+                    }}
+                  />
+                </TBody>
+              </Table>
+            )}
+          </>
         )}
       </QueryState>
 
