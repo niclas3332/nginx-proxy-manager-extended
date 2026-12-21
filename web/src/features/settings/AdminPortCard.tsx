@@ -12,8 +12,8 @@ import { useAdminPort, useSetAdminPort } from "../wizard/api";
 
 /**
  * Who may use the admin port 8081: the local network (NPME_ADMIN_ALLOW) or only this machine. On another instance
- * (InstanceProvider) the state is read through the fleet; a change needs a login on that instance (the API takes it
- * only from a session, and limiting the port needs a request through its admin domain).
+ * (InstanceProvider) it is read and changed through the fleet (a controller session); "this machine" is then that
+ * instance's machine.
  */
 export function AdminPortCard() {
   const inst = useInstance();
@@ -56,22 +56,12 @@ export function AdminPortCard() {
                   </ul>
                 </div>
               )}
+              {inst !== null && <p className="text-[13px] text-muted">“This machine” is the machine {remote?.name ?? "that instance"} runs on.</p>}
               <p className="text-[13px] text-muted">
                 If the admin domain stops working, <span className="font-mono text-[12px]">{"docker exec <container> npme reset-admin --admin-port-only"}</span>{" "}
                 (container: npme with Compose, nginx-proxy-manager-extended on Unraid) opens port 8081 for the local network again.
               </p>
-              {inst !== null ? (
-                <p className="text-[13px] text-muted">
-                  Changing it needs a login on {remote?.name ?? "that instance"} itself: npme takes this change only from a session, and limiting the port
-                  needs a request through its admin domain.{" "}
-                  {remote?.ui_url && (
-                    <a href={remote.ui_url} target="_blank" rel="noreferrer noopener" className="font-medium underline underline-offset-2">
-                      Open {remote.name}
-                      <span className="sr-only"> (opens in a new tab)</span>
-                    </a>
-                  )}
-                </p>
-              ) : p.access === "loopback" ? (
+              {p.access === "loopback" ? (
                 <>
                   <ProblemAlert problem={problem} />
                   <Button variant="secondary" pending={set.isPending} onClick={() => set.mutate("network")}>

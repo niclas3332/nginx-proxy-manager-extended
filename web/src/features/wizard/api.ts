@@ -67,9 +67,11 @@ export function useAdminPort(enabled = true) {
 
 /** PUT /settings/admin-port; loopback answers 409 admin_host_required without a working admin host or off the admin domain. */
 export function useSetAdminPort() {
+  // The instance of the surrounding provider (another one through the fleet with a controller session).
+  const inst = useInstance();
   return useMutation({
-    mutationFn: async (access: AdminPortAccess) => unwrap(await api.PUT("/api/v1/settings/admin-port", { body: { access } })),
-    onSuccess: (r) => queryClient.setQueryData(qk.adminPort, r),
-    onSettled: () => invalidateWizard(),
+    mutationFn: async (access: AdminPortAccess) => unwrap(await clientFor(inst).PUT("/api/v1/settings/admin-port", { body: { access } })),
+    onSuccess: (r) => queryClient.setQueryData(ikey(inst, qk.adminPort), r),
+    onSettled: () => (inst === null ? invalidateWizard() : queryClient.invalidateQueries({ queryKey: ikey(inst, qk.setupWizard) })),
   });
 }
