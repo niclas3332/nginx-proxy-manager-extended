@@ -151,6 +151,14 @@ Proxy profiles tell nginx which addresses may send the real client IP (for examp
 - Custom nginx snippets (scope `hosts:snippets`) are full trust: outside apps mode nginx runs as the same user as npme, so a snippet can read every file the `npme` user can read, including the database and the master key file. In apps mode nginx runs as its own user and cannot read them, but a snippet can still reach npme's sockets. Treat `hosts:snippets` like full admin (see [Known limits](#known-limits-1)).
 - The image runs `tini` as PID 1: it forwards stop signals to `npme` and cleans up leftover processes.
 
+### Where a domain must point (DNS check)
+
+The host form shows **Point your domain to** with the public addresses of the instance the host is saved on, and next to each domain what DNS answers for it: **points here**, **points to … — set an A record to …**, **behind a proxy like Cloudflare (fine if its origin is …)** or **no record yet**. The check runs on that instance with its own resolver (also for an instance you edit through the fleet controller), at most 3 seconds per lookup, while you type; it never blocks saving.
+
+- npme knows its public addresses only from the fleet: a controller uses the address its instances see it connect from, a managed instance the address of its fleet URL, and on the controller the form adds the fleet's view of the instance (`list-fleet-instances` `addresses`). npme never asks an outside "what is my IP" service. An instance outside a fleet, or one whose known addresses are all private (LAN, loopback, CGNAT), says "This instance is only reachable in your network" and gives no hint.
+- A record in Cloudflare's published ranges (embedded in npme) is "proxied": DNS does not show the origin. When the domain's nameservers are Cloudflare's (`*.ns.cloudflare.com`), the form offers to **link a Cloudflare credential** (an existing DNS credential with provider `cloudflare`, or a new one). With a linked credential the check reads the zone's records through the Cloudflare API (read-only: `GET /zones?name=`, `GET /zones/{id}/dns_records?name=`, 10 s, no redirects) and judges a proxied record by its origin address. Privacy: npme then asks Cloudflare for the records of the zones you check; the credential's values never leave the instance and are never returned. The link is explicit and removable (`PUT /api/v1/settings/dns-check {"cloudflare_credential_ids": []}` removes it).
+- REST: `POST /api/v1/hosts/dns-check {"domains": [...], "addresses": [...]}` (`check-host-dns`, `hosts:read`, read-only, at most 20 domains and 30 checks per minute per user or token, 429 `rate_limited`) answers per domain `verdict` (`points_here`, `proxied`, `elsewhere`, `resolves` (no public address known), `none`, `error`, `invalid`), `records`, `other` (records that do not point here next to one that does), `nameservers`, `source` (`dns` or `cloudflare_api`) and `cloudflare_proxied`; `GET /api/v1/system/public-addresses` (`get-public-addresses`, `hosts:read`) answers the public addresses and `private_only`; `GET`/`PUT /api/v1/settings/dns-check` (`get-dns-check-settings` with `hosts:read`, `update-dns-check-settings` with `settings:write`, audit `settings.dns_check_updated` with the credential names) hold the linked Cloudflare credentials (kv `hosts.dns_check`). MCP: `check_host_dns`, `get_public_addresses`, `get_dns_check_settings`, `update_dns_check_settings` (with `instance` for another instance of the fleet).
+
 ## Certificates and HTTPS
 
 A host gets HTTPS when it has a certificate: set `certificate_id` on the host. Optional `tls` settings: `force_https` (redirect HTTP to HTTPS), `http2`, `hsts` and `hsts_subdomains`. A host is HTTP-only until its certificate has been issued; it switches to HTTPS on its own once the certificate is there. Requests under `/.well-known/acme-challenge/` are never redirected and never blocked by a network restriction or an access list.
@@ -2189,11 +2197,11 @@ The page loads the provider's script (the page's Content Security Policy allows 
 
 npme serves the Model Context Protocol at `/mcp` (Streamable HTTP, stateless, JSON responses, POST only), on the admin port and through the admin host. Every tool runs one REST operation in process, so permissions, validation, errors and the audit log are the same as for the REST API.
 
-npme has 217 tools. Tools by group (an agent only sees the tools its token allows):
+npme has 221 tools. Tools by group (an agent only sees the tools its token allows):
 
 | Group | Tools |
 |---|---|
-| Hosts | `list_hosts`, `get_host`, `create_host`, `update_host`, `delete_host`, `enable_host`, `disable_host`, `set_host_crowdsec_appsec` |
+| Hosts | `list_hosts`, `get_host`, `create_host`, `update_host`, `delete_host`, `enable_host`, `disable_host`, `set_host_crowdsec_appsec`, `check_host_dns`, `get_public_addresses`, `get_dns_check_settings`, `update_dns_check_settings` |
 | Access lists | `list_access_lists`, `get_access_list`, `create_access_list`, `update_access_list`, `delete_access_list` |
 | Networks | `list_networks`, `get_network`, `create_network`, `update_network`, `delete_network` |
 | Proxy profiles | `list_proxy_profiles`, `get_proxy_profile`, `create_proxy_profile`, `update_proxy_profile`, `delete_proxy_profile`, `list_proxy_profile_suggestions` |

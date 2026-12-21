@@ -3329,6 +3329,22 @@ components:
         - name
         - source
       type: object
+    CfLinkBody:
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+        missing:
+          description: The credential was deleted or is no Cloudflare credential any more; it is skipped
+          type: boolean
+        name:
+          description: Empty when the credential no longer exists
+          type: string
+      required:
+        - id
+        - name
+        - missing
+      type: object
     ChangePasswordInputBody:
       additionalProperties: false
       properties:
@@ -4803,6 +4819,149 @@ components:
         - plan
         - commit
         - notes
+      type: object
+    DnsCheckInputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/DnsCheckInputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        addresses:
+          description: More addresses of this instance the caller knows (for example the controller's view of it from list-fleet-instances); private ones are ignored
+          items:
+            type: string
+          maxItems: 20
+          type:
+            - array
+            - "null"
+        domains:
+          description: The domains of the host (a wildcard *.example.com is checked with a random name below it)
+          items:
+            type: string
+          maxItems: 20
+          minItems: 1
+          type:
+            - array
+            - "null"
+      required:
+        - domains
+      type: object
+    DnsCheckOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/DnsCheckOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        cloudflare_links:
+          description: How many Cloudflare credentials are linked for the check
+          format: int64
+          type: integer
+        public_addresses:
+          description: The public addresses of this instance the check compared with
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        results:
+          items:
+            $ref: "#/components/schemas/DnsCheckResultBody"
+          type:
+            - array
+            - "null"
+      required:
+        - public_addresses
+        - cloudflare_links
+        - results
+      type: object
+    DnsCheckResultBody:
+      additionalProperties: false
+      properties:
+        checked:
+          description: The name that was looked up (a random name below a wildcard domain)
+          type: string
+        cloudflare_error:
+          description: Why the linked Cloudflare credentials could not be used for this domain
+          type: string
+        cloudflare_proxied:
+          description: The Cloudflare API reports a record as proxied
+          type: boolean
+        domain:
+          type: string
+        error:
+          type: string
+        nameservers:
+          description: cloudflare when the zone's NS records are Cloudflare's
+          type: string
+        other:
+          description: "With points_here: records that do not point here (for example an old AAAA record)"
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        records:
+          description: "The A/AAAA addresses (with source cloudflare_api: the origin addresses of the zone's records)"
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        source:
+          description: "Empty for an invalid domain; dns: this instance's resolver; cloudflare_api: the zone's records read with a linked Cloudflare credential"
+          type: string
+        verdict:
+          description: "points_here: a record is a public address of this instance; proxied: every record is in Cloudflare's proxy ranges (the origin is not visible in DNS); elsewhere: the records point to other addresses; resolves: records exist but no public address of this instance is known; none: no A or AAAA record; error: the lookup failed; invalid: not a domain name"
+          enum:
+            - points_here
+            - proxied
+            - elsewhere
+            - resolves
+            - none
+            - error
+            - invalid
+          type: string
+        zone:
+          description: The registrable domain
+          type: string
+      required:
+        - domain
+        - checked
+        - verdict
+        - records
+        - other
+        - zone
+        - nameservers
+        - source
+        - cloudflare_proxied
+      type: object
+    DnsCheckSettingsOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/DnsCheckSettingsOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        cloudflare_credentials:
+          description: DNS credentials (provider cloudflare) the DNS check uses to read the zone's records
+          items:
+            $ref: "#/components/schemas/CfLinkBody"
+          type:
+            - array
+            - "null"
+      required:
+        - cloudflare_credentials
       type: object
     DnsCredentialBody:
       additionalProperties: false
@@ -10786,6 +10945,52 @@ components:
       required:
         - suggestions
       type: object
+    PublicAddrBody:
+      additionalProperties: false
+      properties:
+        addr:
+          type: string
+        source:
+          description: "controller_seen_by_instances: the address the fleet instances see this controller connect from; instance_url: the address of this instance's fleet URL (the IP literal or its A/AAAA answers)"
+          enum:
+            - controller_seen_by_instances
+            - instance_url
+          type: string
+      required:
+        - addr
+        - source
+      type: object
+    PublicAddrsOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/PublicAddrsOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        addresses:
+          description: The public addresses of this instance npme knows from the fleet; empty when none is known
+          items:
+            $ref: "#/components/schemas/PublicAddrBody"
+          type:
+            - array
+            - "null"
+        private_only:
+          description: "The fleet knows addresses of this instance, but all of them are private (LAN, loopback, CGNAT): it is only reachable in its network"
+          type: boolean
+        role:
+          enum:
+            - "off"
+            - controller
+            - managed
+          type: string
+      required:
+        - role
+        - addresses
+        - private_only
+      type: object
     PublicDayBody:
       additionalProperties: false
       properties:
@@ -15027,6 +15232,49 @@ components:
         - captcha_provider
         - captcha_site_id
         - captcha_grace_minutes
+      type: object
+    UpdateDNSCheckSettingsInputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/UpdateDNSCheckSettingsInputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        cloudflare_credential_ids:
+          description: IDs of DNS credentials with provider cloudflare; empty = no Cloudflare lookups
+          items:
+            type: string
+          maxItems: 10
+          type:
+            - array
+            - "null"
+      required:
+        - cloudflare_credential_ids
+      type: object
+    UpdateDNSCheckSettingsOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/UpdateDNSCheckSettingsOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        cloudflare_credentials:
+          items:
+            $ref: "#/components/schemas/CfLinkBody"
+          type:
+            - array
+            - "null"
+        dry_run:
+          type: boolean
+      required:
+        - cloudflare_credentials
+        - dry_run
       type: object
     UpdateDomainSettingsOutputBody:
       additionalProperties: false
@@ -24099,6 +24347,35 @@ paths:
       summary: Create a host
       tags:
         - hosts
+  /api/v1/hosts/dns-check:
+    post:
+      description: "Read-only (POST only for the body; nothing is changed or audited). Looks up the A and AAAA records of up to 20 domains with the resolver of this instance (3 s per lookup) and compares them with the public addresses of this instance (get-public-addresses plus the addresses sent): points_here, proxied (every record is in Cloudflare's published ranges), elsewhere, resolves (no public address known), none, error or invalid. It also looks up the NS records of each registrable domain: when they are Cloudflare's and a Cloudflare DNS credential is linked (update-dns-check-settings), the zone's records are read through the Cloudflare API (read-only, 10 s), so a proxied record is judged by its origin address. At most 30 checks per minute per user or token (429 rate_limited)."
+      operationId: check-host-dns
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DnsCheckInputBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DnsCheckOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Check where the domains of a host point
+      tags:
+        - hosts
   /api/v1/hosts/{id}:
     delete:
       operationId: delete-host
@@ -26933,6 +27210,65 @@ paths:
       summary: Change the CrowdSec bouncer settings
       tags:
         - crowdsec
+  /api/v1/settings/dns-check:
+    get:
+      description: The Cloudflare DNS credentials linked for the host DNS check. Needs hosts:read.
+      operationId: get-dns-check-settings
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DnsCheckSettingsOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Get the DNS check settings
+      tags:
+        - settings
+    put:
+      description: "Replaces the linked Cloudflare DNS credentials. With a link, the host DNS check asks Cloudflare for the records of zones whose nameservers are Cloudflare's (read-only: GET /zones, GET /zones/{id}/dns_records); the credential's values never leave this instance. Each ID must be a DNS credential with provider cloudflare and an API token or API key (422 invalid_input). Recorded in the audit log as settings.dns_check_updated (names only)."
+      operationId: update-dns-check-settings
+      parameters:
+        - description: Validate without saving
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Validate without saving
+            type: boolean
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateDNSCheckSettingsInputBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UpdateDNSCheckSettingsOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Link Cloudflare credentials for the DNS check
+      tags:
+        - settings
   /api/v1/settings/domains:
     get:
       description: "Needs hosts:read on all hosts. Privacy: the check sends only the registrable domain name (for example example.com) of your hosts, to the public RDAP server of its registry (found through data.iana.org) and to the registrar server the registry refers to. Nothing else is sent. Turn it off in the settings to stop all requests."
@@ -28657,6 +28993,29 @@ paths:
         - bearer: []
         - session: []
       summary: Get the resource history of this instance
+      tags:
+        - system
+  /api/v1/system/public-addresses:
+    get:
+      description: "The addresses a domain must point to so that this instance serves it, as far as npme knows them from the fleet: on a controller the address the instances see it connect from, on a managed instance the address of its fleet URL. npme never asks an outside \"what is my IP\" service, so an instance outside a fleet knows none. Private addresses (LAN, loopback, CGNAT) are left out; private_only says that only such were known. Needs hosts:read."
+      operationId: get-public-addresses
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PublicAddrsOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Get the public addresses of this instance
       tags:
         - system
   /api/v1/system/status:

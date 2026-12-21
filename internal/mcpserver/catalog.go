@@ -84,6 +84,10 @@ var catalog = []catalogEntry{
 	{op: "enable-host"},
 	{op: "disable-host"},
 	{op: "set-host-crowdsec-appsec"},
+	{op: "check-host-dns", body: true},
+	{op: "get-public-addresses"},
+	{op: "get-dns-check-settings"},
+	{op: "update-dns-check-settings", notes: []string{noteReplace}},
 
 	{op: "list-access-lists"},
 	{op: "get-access-list"},
@@ -320,6 +324,7 @@ var openWorld = map[string]bool{
 	"create-dns-credential":     true,
 	"update-dns-credential":     true,
 	"test-dns-credential":       true,
+	"check-host-dns":            true, // DNS lookups and, with a linked credential, the Cloudflare API
 	"test-notification-channel": true,
 	"check-uptime-monitor":      true,
 	"check-site-release":        true,
@@ -342,6 +347,7 @@ var openWorld = map[string]bool{
 // readOnlyPost are POST operations that change nothing (POST only for the body).
 var readOnlyPost = map[string]bool{
 	"post-fleet-live": true,
+	"check-host-dns":  true,
 }
 
 // fleetPath reports whether path is a fleet operation of this instance (/api/v1/fleet or below): the fleet proxy

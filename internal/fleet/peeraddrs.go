@@ -116,3 +116,17 @@ func (m *Member) publishPeerAddrs(last *[]string) {
 	*last = l
 	m.o.OnPeerAddrs(slices.Clone(l))
 }
+
+// SelfURL returns the connect URL of this instance as the controller lists it in the peer list (the URL the controller
+// and the peers dial), "" when this instance is not managed or the peer list does not hold it yet.
+func (m *Member) SelfURL() string {
+	m.ensureLoaded()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, p := range m.peers {
+		if p.HostKey == m.selfFP {
+			return p.URL
+		}
+	}
+	return ""
+}

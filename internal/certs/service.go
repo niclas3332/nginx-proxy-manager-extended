@@ -992,7 +992,8 @@ func (s *Service) GetDNSCredential(ctx context.Context, id string) (DNSCredentia
 }
 
 // DNSCredentialValues returns the unsealed values of the credential. Only for the config export with
-// config:export-secrets; never log them or return them anywhere else.
+// config:export-secrets and the host DNS check (a linked Cloudflare credential, used in process); never log them or
+// return them anywhere else.
 func (s *Service) DNSCredentialValues(ctx context.Context, id string) (map[string]string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

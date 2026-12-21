@@ -213,6 +213,7 @@ func New(d Deps) (http.Handler, huma.API) {
 	registerThreats(h, d)
 	registerSites(h, d)
 	registerSitesSettings(h, d)
+	registerDNSCheck(h, d)
 	registerDomains(h, d)
 	registerApps(h, d)
 	registerGitSources(h, d)

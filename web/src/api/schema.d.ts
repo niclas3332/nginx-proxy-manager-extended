@@ -2340,6 +2340,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/hosts/dns-check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Check where the domains of a host point
+         * @description Read-only (POST only for the body; nothing is changed or audited). Looks up the A and AAAA records of up to 20 domains with the resolver of this instance (3 s per lookup) and compares them with the public addresses of this instance (get-public-addresses plus the addresses sent): points_here, proxied (every record is in Cloudflare's published ranges), elsewhere, resolves (no public address known), none, error or invalid. It also looks up the NS records of each registrable domain: when they are Cloudflare's and a Cloudflare DNS credential is linked (update-dns-check-settings), the zone's records are read through the Cloudflare API (read-only, 10 s), so a proxied record is judged by its origin address. At most 30 checks per minute per user or token (429 rate_limited).
+         */
+        post: operations["check-host-dns"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/hosts/{id}": {
         parameters: {
             query?: never;
@@ -3548,6 +3568,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/settings/dns-check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the DNS check settings
+         * @description The Cloudflare DNS credentials linked for the host DNS check. Needs hosts:read.
+         */
+        get: operations["get-dns-check-settings"];
+        /**
+         * Link Cloudflare credentials for the DNS check
+         * @description Replaces the linked Cloudflare DNS credentials. With a link, the host DNS check asks Cloudflare for the records of zones whose nameservers are Cloudflare's (read-only: GET /zones, GET /zones/{id}/dns_records); the credential's values never leave this instance. Each ID must be a DNS credential with provider cloudflare and an API token or API key (422 invalid_input). Recorded in the audit log as settings.dns_check_updated (names only).
+         */
+        put: operations["update-dns-check-settings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/settings/domains": {
         parameters: {
             query?: never;
@@ -4225,6 +4269,26 @@ export interface paths {
          * @description Minute samples of the last 7 days, averaged per step (1h: 1 minute, 24h: 5 minutes, 7d: 1 hour). 503 analytics_unavailable when analytics storage is off. Needs metrics:read on all resources.
          */
         get: operations["get-system-history"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/system/public-addresses": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the public addresses of this instance
+         * @description The addresses a domain must point to so that this instance serves it, as far as npme knows them from the fleet: on a controller the address the instances see it connect from, on a managed instance the address of its fleet URL. npme never asks an outside "what is my IP" service, so an instance outside a fleet knows none. Private addresses (LAN, loopback, CGNAT) are left out; private_only says that only such were known. Needs hosts:read.
+         */
+        get: operations["get-public-addresses"];
         put?: never;
         post?: never;
         delete?: never;
@@ -6591,6 +6655,13 @@ export interface components {
             /** @description acme only: use the staging CA of Let's Encrypt (certificates are not trusted) */
             staging?: boolean;
         };
+        CfLinkBody: {
+            id: string;
+            /** @description The credential was deleted or is no Cloudflare credential any more; it is skipped */
+            missing: boolean;
+            /** @description Empty when the credential no longer exists */
+            name: string;
+        };
         ChangePasswordInputBody: {
             /**
              * Format: uri
@@ -7475,6 +7546,69 @@ export interface components {
             notes: string[] | null;
             /** @description The effective build plan (overrides applied) */
             plan: components["schemas"]["Plan"];
+        };
+        DnsCheckInputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/DnsCheckInputBody.json
+             */
+            readonly $schema?: string;
+            /** @description More addresses of this instance the caller knows (for example the controller's view of it from list-fleet-instances); private ones are ignored */
+            addresses?: string[] | null;
+            /** @description The domains of the host (a wildcard *.example.com is checked with a random name below it) */
+            domains: string[] | null;
+        };
+        DnsCheckOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/DnsCheckOutputBody.json
+             */
+            readonly $schema?: string;
+            /**
+             * Format: int64
+             * @description How many Cloudflare credentials are linked for the check
+             */
+            cloudflare_links: number;
+            /** @description The public addresses of this instance the check compared with */
+            public_addresses: string[] | null;
+            results: components["schemas"]["DnsCheckResultBody"][] | null;
+        };
+        DnsCheckResultBody: {
+            /** @description The name that was looked up (a random name below a wildcard domain) */
+            checked: string;
+            /** @description Why the linked Cloudflare credentials could not be used for this domain */
+            cloudflare_error?: string;
+            /** @description The Cloudflare API reports a record as proxied */
+            cloudflare_proxied: boolean;
+            domain: string;
+            error?: string;
+            /** @description cloudflare when the zone's NS records are Cloudflare's */
+            nameservers: string;
+            /** @description With points_here: records that do not point here (for example an old AAAA record) */
+            other: string[] | null;
+            /** @description The A/AAAA addresses (with source cloudflare_api: the origin addresses of the zone's records) */
+            records: string[] | null;
+            /** @description Empty for an invalid domain; dns: this instance's resolver; cloudflare_api: the zone's records read with a linked Cloudflare credential */
+            source: string;
+            /**
+             * @description points_here: a record is a public address of this instance; proxied: every record is in Cloudflare's proxy ranges (the origin is not visible in DNS); elsewhere: the records point to other addresses; resolves: records exist but no public address of this instance is known; none: no A or AAAA record; error: the lookup failed; invalid: not a domain name
+             * @enum {string}
+             */
+            verdict: "points_here" | "proxied" | "elsewhere" | "resolves" | "none" | "error" | "invalid";
+            /** @description The registrable domain */
+            zone: string;
+        };
+        DnsCheckSettingsOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/DnsCheckSettingsOutputBody.json
+             */
+            readonly $schema?: string;
+            /** @description DNS credentials (provider cloudflare) the DNS check uses to read the zone's records */
+            cloudflare_credentials: components["schemas"]["CfLinkBody"][] | null;
         };
         DnsCredentialBody: {
             /** @description Result of the last real test: a manual test, the background test after a save, the daily test, or a certificate order with this credential */
@@ -10585,6 +10719,28 @@ export interface components {
             readonly $schema?: string;
             suggestions: components["schemas"]["ProxyProfileSuggestionBody"][] | null;
         };
+        PublicAddrBody: {
+            addr: string;
+            /**
+             * @description controller_seen_by_instances: the address the fleet instances see this controller connect from; instance_url: the address of this instance's fleet URL (the IP literal or its A/AAAA answers)
+             * @enum {string}
+             */
+            source: "controller_seen_by_instances" | "instance_url";
+        };
+        PublicAddrsOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/PublicAddrsOutputBody.json
+             */
+            readonly $schema?: string;
+            /** @description The public addresses of this instance npme knows from the fleet; empty when none is known */
+            addresses: components["schemas"]["PublicAddrBody"][] | null;
+            /** @description The fleet knows addresses of this instance, but all of them are private (LAN, loopback, CGNAT): it is only reachable in its network */
+            private_only: boolean;
+            /** @enum {string} */
+            role: "off" | "controller" | "managed";
+        };
         PublicDayBody: {
             /** @example 2026-12-17 */
             date: string;
@@ -13053,6 +13209,26 @@ export interface components {
             remove_protected: boolean;
             /** @description true when the stored settings could not be read: CrowdSec is off until valid settings are saved; always false after a save */
             stored_invalid: boolean;
+        };
+        UpdateDNSCheckSettingsInputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/UpdateDNSCheckSettingsInputBody.json
+             */
+            readonly $schema?: string;
+            /** @description IDs of DNS credentials with provider cloudflare; empty = no Cloudflare lookups */
+            cloudflare_credential_ids: string[] | null;
+        };
+        UpdateDNSCheckSettingsOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/UpdateDNSCheckSettingsOutputBody.json
+             */
+            readonly $schema?: string;
+            cloudflare_credentials: components["schemas"]["CfLinkBody"][] | null;
+            dry_run: boolean;
         };
         UpdateDomainSettingsOutputBody: {
             /**
@@ -19563,6 +19739,39 @@ export interface operations {
             };
         };
     };
+    "check-host-dns": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DnsCheckInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DnsCheckOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     "get-host": {
         parameters: {
             query?: never;
@@ -22415,6 +22624,71 @@ export interface operations {
             };
         };
     };
+    "get-dns-check-settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DnsCheckSettingsOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "update-dns-check-settings": {
+        parameters: {
+            query?: {
+                /** @description Validate without saving */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateDNSCheckSettingsInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpdateDNSCheckSettingsOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     "get-domain-expiry-settings": {
         parameters: {
             query?: never;
@@ -24127,6 +24401,35 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SystemHistoryOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "get-public-addresses": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PublicAddrsOutputBody"];
                 };
             };
             /** @description Error */
