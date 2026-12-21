@@ -152,7 +152,7 @@ type hostChangeBody struct {
 }
 
 type hostWarningBody struct {
-	Code    string `json:"code" example:"certificate_mismatch" doc:"certificate_mismatch: the certificate does not cover every domain of the host; dns_failed: the host is saved (or deleted), but its DNS records were not (all) changed; dns_zone_unmanaged: no DNS credential used for DNS management on this instance reaches the zone of a domain (the message names the fix)"`
+	Code    string `json:"code" example:"certificate_mismatch" doc:"certificate_mismatch: the certificate does not cover every domain of the host; dns_failed: the host is saved (or deleted), but its DNS records were not (all) changed; dns_zone_unmanaged: no DNS credential used for DNS management on this instance reaches the zone of a domain (the message names the fix); dns_records_kept: records of domains the host no longer has stay (deleting needs certs:delete); dns_records_left: the host was deleted, its DNS records stay"`
 	Message string `json:"message"`
 }
 
@@ -734,7 +734,9 @@ func registerHosts(h huma.API, d Deps) {
 		Path:        "/api/v1/hosts/{id}",
 		Summary:     "Delete a host",
 		Description: "With delete_dns_records=true npme also deletes the DNS records it created for the host (dry_run: lists them in dns). " +
-			"A DNS failure does not undo the delete: the answer has the warning dns_failed.",
+			"A DNS failure does not undo the delete: the answer has the warning dns_failed. Without delete_dns_records, a caller with " +
+			"certs:read on all resources gets the warning dns_records_left when npme keeps DNS records for the host (they keep pointing " +
+			"at this instance's address).",
 		Tags: []string{"hosts"},
 	}, OpMeta{Scope: authz.ScopeHostsDelete}, func(ctx context.Context, in *deleteHostInput) (*hostChangeOutput, error) {
 		p, _ := authz.FromContext(ctx)
@@ -768,6 +770,8 @@ func registerHosts(h huma.API, d Deps) {
 		body := hostChange(ctx, res)
 		if in.DeleteDNSRecords {
 			body.DNS, body.Warnings = hostDNSDelete(ctx, d, in.ip, in.ID, in.DryRun)
+		} else if w := hostDNSLeft(ctx, d, in.ID); w != nil {
+			body.Warnings = append(body.Warnings, *w)
 		}
 		return &hostChangeOutput{Status: http.StatusOK, Body: body}, nil
 	})

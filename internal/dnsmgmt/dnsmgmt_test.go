@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/certs"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
@@ -217,5 +218,69 @@ func TestWriteLimit(t *testing.T) {
 	svc := New(Options{})
 	if !svc.take(30) || svc.take(1) {
 		t.Fatal("30 writes per minute")
+	}
+}
+
+// A caller without the right to delete records: prune keeps the stale records (action keep) and replace is ignored.
+// A wildcard tunnel record one level up is not shadowed without replace.
+func TestSyncHostDenyDeleteAndWildcardTunnel(t *testing.T) {
+	storetest.ForEachDialect(t, func(t *testing.T, s *store.Store) {
+		ctx := context.Background()
+		svc, dns := newTest(t, s)
+		dns.recs["wtun"] = Record{ID: "wtun", Type: "CNAME", Name: "*.apps.example.com", Content: "abc.cfargotunnel.com", Proxied: true}
+		in := HostSync{HostID: "h1", Prune: true, DenyDelete: true, Records: []HostRecordInput{
+			{Domain: "shop.example.com", Content: "192.0.2.50", Replace: true},
+			{Domain: "app.apps.example.com", Content: "192.0.2.50"},
+		}}
+		plan, err := svc.SyncHost(ctx, Actor{}, in, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []string{"skip:foreign", "skip:tunnel", "keep:delete_not_allowed"}
+		if len(plan) != len(want) {
+			t.Fatalf("plan = %+v", plan)
+		}
+		for i, ch := range plan {
+			if got := ch.Action + ":" + ch.Reason; got != want[i] {
+				t.Errorf("plan[%d] = %s, want %s", i, got, want[i])
+			}
+		}
+		if dns.writes != 0 {
+			t.Fatalf("%d writes, want none", dns.writes)
+		}
+		if _, ok := dns.recs["mine"]; !ok {
+			t.Fatal("stale record deleted without the right to delete")
+		}
+		// with replace the host may take the name from the wildcard tunnel (the tunnel record itself stays)
+		in = HostSync{HostID: "h1", Records: []HostRecordInput{{Domain: "app.apps.example.com", Content: "192.0.2.50", Replace: true}}}
+		plan, err = svc.SyncHost(ctx, Actor{}, in, false)
+		if err != nil || plan[0].Action != ActionCreate {
+			t.Fatalf("replace under a wildcard tunnel = %+v, %v", plan, err)
+		}
+		if _, ok := dns.recs["wtun"]; !ok {
+			t.Fatal("tunnel record changed")
+		}
+	})
+}
+
+func TestManagedMarker(t *testing.T) {
+	for comment, want := range map[string]bool{
+		"npme": true, HostComment("local", "h1"): true, "npme: old box": false, "npme:": false, "npme:a:b:c": false, "by hand": false,
+	} {
+		if got := (Record{Comment: comment}).Managed(); got != want {
+			t.Errorf("Managed(%q) = %v, want %v", comment, got, want)
+		}
+	}
+}
+
+func TestWriteLimitPerCaller(t *testing.T) {
+	svc := New(Options{})
+	one := Actor{Principal: authz.Principal{Kind: authz.PrincipalToken, TokenID: "t1", RootTokenID: "t1"}}
+	two := Actor{Principal: authz.Principal{Kind: authz.PrincipalToken, TokenID: "t2", RootTokenID: "t2"}}
+	if !svc.takeFor(one, 20) || svc.takeFor(one, 1) {
+		t.Fatal("20 writes per minute per caller")
+	}
+	if !svc.takeFor(two, 10) || svc.takeFor(two, 1) {
+		t.Fatal("30 writes per minute per instance")
 	}
 }

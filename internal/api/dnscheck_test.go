@@ -27,7 +27,9 @@ func TestCheckHostDNS(t *testing.T) {
 	dnsCheckResolver = apiFakeResolver{"here.example.com": "192.0.2.10", "away.example.com": "198.51.100.7"}
 	t.Cleanup(func() { dnsCheckResolver = old })
 	f := newFixture(t)
-	auth := map[string]string{"Authorization": "Bearer " + f.token(t, authz.ScopeHostsRead)}
+	// any domain (not only those of existing hosts) needs hosts:write on all hosts (security review I2)
+	auth := tokenWith(t, f, authz.Grant{Scope: authz.ScopeHostsRead, Kind: authz.KindAll, ID: "*"},
+		authz.Grant{Scope: authz.ScopeHostsWrite, Kind: authz.KindAll, ID: "*"})
 
 	rec := f.do("GET", "/api/v1/hosts/dns-check?domains=here.example.com,away.example.com,new.example.com&addresses=192.0.2.10,10.0.0.1", "", auth, "")
 	if rec.Code != 200 {

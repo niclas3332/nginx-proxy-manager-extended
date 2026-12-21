@@ -17,14 +17,17 @@ const (
 	ActionUnchanged = "unchanged"
 	ActionDelete    = "delete"
 	ActionSkip      = "skip"
+	// ActionKeep: a record of the host that is no longer wanted stays, because the caller may not delete records.
+	ActionKeep = "keep"
 )
 
 // Reasons of a skipped host record.
 const (
-	ReasonNoZone    = "no_zone"    // no zone of a credential used for DNS management holds the domain
-	ReasonTunnel    = "tunnel"     // the name is served by a Cloudflare Tunnel
-	ReasonForeign   = "foreign"    // a record npme did not create is in the way (send replace to update it)
-	ReasonOtherHost = "other_host" // the record of another npme host is in the way (send replace to take it over)
+	ReasonNoZone    = "no_zone"            // no zone of a credential used for DNS management holds the domain
+	ReasonTunnel    = "tunnel"             // the name is served by a Cloudflare Tunnel
+	ReasonForeign   = "foreign"            // a record npme did not create is in the way (send replace to update it)
+	ReasonOtherHost = "other_host"         // the record of another npme host is in the way (send replace to take it over)
+	ReasonNoDelete  = "delete_not_allowed" // keep: the caller may not delete DNS records (certs:delete)
 )
 
 // HostRecordInput is one wanted record of a host: the domain points at Content (an IPv4 address = A record, an IPv6
@@ -38,10 +41,13 @@ type HostRecordInput struct {
 
 // HostSync is the wanted DNS state of a host. Instance is the fleet ID of the instance that serves the host
 // ("local" = this one); it goes into the record comment. Prune deletes the host's records that are no longer wanted.
+// DenyDelete is set for a caller who may not delete DNS records: Prune keeps the stale records (action keep) and
+// Replace is ignored (the record in the way is skipped), because taking over a record removes the one that was there.
 type HostSync struct {
 	HostID, Instance string
 	Records          []HostRecordInput
 	Prune            bool
+	DenyDelete       bool
 }
 
 // HostChange is what the sync does (or did) for one record.
@@ -65,6 +71,19 @@ func validRef(s string) bool {
 		}
 	}
 	return true
+}
+
+// wildcardOf is the wildcard name one level above domain ("*.example.com" for "app.example.com"); "" for a wildcard
+// domain or a name without a parent.
+func wildcardOf(domain string) string {
+	if strings.HasPrefix(domain, "*.") {
+		return ""
+	}
+	i := strings.IndexByte(domain, '.')
+	if i <= 0 || !strings.Contains(domain[i+1:], ".") {
+		return ""
+	}
+	return "*" + domain[i:]
 }
 
 func (s *Service) hostOwns(r Record, hostID string) bool {
@@ -183,6 +202,18 @@ func (s *Service) SyncHost(ctx context.Context, a Actor, in HostSync, dryRun boo
 				blockers = append(blockers, r)
 			}
 		}
+		if !tunnel && own == nil && len(blockers) == 0 && !it.Replace {
+			// a wildcard tunnel record one level up serves the name: a record here would take it from the tunnel
+			if wc := wildcardOf(domain); wc != "" {
+				for _, r := range byZone[z.ID] {
+					if normName(r.Name) == wc && r.Tunnel() {
+						tunnel = true
+						blockers = []Record{r}
+						break
+					}
+				}
+			}
+		}
 		next := Record{Type: typ, Name: domain, Content: content, TTL: 1, Proxied: it.Proxied,
 			Comment: HostComment(in.Instance, in.HostID)}
 		switch {
@@ -206,7 +237,7 @@ func (s *Service) SyncHost(ctx context.Context, a Actor, in HostSync, dryRun boo
 		case len(blockers) == 0:
 			ch.Action, ch.Record = ActionCreate, next
 			steps = append(steps, step{ch: ch, z: z, next: next})
-		case it.Replace:
+		case it.Replace && !in.DenyDelete:
 			upd := blockers[0]
 			upd.Type, upd.Content, upd.TTL, upd.Comment = typ, content, 1, next.Comment
 			if !it.KeepProxied {
@@ -236,8 +267,11 @@ func (s *Service) SyncHost(ctx context.Context, a Actor, in HostSync, dryRun boo
 				continue
 			}
 			zi := r.Zone
-			steps = append(steps, step{ch: HostChange{Domain: normName(r.Name), Type: r.Type, Action: ActionDelete, Zone: &zi, Record: r.Record},
-				z: zones[r.Zone.ID]})
+			ch := HostChange{Domain: normName(r.Name), Type: r.Type, Action: ActionDelete, Zone: &zi, Record: r.Record}
+			if in.DenyDelete {
+				ch.Action, ch.Reason = ActionKeep, ReasonNoDelete
+			}
+			steps = append(steps, step{ch: ch, z: zones[r.Zone.ID]})
 		}
 	}
 
@@ -253,7 +287,7 @@ func (s *Service) SyncHost(ctx context.Context, a Actor, in HostSync, dryRun boo
 	if dryRun || writes == 0 {
 		return out, nil
 	}
-	if !s.take(writes) {
+	if !s.takeFor(a, writes) {
 		return nil, ErrRateLimited
 	}
 	for i, st := range steps {
@@ -338,7 +372,7 @@ func (s *Service) DeleteHostRecords(ctx context.Context, a Actor, hostID string,
 	if dryRun || len(del) == 0 {
 		return del, nil
 	}
-	if !s.take(len(del)) {
+	if !s.takeFor(a, len(del)) {
 		return nil, ErrRateLimited
 	}
 	for i, r := range del {

@@ -35,6 +35,10 @@ const dnsCheckPerMinute = 30
 // dnsCheckResolver is the resolver of the DNS check and the public-address lookup (tests replace it).
 var dnsCheckResolver dnscheck.Resolver
 
+// dnsCheckZones keeps the Cloudflare zone lookups of the DNS check across requests (per credential: found zones
+// 10 minutes, misses 1 minute).
+var dnsCheckZones = dnscheck.NewZoneCache(nil)
+
 type dnsCheckDoc struct {
 	CloudflareCredentialIDs []string `json:"cloudflare_credential_ids"`
 }
@@ -109,8 +113,8 @@ type dnsCheckInput struct {
 type dnsCheckResultBody struct {
 	Domain            string   `json:"domain"`
 	Checked           string   `json:"checked" doc:"The name that was looked up (a random name below a wildcard domain)"`
-	Verdict           string   `json:"verdict" enum:"points_here,proxied,elsewhere,resolves,none,error,invalid" doc:"points_here: a record is a public address of this instance; proxied: every record is in Cloudflare's proxy ranges (the origin is not visible in DNS); elsewhere: the records point to other addresses; resolves: records exist but no public address of this instance is known; none: no A or AAAA record; error: the lookup failed; invalid: not a domain name"`
-	Records           []string `json:"records" doc:"The A/AAAA addresses (with source cloudflare_api: the origin addresses of the zone's records)"`
+	Verdict           string   `json:"verdict" enum:"points_here,proxied,elsewhere,resolves,none,error,invalid,private,not_allowed" doc:"points_here: a record is a public address of this instance; proxied: every record is in Cloudflare's proxy ranges (the origin is not visible in DNS); elsewhere: the records point to other addresses; resolves: records exist but no public address of this instance is known; none: no A or AAAA record; error: the lookup failed; invalid: not a domain name; private: the domain resolves only to private addresses (LAN, loopback, CGNAT), which are shown only to callers with hosts:write on all hosts; not_allowed: the caller may check only domains of hosts it can read (other domains need hosts:write on all hosts)"`
+	Records           []string `json:"records" doc:"The A/AAAA addresses (with source cloudflare_api: the origin addresses of the zone's records). Private addresses only for callers with hosts:write on all hosts"`
 	Other             []string `json:"other" doc:"With points_here: records that do not point here (for example an old AAAA record)"`
 	Error             string   `json:"error,omitempty"`
 	Zone              string   `json:"zone" doc:"The zone of the domain: the longest label suffix with NS records (a delegated sub-zone such as dev.example.com wins), else the registrable domain"`
@@ -190,11 +194,67 @@ func cfLinks(ctx context.Context, d Deps, ids []string) ([]cfLinkBody, error) {
 	return out, nil
 }
 
-// cfClients returns API clients of the linked credentials that exist and hold a login. Values stay in this process.
-func cfClients(ctx context.Context, d Deps, ids []string) []*cfapi.Client {
+// checkableDomains reports per domain whether the caller may check it: every domain with hosts:write on all hosts
+// (the form of a new host), else only the domains of hosts the caller can read.
+func checkableDomains(ctx context.Context, d Deps, p authz.Principal, domains []string, writeAll bool) ([]bool, error) {
+	out := make([]bool, len(domains))
+	if writeAll {
+		for i := range out {
+			out[i] = true
+		}
+		return out, nil
+	}
+	norm := func(s string) string { return strings.ToLower(strings.TrimSuffix(strings.TrimSpace(s), ".")) }
+	mine := map[string]bool{}
+	if d.Proxy != nil {
+		all, err := d.Proxy.ListHosts(ctx)
+		if err != nil {
+			return nil, proxyError(ctx, d.Log, err, "host_not_found")
+		}
+		for _, h := range all {
+			if p.Can(authz.ScopeHostsRead, authz.KindHost, h.ID) {
+				for _, dom := range h.Domains {
+					mine[norm(dom)] = true
+				}
+			}
+		}
+	}
+	for i, dom := range domains {
+		out[i] = mine[norm(dom)]
+	}
+	return out, nil
+}
+
+// hidePrivate drops the private addresses of a result (LAN, loopback, CGNAT): a domain whose records are all private
+// gets the verdict private without addresses.
+func hidePrivate(r *dnscheck.Result) {
+	pub := func(list []string) ([]string, bool) {
+		var out []string
+		hid := false
+		for _, s := range list {
+			if a, err := netip.ParseAddr(s); err == nil && !dnscheck.Public(a) {
+				hid = true
+				continue
+			}
+			out = append(out, s)
+		}
+		return out, hid
+	}
+	var hid bool
+	r.Records, hid = pub(r.Records)
+	r.Other, _ = pub(r.Other)
+	if hid && len(r.Records) == 0 {
+		r.Verdict = "private"
+	}
+}
+
+// cfClients returns API clients of the linked credentials that exist and hold a login, with their IDs. Values stay
+// in this process.
+func cfClients(ctx context.Context, d Deps, ids []string) ([]string, []*cfapi.Client) {
 	var out []*cfapi.Client
+	var outIDs []string
 	if d.Certs == nil {
-		return nil
+		return nil, nil
 	}
 	for _, id := range ids {
 		c, err := d.Certs.GetDNSCredential(ctx, id)
@@ -207,9 +267,10 @@ func cfClients(ctx context.Context, d Deps, ids []string) []*cfapi.Client {
 		}
 		if cl, err := cfapi.New(vals); err == nil {
 			out = append(out, cl)
+			outIDs = append(outIDs, id)
 		}
 	}
-	return out
+	return outIDs, out
 }
 
 func registerDNSCheck(h huma.API, d Deps) {
@@ -248,9 +309,12 @@ func registerDNSCheck(h huma.API, d Deps) {
 			"with the resolver of this instance (3 s per lookup) and compares them with the public addresses of this instance " +
 			"(get-public-addresses plus the addresses sent): points_here, proxied (every record is in Cloudflare's published ranges), " +
 			"elsewhere, resolves (no public address known), none, error or invalid. It also looks up the NS records of each registrable domain: " +
-			"when they are Cloudflare's and a Cloudflare DNS credential is linked (update-dns-check-settings), the zone's records are read " +
-			"through the Cloudflare API (read-only, 10 s), so a proxied record is judged by its origin address. " +
-			"At most 30 checks per minute per user or token (429 rate_limited).",
+			"when they are Cloudflare's, a Cloudflare DNS credential is linked (update-dns-check-settings) and the caller has certs:read on " +
+			"all resources, the zone's records are read through the Cloudflare API (read-only, 10 s, at most 40 Cloudflare calls per check, " +
+			"zone lookups cached 10 minutes), so a proxied record is judged by its origin address. " +
+			"A caller with hosts:write on all hosts may check any domain and sees private answers; others may check only the domains " +
+			"of hosts they can read (verdict not_allowed for the rest) and get the verdict private without the addresses for a domain " +
+			"that resolves only to private addresses. At most 30 checks per minute per user or token (429 rate_limited).",
 	}, OpMeta{Scope: read}, func(ctx context.Context, in *dnsCheckInput) (*dnsCheckOutput, error) {
 		for i, v := range in.Domains {
 			if len(v) > 253 {
@@ -268,28 +332,54 @@ func registerDNSCheck(h huma.API, d Deps) {
 				Err(http.StatusTooManyRequests, "rate_limited", "At most 30 DNS checks per minute.", "Wait a minute and try again."),
 				http.Header{"Retry-After": {"60"}})
 		}
+		writeAll := p.Can(authz.ScopeHostsWrite, authz.KindHost, "*")
+		allowed, err := checkableDomains(ctx, d, p, in.Domains, writeAll)
+		if err != nil {
+			return nil, err
+		}
 		_, own := ownAddrs(ctx, d)
 		here := slices.Clone(in.Addresses)
 		for _, a := range own {
 			here = append(here, a.Addr)
 		}
 		here = dnscheck.PublicOnly(here)
-		doc, err := loadDNSCheckDoc(ctx, d)
-		if err != nil {
-			d.Log.Error("dns check: read settings", "error", err)
-		}
 		c := &dnscheck.Checker{Resolver: dnsCheckResolver}
-		if clients := cfClients(ctx, d, doc.CloudflareCredentialIDs); len(clients) > 0 {
-			c.Cloudflare = &dnscheck.Cloudflare{Clients: clients}
+		links := 0
+		if p.Can(authz.ScopeCertsRead, authz.KindAll, "*") {
+			doc, err := loadDNSCheckDoc(ctx, d)
+			if err != nil {
+				d.Log.Error("dns check: read settings", "error", err)
+			}
+			links = len(doc.CloudflareCredentialIDs)
+			if ids, clients := cfClients(ctx, d, doc.CloudflareCredentialIDs); len(clients) > 0 {
+				c.Cloudflare = &dnscheck.Cloudflare{Clients: clients, IDs: ids, Cache: dnsCheckZones}
+			}
+		}
+		var domains []string
+		for i, dom := range in.Domains {
+			if allowed[i] {
+				domains = append(domains, dom)
+			}
 		}
 		cctx, cancel := context.WithTimeout(ctx, 25*time.Second)
 		defer cancel()
-		res := c.Check(cctx, in.Domains, here)
+		res := c.Check(cctx, domains, here)
 		out := &dnsCheckOutput{}
 		out.Body.PublicAddresses = orEmpty(here)
-		out.Body.CloudflareLinks = len(doc.CloudflareCredentialIDs)
-		out.Body.Results = make([]dnsCheckResultBody, len(res))
-		for i, r := range res {
+		out.Body.CloudflareLinks = links
+		out.Body.Results = make([]dnsCheckResultBody, len(in.Domains))
+		j := 0
+		for i, dom := range in.Domains {
+			if !allowed[i] {
+				out.Body.Results[i] = dnsCheckResultBody{Domain: dom, Verdict: "not_allowed", Records: []string{}, Other: []string{},
+					Error: "You may check only the domains of hosts you can read; other domains need hosts:write on all hosts."}
+				continue
+			}
+			r := res[j]
+			j++
+			if !writeAll {
+				hidePrivate(&r)
+			}
 			out.Body.Results[i] = dnsCheckResultBody{
 				Domain: r.Domain, Checked: r.Checked, Verdict: r.Verdict, Records: orEmpty(r.Records), Other: orEmpty(r.Other),
 				Error: r.Error, Zone: r.Zone, Nameservers: r.Nameservers, Source: r.Source,
@@ -302,8 +392,11 @@ func registerDNSCheck(h huma.API, d Deps) {
 	Register(h, huma.Operation{
 		OperationID: "get-dns-check-settings", Method: http.MethodGet, Path: "/api/v1/settings/dns-check",
 		Summary: "Get the DNS check settings", Tags: []string{"settings"},
-		Description: "The Cloudflare DNS credentials linked for the host DNS check. Needs hosts:read.",
-	}, OpMeta{Scope: read}, func(ctx context.Context, _ *struct{}) (*dnsCheckSettingsOutput, error) {
+		Description: "The Cloudflare DNS credentials linked for the host DNS check. Needs certs:read on all resources.",
+	}, OpMeta{Scope: authz.ScopeCertsRead}, func(ctx context.Context, _ *struct{}) (*dnsCheckSettingsOutput, error) {
+		if err := requireGlobal(ctx, authz.ScopeCertsRead); err != nil {
+			return nil, err
+		}
 		doc, err := loadDNSCheckDoc(ctx, d)
 		if err != nil {
 			d.Log.Error("dns check: read settings", "error", err)
@@ -326,7 +419,9 @@ func registerDNSCheck(h huma.API, d Deps) {
 			"of zones whose nameservers are Cloudflare's (read-only: GET /zones, GET /zones/{id}/dns_records); the credential's values " +
 			"never leave this instance. The same links are the credentials used for DNS management (set-dns-credential-management, " +
 			"DNS page). Each ID must be a DNS credential with provider cloudflare and an API token or API key " +
-			"(422 invalid_input). Recorded in the audit log as settings.dns_check_updated (names only).",
+			"(422 invalid_input). Needs settings:write and, because a link turns on DNS management, certs:write on all resources " +
+			"(only settings:write to unlink every credential). A newly linked credential must list its zones (502 dns_provider_error). " +
+			"Recorded in the audit log as settings.dns_check_updated (names only).",
 	}, OpMeta{Scope: authz.ScopeSettingsWrite}, func(ctx context.Context, in *updateDNSCheckSettingsInput) (*updateDNSCheckSettingsOutput, error) {
 		if err := requireGlobal(ctx, authz.ScopeSettingsWrite); err != nil {
 			return nil, err
@@ -359,15 +454,27 @@ func registerDNSCheck(h huma.API, d Deps) {
 			}
 			names = append(names, l.Name)
 		}
+		if len(ids) > 0 {
+			if err := requireGlobal(ctx, authz.ScopeCertsWrite); err != nil {
+				return nil, err
+			}
+		}
 		out := &updateDNSCheckSettingsOutput{}
 		out.Body.CloudflareCredentials, out.Body.DryRun = links, in.DryRun
+		if d.DNS != nil {
+			// one code path with set-dns-credential-management: same lock, provider check and zone cache reset
+			if err := d.DNS.ReplaceLinked(ctx, orEmpty(ids), in.DryRun); err != nil {
+				return nil, dnsError(ctx, d.Log, err)
+			}
+		} else if !in.DryRun {
+			b, _ := json.Marshal(dnsCheckDoc{CloudflareCredentialIDs: orEmpty(ids)})
+			if err := d.Store.KVSet(ctx, dnsCheckKey, string(b)); err != nil {
+				d.Log.Error("dns check: store settings", "error", err)
+				return nil, internalError()
+			}
+		}
 		if in.DryRun {
 			return out, nil
-		}
-		b, _ := json.Marshal(dnsCheckDoc{CloudflareCredentialIDs: orEmpty(ids)})
-		if err := d.Store.KVSet(ctx, dnsCheckKey, string(b)); err != nil {
-			d.Log.Error("dns check: store settings", "error", err)
-			return nil, internalError()
 		}
 		if d.Audit != nil {
 			p, _ := authz.FromContext(ctx)

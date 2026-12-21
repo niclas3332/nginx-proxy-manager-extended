@@ -111,7 +111,9 @@ func normalize(zone string, in RecordInput) (RecordInput, error) {
 }
 
 // find returns the zone and the record with this ID.
-func (s *Service) find(ctx context.Context, zoneID, recordID string) (linkedZone, Record, error) {
+// A real change reads the zone fresh (it decides on the record as it is now); a dry run uses the cached records, so
+// dry runs cost no extra provider calls.
+func (s *Service) find(ctx context.Context, zoneID, recordID string, dryRun bool) (linkedZone, Record, error) {
 	v, err := s.load(ctx)
 	if err != nil {
 		return linkedZone{}, Record{}, err
@@ -120,8 +122,9 @@ func (s *Service) find(ctx context.Context, zoneID, recordID string) (linkedZone
 	if !ok {
 		return linkedZone{}, Record{}, ErrZoneNotFound
 	}
-	// a fresh read: a change decides on the record as it is now
-	s.changed(z.ID)
+	if !dryRun {
+		s.changed(z.ID)
+	}
 	recs, err := s.recordsOf(ctx, z)
 	if err != nil {
 		return linkedZone{}, Record{}, err
@@ -171,7 +174,7 @@ func (s *Service) CreateRecord(ctx context.Context, a Actor, zoneID string, in R
 	if dryRun {
 		return ZoneRecord{Record: r, Zone: z.ZoneInfo}, nil
 	}
-	if !s.take(1) {
+	if !s.takeFor(a, 1) {
 		return ZoneRecord{}, ErrRateLimited
 	}
 	out, err := z.p.CreateRecord(ctx, z.ID, r)
@@ -186,7 +189,7 @@ func (s *Service) CreateRecord(ctx context.Context, a Actor, zoneID string, in R
 // UpdateRecord replaces type, name, content, TTL and proxied of a record; its comment stays. A record npme did not
 // create needs confirm; a tunnel record is never changed.
 func (s *Service) UpdateRecord(ctx context.Context, a Actor, zoneID, recordID string, in RecordInput, confirm, dryRun bool) (ZoneRecord, error) {
-	z, cur, err := s.find(ctx, zoneID, recordID)
+	z, cur, err := s.find(ctx, zoneID, recordID, dryRun)
 	if err != nil {
 		return ZoneRecord{}, err
 	}
@@ -201,7 +204,7 @@ func (s *Service) UpdateRecord(ctx context.Context, a Actor, zoneID, recordID st
 	if dryRun {
 		return ZoneRecord{Record: next, Zone: z.ZoneInfo}, nil
 	}
-	if !s.take(1) {
+	if !s.takeFor(a, 1) {
 		return ZoneRecord{}, ErrRateLimited
 	}
 	out, err := z.p.UpdateRecord(ctx, z.ID, next, false)
@@ -219,7 +222,7 @@ func (s *Service) UpdateRecord(ctx context.Context, a Actor, zoneID, recordID st
 
 // DeleteRecord removes a record (a record npme did not create only with confirm, a tunnel record never).
 func (s *Service) DeleteRecord(ctx context.Context, a Actor, zoneID, recordID string, confirm, dryRun bool) (ZoneRecord, error) {
-	z, cur, err := s.find(ctx, zoneID, recordID)
+	z, cur, err := s.find(ctx, zoneID, recordID, dryRun)
 	if err != nil {
 		return ZoneRecord{}, err
 	}
@@ -229,7 +232,7 @@ func (s *Service) DeleteRecord(ctx context.Context, a Actor, zoneID, recordID st
 	if dryRun {
 		return ZoneRecord{Record: cur, Zone: z.ZoneInfo}, nil
 	}
-	if !s.take(1) {
+	if !s.takeFor(a, 1) {
 		return ZoneRecord{}, ErrRateLimited
 	}
 	err = z.p.DeleteRecord(ctx, z.ID, cur.ID)
@@ -244,7 +247,7 @@ func (s *Service) DeleteRecord(ctx context.Context, a Actor, zoneID, recordID st
 // SetProxied turns Cloudflare's proxy of an A, AAAA or CNAME record on or off (a record npme did not create only
 // with confirm, a tunnel record never).
 func (s *Service) SetProxied(ctx context.Context, a Actor, zoneID, recordID string, proxied, confirm, dryRun bool) (ZoneRecord, error) {
-	z, cur, err := s.find(ctx, zoneID, recordID)
+	z, cur, err := s.find(ctx, zoneID, recordID, dryRun)
 	if err != nil {
 		return ZoneRecord{}, err
 	}
@@ -259,7 +262,7 @@ func (s *Service) SetProxied(ctx context.Context, a Actor, zoneID, recordID stri
 	if dryRun || cur.Proxied == proxied {
 		return ZoneRecord{Record: next, Zone: z.ZoneInfo}, nil
 	}
-	if !s.take(1) {
+	if !s.takeFor(a, 1) {
 		return ZoneRecord{}, ErrRateLimited
 	}
 	out, err := z.p.SetProxied(ctx, z.ID, cur.ID, proxied)

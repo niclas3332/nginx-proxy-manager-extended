@@ -34,6 +34,9 @@ var (
 	ErrUnreachable = errors.New("the Cloudflare API did not answer")
 	ErrAnswer      = errors.New("the Cloudflare API sent an answer npme cannot read")
 	ErrNotFound    = errors.New("Cloudflare does not know this zone or record, or the credential cannot see it")
+	// ErrTooManyZones / ErrTooManyRecords: the list is longer than npme reads (a cut list would hide records).
+	ErrTooManyZones   = errors.New("the credential can see more than 1000 zones; npme reads at most 1000")
+	ErrTooManyRecords = errors.New("the zone has more than 2000 records ; npme reads at most 2000")
 )
 
 // Client calls the Cloudflare API with one credential.
@@ -210,6 +213,9 @@ func (c *Client) ListZones(ctx context.Context) ([]Zone, error) {
 		if env.ResultInfo == nil || page >= env.ResultInfo.TotalPages {
 			break
 		}
+		if page == 20 {
+			return nil, ErrTooManyZones
+		}
 	}
 	return all, nil
 }
@@ -270,6 +276,9 @@ func (c *Client) ListRecords(ctx context.Context, zoneID, name string) ([]Record
 		}
 		if env.ResultInfo == nil || page >= env.ResultInfo.TotalPages {
 			break
+		}
+		if page == 20 {
+			return nil, ErrTooManyRecords
 		}
 	}
 	return all, nil

@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/cfapi"
@@ -142,5 +143,49 @@ func TestCheckSubZone(t *testing.T) {
 	g := c.Check(context.Background(), []string{"app.dev.example.com"}, []string{"192.0.2.10"})[0]
 	if g.Zone != "dev.example.com" || g.Nameservers != "cloudflare" || g.Source != "cloudflare_api" || g.Verdict != PointsHere {
 		t.Errorf("sub-zone: %+v", g)
+	}
+}
+
+// Zone lookups are cached per credential across checks, and one check makes at most MaxCalls Cloudflare calls.
+func TestCheckCloudflareCacheAndBudget(t *testing.T) {
+	var zoneCalls, recordCalls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/zones":
+			zoneCalls.Add(1)
+			_, _ = w.Write([]byte(`{"success":true,"result":[{"id":"z1","name":"example.net"}]}`))
+		default:
+			recordCalls.Add(1)
+			_, _ = w.Write([]byte(`{"success":true,"result":[{"type":"A","name":"a.example.net","content":"192.0.2.10"}]}`))
+		}
+	}))
+	defer srv.Close()
+	cl, _ := cfapi.New(map[string]string{"CF_DNS_API_TOKEN": "tok"}, cfapi.WithBaseURL(srv.URL))
+	r := fakeResolver{ns: map[string][]string{"example.net": {"ana.ns.cloudflare.com"}}}
+	cache := NewZoneCache(nil)
+	check := func(domains ...string) []Result {
+		c := &Checker{Resolver: r, Cloudflare: &Cloudflare{Clients: []*cfapi.Client{cl}, IDs: []string{"cred1"}, Cache: cache, MaxCalls: 3}}
+		return c.Check(context.Background(), domains, []string{"192.0.2.10"})
+	}
+	if g := check("a.example.net")[0]; g.Source != "cloudflare_api" {
+		t.Fatalf("first check: %+v", g)
+	}
+	if zoneCalls.Load() != 1 {
+		t.Fatalf("zone calls = %d, want 1 (the NS zone only, no label walk)", zoneCalls.Load())
+	}
+	check("a.example.net")
+	if zoneCalls.Load() != 1 {
+		t.Errorf("zone calls = %d after a second check, want 1 (cached)", zoneCalls.Load())
+	}
+	recordCalls.Store(0)
+	got := check("a.example.net", "b.example.net", "c.example.net", "d.example.net", "e.example.net")
+	budget := 0
+	for _, g := range got {
+		if strings.Contains(g.CloudflareError, "too many Cloudflare lookups") {
+			budget++
+		}
+	}
+	if recordCalls.Load() > 3 || budget == 0 {
+		t.Errorf("record calls %d, budget errors %d: want at most 3 calls and the rest refused", recordCalls.Load(), budget)
 	}
 }

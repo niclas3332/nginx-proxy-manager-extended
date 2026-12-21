@@ -21,7 +21,7 @@ const dnsAbout = " DNS management uses the DNS credentials with \"Use for DNS ma
 	"npme marks the records it creates in the record comment (npme, or npme:<instance>:<host id> for a host) and changes " +
 	"other records only with confirm=true; records of a Cloudflare Tunnel (CNAME to *.cfargotunnel.com) are never changed (409 dns_record_protected)."
 
-const dnsWriteLimit = " At most 30 record changes per minute on this instance (429 rate_limited)."
+const dnsWriteLimit = " At most 20 record changes per minute per user or token and 30 per instance (429 rate_limited)."
 
 func dnsUnavailable() error {
 	return Err(http.StatusServiceUnavailable, "dns_unavailable", "DNS management is not available.", "Try again later.")
@@ -49,7 +49,7 @@ func dnsError(ctx context.Context, log *slog.Logger, err error) error {
 		return Err(http.StatusNotFound, "dns_record_not_found", err.Error(), "List the records again; it may have been deleted at the provider.")
 	case errors.Is(err, dnsmgmt.ErrRateLimited):
 		return huma.ErrorWithHeaders(Err(http.StatusTooManyRequests, "rate_limited",
-			"Too many DNS record changes: at most 30 per minute.", "Wait a minute and try again."),
+			"Too many DNS record changes: at most 20 per minute per user or token, 30 per instance.", "Wait a minute and try again."),
 			http.Header{"Retry-After": {"60"}})
 	case errors.Is(err, dnsmgmt.ErrUnsupported):
 		return Err(http.StatusUnprocessableEntity, "invalid_input", err.Error(), "Use a DNS credential with provider cloudflare.")
@@ -244,8 +244,8 @@ type syncHostDNSInput struct {
 type dnsHostChangeBody struct {
 	Domain    string          `json:"domain"`
 	Type      string          `json:"type"`
-	Action    string          `json:"action" enum:"create,update,unchanged,delete,skip"`
-	Reason    string          `json:"reason,omitempty" enum:"no_zone,tunnel,foreign,other_host" doc:"skip: no_zone = no zone of a credential used for DNS management holds the domain; tunnel = served by a Cloudflare Tunnel, npme leaves it alone; foreign / other_host = a record npme did not create or another host's record is in the way (send replace=true to update it)"`
+	Action    string          `json:"action" enum:"create,update,unchanged,delete,skip,keep" doc:"keep: a record of a domain the host no longer has stays, because the caller may not delete DNS records"`
+	Reason    string          `json:"reason,omitempty" enum:"no_zone,tunnel,foreign,other_host,delete_not_allowed" doc:"skip: no_zone = no zone of a credential used for DNS management holds the domain; tunnel = served by a Cloudflare Tunnel (also a wildcard tunnel record one level up), npme leaves it alone; foreign / other_host = a record npme did not create or another host's record is in the way (send replace=true to update it). keep: delete_not_allowed = deleting needs certs:delete on all resources"`
 	ZoneID    string          `json:"zone_id,omitempty"`
 	ZoneName  string          `json:"zone_name,omitempty"`
 	Record    *dnsRecordBody  `json:"record,omitempty" doc:"The record after the change, the deleted one, or the one in the way (skip)"`
@@ -463,10 +463,38 @@ func registerDNS(h huma.API, d Deps) {
 			"Never touches a tunnel record; a record npme did not create (or another host's) only with replace. create-host and update-host " +
 			"run the same sync with their dns field after the save; use this operation for a plan or a sync without a host save. Run it on the instance " +
 			"whose DNS credential reaches the zone; content is the public address of the instance that serves the host. " +
-			"dry_run=true only plans (the host form shows the plan)." + dnsWriteLimit,
+			"dry_run=true only plans (the host form shows the plan). Needs certs:write on all resources and hosts:write on the host " +
+			"(a host of this instance, else 404 host_not_found; without host_id or with another host_instance: hosts:write on all hosts); " +
+			"prune and replace need certs:delete on all resources too." + dnsWriteLimit,
 	}, OpMeta{Scope: authz.ScopeCertsWrite}, func(ctx context.Context, in *syncHostDNSInput) (*syncHostDNSOutput, error) {
 		if err := requireGlobal(ctx, authz.ScopeCertsWrite); err != nil {
 			return nil, err
+		}
+		p, _ := authz.FromContext(ctx)
+		local := in.Body.Instance == "" || in.Body.Instance == "local"
+		if in.Body.HostID == "" || !local {
+			if !p.Can(authz.ScopeHostsWrite, authz.KindHost, "*") {
+				return nil, missingScope(authz.ScopeHostsWrite)
+			}
+		} else {
+			if !p.Can(authz.ScopeHostsWrite, authz.KindHost, in.Body.HostID) {
+				return nil, missingScope(authz.ScopeHostsWrite)
+			}
+			if d.Proxy == nil {
+				return nil, Err(http.StatusNotFound, "host_not_found", "No host has this ID.", "Use list-hosts to find the host.")
+			}
+			if _, err := d.Proxy.GetHost(ctx, in.Body.HostID); err != nil {
+				return nil, proxyError(ctx, d.Log, err, "host_not_found")
+			}
+		}
+		replace := false
+		for _, r := range in.Body.Records {
+			replace = replace || r.Replace
+		}
+		if in.Body.Prune || replace {
+			if err := requireGlobal(ctx, authz.ScopeCertsDelete); err != nil {
+				return nil, err
+			}
 		}
 		if d.DNS == nil {
 			return nil, dnsUnavailable()

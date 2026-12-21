@@ -52,3 +52,25 @@ func TestClient(t *testing.T) {
 		t.Fatalf("refused = %v", err)
 	}
 }
+
+// A list longer than npme reads is an error, never a cut list.
+func TestListTooLong(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/zones" {
+			_, _ = w.Write([]byte(`{"success":true,"result":[{"id":"z1","name":"example.com"}],"result_info":{"total_pages":25}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"success":true,"result":[{"id":"r1","type":"A","name":"a.example.com","content":"192.0.2.1"}],"result_info":{"total_pages":21}}`))
+	}))
+	defer srv.Close()
+	c, err := New(map[string]string{"CF_DNS_API_TOKEN": "tok"}, WithBaseURL(srv.URL))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.ListZones(context.Background()); !errors.Is(err, ErrTooManyZones) {
+		t.Errorf("ListZones = %v, want ErrTooManyZones", err)
+	}
+	if _, err := c.ListRecords(context.Background(), "z1", ""); !errors.Is(err, ErrTooManyRecords) {
+		t.Errorf("ListRecords = %v, want ErrTooManyRecords", err)
+	}
+}

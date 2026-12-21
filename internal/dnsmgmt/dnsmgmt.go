@@ -7,6 +7,7 @@
 package dnsmgmt
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -40,7 +41,8 @@ const (
 
 	zoneTTL     = time.Minute
 	recordTTL   = 15 * time.Second
-	writeLimit  = 30
+	writeLimit  = 30 // per instance
+	userLimit   = 20 // per user or root token, so one caller cannot use the whole instance budget
 	writeWindow = time.Minute
 	maxZones    = 200
 	parallel    = 4
@@ -91,9 +93,14 @@ func (r Record) Tunnel() bool {
 	return strings.EqualFold(r.Type, "CNAME") && strings.HasSuffix(strings.ToLower(strings.TrimSuffix(r.Content, ".")), TunnelSuffix)
 }
 
-// Managed reports whether npme created the record (its comment is npme's marker).
+// Managed reports whether npme created the record: its comment is exactly npme's marker ("npme") or a host marker
+// ("npme:<instance>:<host id>"); a note that only starts with "npme:" is not.
 func (r Record) Managed() bool {
-	return r.Comment == Marker || strings.HasPrefix(r.Comment, Marker+":")
+	if r.Comment == Marker {
+		return true
+	}
+	_, h := r.Owner()
+	return h != ""
 }
 
 // Owner returns the instance and host of a host record ("" for other records).
@@ -103,7 +110,7 @@ func (r Record) Owner() (instance, host string) {
 		return "", ""
 	}
 	instance, host, ok = strings.Cut(rest, ":")
-	if !ok || host == "" {
+	if !ok || !validRef(instance) || !validRef(host) {
 		return "", ""
 	}
 	return instance, host
@@ -163,6 +170,7 @@ type Service struct {
 	zones    map[string]zoneEntry   // credential cache key → zones
 	records  map[string]recordEntry // zone ID → records
 	writes   []time.Time
+	byUser   map[string][]time.Time // principal key → writes
 	zoneGen  uint64
 	writeGen map[string]uint64 // zone ID → generation, so a list started before a write is not cached after it
 }
@@ -180,7 +188,7 @@ type recordEntry struct {
 // New returns the service.
 func New(o Options) *Service {
 	s := &Service{st: o.Store, creds: o.Creds, audit: o.Audit, newProvider: o.NewProvider, now: o.Now, log: o.Log,
-		zones: map[string]zoneEntry{}, records: map[string]recordEntry{}, writeGen: map[string]uint64{}}
+		zones: map[string]zoneEntry{}, records: map[string]recordEntry{}, writeGen: map[string]uint64{}, byUser: map[string][]time.Time{}}
 	if s.newProvider == nil {
 		s.newProvider = newCloudflare
 	}
@@ -280,6 +288,57 @@ func (s *Service) SetLinked(ctx context.Context, a Actor, credID string, on, dry
 	s.mu.Unlock()
 	s.record(ctx, a, "dns_credential.dns_management_updated", "dns_credential", credID,
 		map[string]any{"name": cred.Name, "enabled": on})
+	return nil
+}
+
+// ReplaceLinked replaces the linked credentials with ids (update-dns-check-settings): the same key and lock as
+// SetLinked. A credential that was not linked before must be a Cloudflare credential whose zones can be listed
+// (checked unless dryRun). The caller audits the change.
+func (s *Service) ReplaceLinked(ctx context.Context, ids []string, dryRun bool) error {
+	if len(ids) > MaxLinked {
+		return invalid("cloudflare_credential_ids", "at most %d credentials", MaxLinked)
+	}
+	s.setMu.Lock()
+	defer s.setMu.Unlock()
+	st, err := s.settings(ctx)
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if slices.Contains(st.Credentials, id) {
+			continue
+		}
+		cred, err := s.creds.GetDNSCredential(ctx, id)
+		if err != nil {
+			return err
+		}
+		if cred.Provider != ProviderCloudflare {
+			return ErrUnsupported
+		}
+		if dryRun {
+			continue
+		}
+		p, err := s.provider(ctx, cred)
+		if err != nil {
+			return err
+		}
+		if _, err := p.ListZones(ctx); err != nil {
+			return s.providerError(ctx, cred.ID, err)
+		}
+	}
+	if dryRun {
+		return nil
+	}
+	b, err := json.Marshal(settings{Credentials: append([]string{}, ids...)})
+	if err != nil {
+		return err
+	}
+	if err := s.st.KVSet(ctx, settingsKey, string(b)); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.zoneGen++
+	s.mu.Unlock()
 	return nil
 }
 
@@ -560,18 +619,38 @@ func (s *Service) collect(ctx context.Context, zones []linkedZone) ([]ZoneRecord
 	return out, errs, nil
 }
 
-// take reserves n writes of the 30 per minute; false when they do not fit.
-func (s *Service) take(n int) bool {
+// takeFor reserves n writes for the caller: at most 20 per minute per user or root token and 30 per instance; false
+// when they do not fit (nothing is reserved then).
+func (s *Service) takeFor(a Actor, n int) bool {
+	p := a.Principal
+	key := string(p.Kind) + ":" + p.UserID + ":" + cmp.Or(p.RootTokenID, p.TokenID)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.now()
-	keep := s.writes[:0]
-	for _, t := range s.writes {
-		if now.Sub(t) < writeWindow {
-			keep = append(keep, t)
+	for k, ts := range s.byUser {
+		s.byUser[k] = recent(ts, now)
+		if len(s.byUser[k]) == 0 {
+			delete(s.byUser, k)
 		}
 	}
-	s.writes = keep
+	if len(s.byUser[key])+n > userLimit || !s.takeLocked(n, now) {
+		return false
+	}
+	for range n {
+		s.byUser[key] = append(s.byUser[key], now)
+	}
+	return true
+}
+
+// take reserves n writes of the 30 per minute of the instance; false when they do not fit.
+func (s *Service) take(n int) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.takeLocked(n, s.now())
+}
+
+func (s *Service) takeLocked(n int, now time.Time) bool {
+	s.writes = recent(s.writes, now)
 	if len(s.writes)+n > writeLimit {
 		return false
 	}
@@ -579,6 +658,17 @@ func (s *Service) take(n int) bool {
 		s.writes = append(s.writes, now)
 	}
 	return true
+}
+
+// recent returns the times of ts inside the write window (in place).
+func recent(ts []time.Time, now time.Time) []time.Time {
+	keep := ts[:0]
+	for _, t := range ts {
+		if now.Sub(t) < writeWindow {
+			keep = append(keep, t)
+		}
+	}
+	return keep
 }
 
 func invalid(field, format string, args ...any) error {

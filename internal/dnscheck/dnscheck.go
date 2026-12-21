@@ -267,7 +267,7 @@ func (c *Checker) checkOne(ctx context.Context, r *Result, here map[netip.Addr]b
 	}
 	r.Source = "dns"
 	if r.Nameservers == "cloudflare" && c.Cloudflare != nil && c.Cloudflare.Linked() {
-		recs, proxied, err := c.Cloudflare.Records(ctx, d, c.resolver())
+		recs, proxied, err := c.Cloudflare.Records(ctx, d, r.Zone, c.resolver())
 		switch {
 		case err != nil:
 			r.CloudflareError = err.Error()

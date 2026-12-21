@@ -1701,7 +1701,7 @@ export interface paths {
         put?: never;
         /**
          * Keep the DNS records of a host
-         * @description Makes the records of a host match records: creates missing A/AAAA records (comment npme:<instance>:<host id>), updates the host's records (content, proxied) and with prune deletes the host's records that are no longer wanted. Never touches a tunnel record; a record npme did not create (or another host's) only with replace. create-host and update-host run the same sync with their dns field after the save; use this operation for a plan or a sync without a host save. Run it on the instance whose DNS credential reaches the zone; content is the public address of the instance that serves the host. dry_run=true only plans (the host form shows the plan). At most 30 record changes per minute on this instance (429 rate_limited).
+         * @description Makes the records of a host match records: creates missing A/AAAA records (comment npme:<instance>:<host id>), updates the host's records (content, proxied) and with prune deletes the host's records that are no longer wanted. Never touches a tunnel record; a record npme did not create (or another host's) only with replace. create-host and update-host run the same sync with their dns field after the save; use this operation for a plan or a sync without a host save. Run it on the instance whose DNS credential reaches the zone; content is the public address of the instance that serves the host. dry_run=true only plans (the host form shows the plan). Needs certs:write on all resources and hosts:write on the host (a host of this instance, else 404 host_not_found; without host_id or with another host_instance: hosts:write on all hosts); prune and replace need certs:delete on all resources too. At most 20 record changes per minute per user or token and 30 per instance (429 rate_limited).
          */
         post: operations["sync-host-dns"];
         delete?: never;
@@ -1726,7 +1726,7 @@ export interface paths {
         post?: never;
         /**
          * Delete the DNS records npme keeps for a host
-         * @description Deletes only the records whose comment names the host; other records stay. Use it when the host is deleted. Recorded as dns_record.deleted per record. At most 30 record changes per minute on this instance (429 rate_limited).
+         * @description Deletes only the records whose comment names the host; other records stay. Use it when the host is deleted. Recorded as dns_record.deleted per record. At most 20 record changes per minute per user or token and 30 per instance (429 rate_limited).
          */
         delete: operations["delete-host-dns-records"];
         options?: never;
@@ -1785,7 +1785,7 @@ export interface paths {
         put?: never;
         /**
          * Create a DNS record
-         * @description Creates an A, AAAA, CNAME or TXT record marked as npme's (comment npme). Answers 201, or 200 with dry_run=true. Recorded in the audit log as dns_record.created. At most 30 record changes per minute on this instance (429 rate_limited). DNS management uses the DNS credentials with "Use for DNS management" turned on (Cloudflare only). npme marks the records it creates in the record comment (npme, or npme:<instance>:<host id> for a host) and changes other records only with confirm=true; records of a Cloudflare Tunnel (CNAME to *.cfargotunnel.com) are never changed (409 dns_record_protected).
+         * @description Creates an A, AAAA, CNAME or TXT record marked as npme's (comment npme). Answers 201, or 200 with dry_run=true. Recorded in the audit log as dns_record.created. At most 20 record changes per minute per user or token and 30 per instance (429 rate_limited). DNS management uses the DNS credentials with "Use for DNS management" turned on (Cloudflare only). npme marks the records it creates in the record comment (npme, or npme:<instance>:<host id> for a host) and changes other records only with confirm=true; records of a Cloudflare Tunnel (CNAME to *.cfargotunnel.com) are never changed (409 dns_record_protected).
          */
         post: operations["create-dns-record"];
         delete?: never;
@@ -1804,13 +1804,13 @@ export interface paths {
         get?: never;
         /**
          * Update a DNS record
-         * @description Replaces type, name, content, TTL and proxied; the comment stays. A record npme did not create needs confirm=true. Recorded as dns_record.updated. At most 30 record changes per minute on this instance (429 rate_limited). DNS management uses the DNS credentials with "Use for DNS management" turned on (Cloudflare only). npme marks the records it creates in the record comment (npme, or npme:<instance>:<host id> for a host) and changes other records only with confirm=true; records of a Cloudflare Tunnel (CNAME to *.cfargotunnel.com) are never changed (409 dns_record_protected).
+         * @description Replaces type, name, content, TTL and proxied; the comment stays. A record npme did not create needs confirm=true. Recorded as dns_record.updated. At most 20 record changes per minute per user or token and 30 per instance (429 rate_limited). DNS management uses the DNS credentials with "Use for DNS management" turned on (Cloudflare only). npme marks the records it creates in the record comment (npme, or npme:<instance>:<host id> for a host) and changes other records only with confirm=true; records of a Cloudflare Tunnel (CNAME to *.cfargotunnel.com) are never changed (409 dns_record_protected).
          */
         put: operations["update-dns-record"];
         post?: never;
         /**
          * Delete a DNS record
-         * @description A record npme did not create needs confirm=true. Recorded as dns_record.deleted. At most 30 record changes per minute on this instance (429 rate_limited). DNS management uses the DNS credentials with "Use for DNS management" turned on (Cloudflare only). npme marks the records it creates in the record comment (npme, or npme:<instance>:<host id> for a host) and changes other records only with confirm=true; records of a Cloudflare Tunnel (CNAME to *.cfargotunnel.com) are never changed (409 dns_record_protected).
+         * @description A record npme did not create needs confirm=true. Recorded as dns_record.deleted. At most 20 record changes per minute per user or token and 30 per instance (429 rate_limited). DNS management uses the DNS credentials with "Use for DNS management" turned on (Cloudflare only). npme marks the records it creates in the record comment (npme, or npme:<instance>:<host id> for a host) and changes other records only with confirm=true; records of a Cloudflare Tunnel (CNAME to *.cfargotunnel.com) are never changed (409 dns_record_protected).
          */
         delete: operations["delete-dns-record"];
         options?: never;
@@ -1828,7 +1828,7 @@ export interface paths {
         get?: never;
         /**
          * Turn Cloudflare's proxy of a DNS record on or off
-         * @description A, AAAA and CNAME records only. A record npme did not create needs confirm=true. Recorded as dns_record.proxied_changed. At most 30 record changes per minute on this instance (429 rate_limited). DNS management uses the DNS credentials with "Use for DNS management" turned on (Cloudflare only). npme marks the records it creates in the record comment (npme, or npme:<instance>:<host id> for a host) and changes other records only with confirm=true; records of a Cloudflare Tunnel (CNAME to *.cfargotunnel.com) are never changed (409 dns_record_protected).
+         * @description A, AAAA and CNAME records only. A record npme did not create needs confirm=true. Recorded as dns_record.proxied_changed. At most 20 record changes per minute per user or token and 30 per instance (429 rate_limited). DNS management uses the DNS credentials with "Use for DNS management" turned on (Cloudflare only). npme marks the records it creates in the record comment (npme, or npme:<instance>:<host id> for a host) and changes other records only with confirm=true; records of a Cloudflare Tunnel (CNAME to *.cfargotunnel.com) are never changed (409 dns_record_protected).
          */
         put: operations["set-dns-record-proxied"];
         post?: never;
@@ -2539,7 +2539,7 @@ export interface paths {
         put?: never;
         /**
          * Create a host
-         * @description Answers 201, or 200 with dry_run=true (nothing is saved). The response has the nginx config diff. With dns.manage=true (needs certs:write on all resources) npme also keeps the host's DNS records after the save: the same sync as sync-host-dns, on the zones of this instance's DNS credentials used for DNS management; the answer lists them in dns (dry_run: the planned changes, nothing written). A DNS failure does not undo the save: the answer has the warning dns_failed. Without dns (or manage false) nothing in DNS changes.
+         * @description Answers 201, or 200 with dry_run=true (nothing is saved). The response has the nginx config diff. With dns.manage=true (needs certs:write on all resources) npme also keeps the host's DNS records after the save: the same sync as sync-host-dns, on the zones of this instance's DNS credentials used for DNS management; the answer lists them in dns (dry_run: the planned changes, nothing written). Records of domains the host no longer has are deleted only with certs:delete on all resources (else they stay: action keep, warning dns_records_kept); replace needs certs:delete too. A DNS failure does not undo the save: the answer has the warning dns_failed. Without dns (or manage false) nothing in DNS changes.
          */
         post: operations["create-host"];
         delete?: never;
@@ -2557,7 +2557,7 @@ export interface paths {
         };
         /**
          * Check where the domains of a host point
-         * @description Read-only (nothing is changed or audited). Looks up the A and AAAA records of up to 20 domains with the resolver of this instance (3 s per lookup) and compares them with the public addresses of this instance (get-public-addresses plus the addresses sent): points_here, proxied (every record is in Cloudflare's published ranges), elsewhere, resolves (no public address known), none, error or invalid. It also looks up the NS records of each registrable domain: when they are Cloudflare's and a Cloudflare DNS credential is linked (update-dns-check-settings), the zone's records are read through the Cloudflare API (read-only, 10 s), so a proxied record is judged by its origin address. At most 30 checks per minute per user or token (429 rate_limited).
+         * @description Read-only (nothing is changed or audited). Looks up the A and AAAA records of up to 20 domains with the resolver of this instance (3 s per lookup) and compares them with the public addresses of this instance (get-public-addresses plus the addresses sent): points_here, proxied (every record is in Cloudflare's published ranges), elsewhere, resolves (no public address known), none, error or invalid. It also looks up the NS records of each registrable domain: when they are Cloudflare's, a Cloudflare DNS credential is linked (update-dns-check-settings) and the caller has certs:read on all resources, the zone's records are read through the Cloudflare API (read-only, 10 s, at most 40 Cloudflare calls per check, zone lookups cached 10 minutes), so a proxied record is judged by its origin address. A caller with hosts:write on all hosts may check any domain and sees private answers; others may check only the domains of hosts they can read (verdict not_allowed for the rest) and get the verdict private without the addresses for a domain that resolves only to private addresses. At most 30 checks per minute per user or token (429 rate_limited).
          */
         get: operations["check-host-dns"];
         put?: never;
@@ -2579,13 +2579,13 @@ export interface paths {
         get: operations["get-host"];
         /**
          * Replace a host
-         * @description The body replaces the whole host. The ID in the path wins; id and timestamps are not writable. With dns.manage=true (needs certs:write on all resources) npme also keeps the host's DNS records after the save: the same sync as sync-host-dns, on the zones of this instance's DNS credentials used for DNS management; the answer lists them in dns (dry_run: the planned changes, nothing written). A DNS failure does not undo the save: the answer has the warning dns_failed. Without dns (or manage false) nothing in DNS changes.
+         * @description The body replaces the whole host. The ID in the path wins; id and timestamps are not writable. With dns.manage=true (needs certs:write on all resources) npme also keeps the host's DNS records after the save: the same sync as sync-host-dns, on the zones of this instance's DNS credentials used for DNS management; the answer lists them in dns (dry_run: the planned changes, nothing written). Records of domains the host no longer has are deleted only with certs:delete on all resources (else they stay: action keep, warning dns_records_kept); replace needs certs:delete too. A DNS failure does not undo the save: the answer has the warning dns_failed. Without dns (or manage false) nothing in DNS changes.
          */
         put: operations["update-host"];
         post?: never;
         /**
          * Delete a host
-         * @description With delete_dns_records=true npme also deletes the DNS records it created for the host (dry_run: lists them in dns). A DNS failure does not undo the delete: the answer has the warning dns_failed.
+         * @description With delete_dns_records=true npme also deletes the DNS records it created for the host (dry_run: lists them in dns). A DNS failure does not undo the delete: the answer has the warning dns_failed. Without delete_dns_records, a caller with certs:read on all resources gets the warning dns_records_left when npme keeps DNS records for the host (they keep pointing at this instance's address).
          */
         delete: operations["delete-host"];
         options?: never;
@@ -3788,12 +3788,12 @@ export interface paths {
         };
         /**
          * Get the DNS check settings
-         * @description The Cloudflare DNS credentials linked for the host DNS check. Needs hosts:read.
+         * @description The Cloudflare DNS credentials linked for the host DNS check. Needs certs:read on all resources.
          */
         get: operations["get-dns-check-settings"];
         /**
          * Link Cloudflare credentials for the DNS check
-         * @description Replaces the linked Cloudflare DNS credentials. With a link, the host DNS check asks Cloudflare for the records of zones whose nameservers are Cloudflare's (read-only: GET /zones, GET /zones/{id}/dns_records); the credential's values never leave this instance. The same links are the credentials used for DNS management (set-dns-credential-management, DNS page). Each ID must be a DNS credential with provider cloudflare and an API token or API key (422 invalid_input). Recorded in the audit log as settings.dns_check_updated (names only).
+         * @description Replaces the linked Cloudflare DNS credentials. With a link, the host DNS check asks Cloudflare for the records of zones whose nameservers are Cloudflare's (read-only: GET /zones, GET /zones/{id}/dns_records); the credential's values never leave this instance. The same links are the credentials used for DNS management (set-dns-credential-management, DNS page). Each ID must be a DNS credential with provider cloudflare and an API token or API key (422 invalid_input). Needs settings:write and, because a link turns on DNS management, certs:write on all resources (only settings:write to unlink every credential). A newly linked credential must list its zones (502 dns_provider_error). Recorded in the audit log as settings.dns_check_updated (names only).
          */
         put: operations["update-dns-check-settings"];
         post?: never;
@@ -7798,15 +7798,15 @@ export interface components {
             nameservers: string;
             /** @description With points_here: records that do not point here (for example an old AAAA record) */
             other: string[] | null;
-            /** @description The A/AAAA addresses (with source cloudflare_api: the origin addresses of the zone's records) */
+            /** @description The A/AAAA addresses (with source cloudflare_api: the origin addresses of the zone's records). Private addresses only for callers with hosts:write on all hosts */
             records: string[] | null;
             /** @description Empty for an invalid domain; dns: this instance's resolver; cloudflare_api: the zone's records read with a linked Cloudflare credential */
             source: string;
             /**
-             * @description points_here: a record is a public address of this instance; proxied: every record is in Cloudflare's proxy ranges (the origin is not visible in DNS); elsewhere: the records point to other addresses; resolves: records exist but no public address of this instance is known; none: no A or AAAA record; error: the lookup failed; invalid: not a domain name
+             * @description points_here: a record is a public address of this instance; proxied: every record is in Cloudflare's proxy ranges (the origin is not visible in DNS); elsewhere: the records point to other addresses; resolves: records exist but no public address of this instance is known; none: no A or AAAA record; error: the lookup failed; invalid: not a domain name; private: the domain resolves only to private addresses (LAN, loopback, CGNAT), which are shown only to callers with hosts:write on all hosts; not_allowed: the caller may check only domains of hosts it can read (other domains need hosts:write on all hosts)
              * @enum {string}
              */
-            verdict: "points_here" | "proxied" | "elsewhere" | "resolves" | "none" | "error" | "invalid";
+            verdict: "points_here" | "proxied" | "elsewhere" | "resolves" | "none" | "error" | "invalid" | "private" | "not_allowed";
             /** @description The zone of the domain: the longest label suffix with NS records (a delegated sub-zone such as dev.example.com wins), else the registrable domain */
             zone: string;
         };
@@ -7898,16 +7898,19 @@ export interface components {
             name: string;
         };
         DnsHostChangeBody: {
-            /** @enum {string} */
-            action: "create" | "update" | "unchanged" | "delete" | "skip";
+            /**
+             * @description keep: a record of a domain the host no longer has stays, because the caller may not delete DNS records
+             * @enum {string}
+             */
+            action: "create" | "update" | "unchanged" | "delete" | "skip" | "keep";
             /** @description Records in the way (skip), or records left next to the replaced one */
             conflicts?: components["schemas"]["DnsRecordBody"][] | null;
             domain: string;
             /**
-             * @description skip: no_zone = no zone of a credential used for DNS management holds the domain; tunnel = served by a Cloudflare Tunnel, npme leaves it alone; foreign / other_host = a record npme did not create or another host's record is in the way (send replace=true to update it)
+             * @description skip: no_zone = no zone of a credential used for DNS management holds the domain; tunnel = served by a Cloudflare Tunnel (also a wildcard tunnel record one level up), npme leaves it alone; foreign / other_host = a record npme did not create or another host's record is in the way (send replace=true to update it). keep: delete_not_allowed = deleting needs certs:delete on all resources
              * @enum {string}
              */
-            reason?: "no_zone" | "tunnel" | "foreign" | "other_host";
+            reason?: "no_zone" | "tunnel" | "foreign" | "other_host" | "delete_not_allowed";
             /** @description The record after the change, the deleted one, or the one in the way (skip) */
             record?: components["schemas"]["DnsRecordBody"];
             type: string;
@@ -9399,7 +9402,7 @@ export interface components {
         };
         HostDNSBody: {
             /**
-             * @description The address the records point to (IPv4 = A, IPv6 = AAAA). Omitted: the first public address of this instance (get-public-addresses, IPv4 first)
+             * @description The address the records point to (IPv4 = A, IPv6 = AAAA). Omitted: on a managed fleet instance the public address of its fleet URL (IPv4 first); on a fleet controller the public address that more than half of the reporting instances see it connect from; else (or when they do not agree) 422 invalid_input: send it
              * @example 192.0.2.10
              */
             address?: string;
@@ -9415,7 +9418,7 @@ export interface components {
             domain: string;
             /** @description Cloudflare's proxy for this domain's record. Omitted: dns.proxied */
             proxied?: boolean;
-            /** @description Update a record npme did not create (or another host's) that is in the way; it becomes this host's record. Tunnel records are never replaced */
+            /** @description Update a record npme did not create (or another host's) that is in the way; it becomes this host's record. Needs certs:delete on all resources (the record that was there is gone). Tunnel records are never replaced */
             replace?: boolean;
         };
         HostDNSRecordsOutputBody: {
@@ -9536,7 +9539,7 @@ export interface components {
         };
         HostWarningBody: {
             /**
-             * @description certificate_mismatch: the certificate does not cover every domain of the host; dns_failed: the host is saved (or deleted), but its DNS records were not (all) changed; dns_zone_unmanaged: no DNS credential used for DNS management on this instance reaches the zone of a domain (the message names the fix)
+             * @description certificate_mismatch: the certificate does not cover every domain of the host; dns_failed: the host is saved (or deleted), but its DNS records were not (all) changed; dns_zone_unmanaged: no DNS credential used for DNS management on this instance reaches the zone of a domain (the message names the fix); dns_records_kept: records of domains the host no longer has stay (deleting needs certs:delete); dns_records_left: the host was deleted, its DNS records stay
              * @example certificate_mismatch
              */
             code: string;
