@@ -528,9 +528,10 @@ test.describe.serial("smoke", () => {
     try {
       await neverPrivate(false);
 
-      // Threshold 5: five hits of /.env* (404 from the default server), then the address is blocked and nginx closes
-      // the connection without an answer. The block is stored by a worker, so the next requests poll until it applies.
-      for (let i = 0; i < 5; i++) expect((await request("/.env", "nothing.e2e.test")).status).toBe(404);
+      // Threshold 5: a request of /.env* to the default server is two hits (the path pattern and the default_server
+      // rule), so three requests block the address and nginx closes the connection without an answer. The block is
+      // stored by a worker, so the next requests poll until it applies.
+      for (let i = 0; i < 2; i++) expect((await request("/.env", "nothing.e2e.test")).status).toBe(404);
       const answer = () =>
         request("/.env", "nothing.e2e.test").then(
           (r) => r.status,
@@ -571,7 +572,7 @@ test.describe.serial("smoke", () => {
           },
         });
         const { blocks } = await (await api.get("/api/v1/scanner/blocks?state=active")).json();
-        for (const b of blocks ?? []) if (b.reason === "auto") await api.delete(`/api/v1/scanner/blocks/${b.id}`, { headers });
+        for (const b of blocks ?? []) if (b.reason !== "manual") await api.delete(`/api/v1/scanner/blocks/${b.id}`, { headers });
        } catch (e) {
         console.warn(e);
        }

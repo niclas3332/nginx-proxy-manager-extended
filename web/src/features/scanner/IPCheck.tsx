@@ -19,7 +19,7 @@ function Result({ r }: { r: IPBlockCheck }) {
   const lines: { key: string; text: string; decision?: { id: number; value: string } }[] = [];
   for (const b of scanner) {
     const what = b.ip.includes("/") ? `range ${b.ip}` : "its address";
-    const text = `Blocked by the scanner blocker (${b.reason === "auto" ? "automatic" : "manual"} block of ${what}${b.expires_at ? `, until ${formatDateTime(b.expires_at)}` : ""}).`;
+    const text = `Blocked by the scanner blocker (${b.reason !== "manual" ? "automatic" : "manual"} block of ${what}${b.expires_at ? `, until ${formatDateTime(b.expires_at)}` : ""}).`;
     lines.push({ key: `s:${b.id}`, text });
   }
   for (const d of crowdsec) {

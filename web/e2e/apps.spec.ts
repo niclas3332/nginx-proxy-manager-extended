@@ -450,7 +450,8 @@ test.describe.serial("apps", () => {
       for (let i = 0; i < 5; i++) await request("/.env", "nothing.e2e.test").catch(() => undefined);
       await expect.poll(both, { timeout: 10_000, intervals: [250] }).toBe("closed closed");
       const { blocks } = await (await api.get("/api/v1/scanner/blocks?state=active")).json();
-      const auto = (blocks ?? []).find((b: { reason: string }) => b.reason === "auto");
+      // every automatic block names its rule: rule:<rule id>
+      const auto = (blocks ?? []).find((b: { reason: string }) => b.reason.startsWith("rule:"));
       expect(auto, JSON.stringify(blocks)).toBeTruthy();
       const ip: string = auto.ip;
       expect(ip).toMatch(/^\d+\.\d+\.\d+\.\d+$/);

@@ -267,8 +267,8 @@ function BlocksTable({
               <span className="block truncate font-mono text-[13px]" title={b.ip}>
                 {b.ip}
               </span>
-              <Badge tone={b.reason === "auto" ? "warn" : "neutral"} className="mt-1">
-                {b.reason === "auto" ? "auto" : "manual"}
+              <Badge tone={b.reason !== "manual" ? "warn" : "neutral"} className="mt-1">
+                {b.reason !== "manual" ? "auto" : "manual"}
               </Badge>
             </TD>
             {showInstance && (
