@@ -30,6 +30,9 @@ const (
 	autoAddrsKey = "fleet.auto_addrs"
 	// controllerAddrKey holds the controller's address as a managed instance saw it at the last connect ({"addr":"…"}).
 	controllerAddrKey = "fleet.controller_addr"
+	// selfAddrKey holds, on the controller, its own public address as its instances see it ({"addr":"…"}; MajorityAddr,
+	// ControllerOptions.OnSelfAddr), so a restart applies it before the instances report again.
+	selfAddrKey = "fleet.self_addr"
 	// maxAutoAddrs bounds the automatic fleet addresses (instances × (peer + 16 URL addresses)).
 	maxAutoAddrs = 4096
 )

@@ -126,8 +126,10 @@ type ControllerOptions struct {
 	// scanner.SetFleetAuto. nil = none.
 	OnAutoAddrs func(addrs []string)
 	// OnSelfAddr gets this controller's own public address as its instances see it (MajorityAddr of
-	// ControllerAddresses; "" when they do not agree and after the fleet reset) whenever it changes; the server sets
-	// AutoSet.SetSelf, so the address is never blocked and counts as own traffic here, like on every instance. nil = none.
+	// ControllerAddresses) whenever it changes; the server sets AutoSet.SetSelf, so the address is never blocked and
+	// counts as own traffic here, like on every instance. The address is stored (kv fleet.self_addr) and handed over at
+	// Run; it changes only when a new majority is reached, and goes ("") when a removal leaves no majority and at the
+	// fleet reset. nil = none.
 	OnSelfAddr func(addr string)
 	// Sweep counts the host sweep reports of the instances together (the scanner's union tracker); SweepSelf gives
 	// this controller's own reports, fed in every SweepEvery (default 5 s) while the role is controller. nil = the
@@ -317,8 +319,18 @@ func (c *Controller) Run(ctx context.Context) {
 	if _, err := c.o.Repo.GetJSON(ctx, autoAddrsKey, &saved); err != nil {
 		c.o.Log.Error("fleet: read the automatic fleet addresses", "error", err)
 	}
+	var self struct {
+		Addr string `json:"addr"`
+	}
+	if _, err := c.o.Repo.GetJSON(ctx, selfAddrKey, &self); err != nil {
+		c.o.Log.Error("fleet: read the controller's own address", "error", err)
+	}
 	c.autoMu.Lock()
 	c.autoList = saved.Addrs
+	if c.o.OnSelfAddr != nil && self.Addr != "" && self.Addr != c.selfAddr {
+		c.selfAddr = self.Addr
+		c.o.OnSelfAddr(self.Addr)
+	}
 	c.autoMu.Unlock()
 	c.mu.Lock()
 	c.running, c.runCtx = true, ctx
@@ -777,7 +789,7 @@ func (c *Controller) applyHealth(w *worker, h Health) {
 	w.problems = next
 	id, name := w.inst.ID, w.inst.Name
 	c.mu.Unlock()
-	c.refreshSelf()
+	c.refreshSelf(false)
 	if lc := c.live.Load(); presetChanged && lc != nil {
 		lc.forget(id) // answers made with the old rights are never served again
 	}
@@ -1273,7 +1285,7 @@ func (c *Controller) Remove(ctx context.Context, actor authz.Principal, id strin
 	}
 	c.audit(ctx, actor, "fleet.instance_removed", id, map[string]any{"name": inst.Name, "left": left})
 	c.refreshAuto()
-	c.refreshSelf()
+	c.refreshSelf(true)
 	c.pushPeersAll()
 	return nil
 }
@@ -1535,18 +1547,31 @@ func (c *Controller) autoReset() {
 	}
 }
 
-// refreshSelf hands this controller's public address as its instances see it (MajorityAddr of ControllerAddresses)
-// to OnSelfAddr when it changed. Called after a health report and after an instance was removed; never under c.mu
-// (lock order autoMu → mu, like refreshAuto; OnSelfAddr runs under autoMu, so the changes arrive in order).
-func (c *Controller) refreshSelf() {
+// refreshSelf stores this controller's public address as its instances see it (MajorityAddr of ControllerAddresses,
+// kv fleet.self_addr) and hands it to OnSelfAddr when it changed. Without a majority the stored address stays (after a
+// restart the instances report one after another), unless removed is set (an instance was removed): then it goes.
+// Never called under c.mu (lock order autoMu → mu, like refreshAuto; OnSelfAddr runs under autoMu, so the changes
+// arrive in order).
+func (c *Controller) refreshSelf(removed bool) {
 	if c.o.OnSelfAddr == nil {
 		return
 	}
 	c.autoMu.Lock()
 	defer c.autoMu.Unlock()
 	addr := MajorityAddr(c.ControllerAddresses())
-	if addr == c.selfAddr {
+	if addr == c.selfAddr || (addr == "" && !removed) {
 		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var err error
+	if addr == "" {
+		err = c.o.Repo.DeleteKey(ctx, selfAddrKey)
+	} else {
+		err = c.o.Repo.PutJSON(ctx, selfAddrKey, map[string]string{"addr": addr})
+	}
+	if err != nil {
+		c.o.Log.Error("fleet: store the controller's own address", "error", err)
 	}
 	c.selfAddr = addr
 	c.o.OnSelfAddr(addr)

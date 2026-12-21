@@ -156,3 +156,112 @@ func TestControllerSelfAddr(t *testing.T) {
 		})
 	}
 }
+
+// TestControllerSelfAddrStored: the controller keeps its own address across a restart (kv fleet.self_addr): it applies
+// before any instance reports again, and it goes when a removal leaves no majority.
+func TestControllerSelfAddrStored(t *testing.T) {
+	const self = "203.0.113.9"
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	start := func(f func(context.Context)) (stop func()) {
+		rctx, c := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() { f(rctx); close(done) }()
+		var once bool
+		stop = func() {
+			if !once {
+				once = true
+				c()
+				<-done
+			}
+		}
+		t.Cleanup(stop)
+		return stop
+	}
+
+	type pairing struct{ url, fp, secret string }
+	var pairs []pairing
+	var stops []func()
+	seen := map[string]string{}
+	var rt http.RoundTripper
+	for i := range 2 {
+		ms := open(t)
+		mn, _, mrepo := notifyOn(t, ms, nil)
+		mKey := testKey(t)
+		ma := fleet.NewShareApplier(fleet.ShareApplierOptions{Repo: mrepo, Notify: mn, Log: quiet()})
+		m := fleet.NewMember(fleet.MemberOptions{Repo: mrepo, Identity: mKey, Tokens: authz.NewTokens(ms, time.Now), Version: "dev",
+			Shares: ma, Log: quiet()})
+		srv := httptest.NewTLSServer(fleet.NewSocket(fleet.SocketOptions{Repo: mrepo, Identity: mKey,
+			Limiter: auth.NewLoginLimiter(time.Now), Pair: m.Pair, Member: m}).Handler())
+		t.Cleanup(srv.Close)
+		if rt == nil {
+			rt = srv.Client().Transport
+		}
+		stopM := start(m.Run)
+		stops = append(stops, func() { stopM(); srv.CloseClientConnections(); srv.Close() })
+		secret, _, err := fleet.NewPairing(ctx, mrepo, time.Now(), "")
+		if err != nil {
+			t.Fatalf("pairing %d: %v", i, err)
+		}
+		seen[srv.Listener.Addr().String()] = self
+		pairs = append(pairs, pairing{url: srv.URL + "/api/fleet/connect", fp: fleet.Fingerprint(mKey.PublicKey()), secret: secret})
+	}
+
+	ks := open(t)
+	kn, _, krepo := notifyOn(t, ks, nil)
+	if err := krepo.SetRole(ctx, fleet.RoleController); err != nil {
+		t.Fatal(err)
+	}
+	kKey := testKey(t)
+	// controller starts a controller with a new scanner and automatic list on the same store, like a restart
+	controller := func() (*fleet.Controller, *scanner.Service, func()) {
+		ksc := scanner.New(scanner.Options{Store: ks, BlockDir: t.TempDir(), Log: quiet()})
+		if err := ksc.Load(ctx); err != nil {
+			t.Fatal(err)
+		}
+		auto := fleet.NewAutoSet(krepo, ksc.SetFleetAuto)
+		auto.Init(ctx)
+		ctrl := fleet.NewController(fleet.ControllerOptions{
+			Repo: krepo, Identity: kKey, Version: "dev", Log: quiet(),
+			HTTPClient: &http.Client{Transport: realIPByHost{rt: rt, ip: seen}},
+			Name:       func(context.Context) string { return "home" },
+			Shares: fleet.NewShareSource(fleet.ShareSourceOptions{Notify: kn, Repo: krepo, HostKeys: fleet.HostKeysFunc(hostList(nil)),
+				Identity: kKey, Log: quiet()}),
+			OnAutoAddrs: auto.SetOwn, OnSelfAddr: auto.SetSelf,
+		})
+		stopS := start(ksc.Run)
+		stopC := start(ctrl.Run)
+		return ctrl, ksc, func() { stopC(); stopS() }
+	}
+
+	ctrl, ksc, stopCtrl := controller()
+	var ids []string
+	for i, p := range pairs {
+		inst, err := ctrl.Add(ctx, userActor.Principal, fleet.ConnText{URL: p.url, HostKeyFP: p.fp, Secret: p.secret}.Encode(), fmt.Sprintf("m%d", i))
+		if err != nil {
+			t.Fatalf("add m%d: %v", i, err)
+		}
+		ids = append(ids, inst.ID)
+	}
+	waitFor(t, ctx, "the self address", func() bool { return slices.Contains(ksc.FleetAuto(), self) })
+
+	// restart with every instance unreachable: the stored address applies without a report
+	stopCtrl()
+	for _, s := range stops {
+		s()
+	}
+	ctrl, ksc, _ = controller()
+	waitFor(t, ctx, "the stored self address after the restart", func() bool { return slices.Contains(ksc.FleetAuto(), self) })
+	if n := len(ctrl.ControllerAddresses()); n != 0 {
+		t.Fatalf("reports after the restart: %d", n)
+	}
+
+	// a removal that leaves no majority drops it
+	if err := ctrl.Remove(ctx, userActor.Principal, ids[0]); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, ctx, "the self address gone", func() bool { return !slices.Contains(ksc.FleetAuto(), self) })
+	if !ksc.Blockable(netip.MustParseAddr(self)) {
+		t.Fatal("the address is still never blocked")
+	}
+}
