@@ -355,6 +355,9 @@ export function LivePage() {
       ? targets.slice(0, 10)
       : [targets.find((t) => t.ref === selectionRef(one)) ?? { ref: selectionRef(one) ?? null, name: fleet.nameOf(selectionRef(one) ?? null) }];
   const key = `${queryString(params)}|${sources.map((s) => s.ref ?? "local").join(",")}`;
+  // All: the instances without a stream (above the 10, offline or of another npme version), named so none goes missing.
+  const leftOut = fleet.isController && one === "all" ? targets.slice(10).map((t) => t.name) : [];
+  const unreachable = fleet.isController && one === "all" ? fleet.instances.filter((i) => !targets.some((t) => t.ref === i.id)).map((i) => i.name) : [];
   const header = <PageHeader title="Live" description="Requests to your hosts as nginx answers them, newest at the top. Click a row for all its details." actions={<AnalyticsViews state={state} />} />;
 
   if (!can("analytics:read", "any")) {
@@ -368,6 +371,12 @@ export function LivePage() {
   return (
     <>
       {header}
+      {(leftOut.length > 0 || unreachable.length > 0) && (
+        <p role="note" className="mb-4 rounded-lg border border-warn/40 bg-warn-soft px-3.5 py-2.5 text-[13px]">
+          {leftOut.length > 0 && `Live shows at most 10 instances at once, so ${leftOut.join(", ")} ${leftOut.length === 1 ? "is" : "are"} not shown; pick one in the instance selector to watch it. `}
+          {unreachable.length > 0 && `${unreachable.join(", ")} ${unreachable.length === 1 ? "is" : "are"} offline or ${unreachable.length === 1 ? "runs" : "run"} another npme version, so ${unreachable.length === 1 ? "it has" : "they have"} no live view here.`}
+        </p>
+      )}
       {/* Other filters: a new stream with an empty list. */}
       <LiveView key={key} params={params} sources={sources} selection={one} state={state} onChange={setState} />
     </>
