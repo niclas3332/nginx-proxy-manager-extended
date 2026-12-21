@@ -1,4 +1,5 @@
 import { CircleAlert, LoaderCircle, RefreshCw, SearchX, TestTube, Trash2 } from "lucide-react";
+import { UsedByHosts } from "../hosts/HostDialog";
 import { useState, type ReactNode } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { ApiError } from "../../api/client";
@@ -15,7 +16,7 @@ import { cn } from "../../lib/cn";
 import { formatDateTime, formatRelative } from "../../lib/format";
 import { toProblem } from "../../lib/problem";
 import { useCan } from "../auth/useMe";
-import { useInstancePath, useListPath } from "../fleet/instance";
+import { useInstance, useInstancePath, useListPath } from "../fleet/instance";
 import { SharedBadge, SharedNote, ShareCard } from "../fleet/ShareCard";
 import { useDNSCredentials } from "../dns-credentials/api";
 import { CheckBadge, TestCredentialDialog } from "../dns-credentials/CredentialCheck";
@@ -152,6 +153,7 @@ function Details({ cert, now }: { cert: Certificate; now: number }) {
   const adminLocked = Boolean(usedByAdmin) && !can("settings:write");
   const usersText = users && users.length > 0 ? users.map((h) => h.name).join(", ") : null;
   const cred = creds.data?.find((c) => c.id === cert.dns_credential_id);
+  const inst = useInstance();
   const [fixCred, setFixCred] = useState(false);
   const [testCred, setTestCred] = useState(false);
   const acme = cert.source === "acme";
@@ -196,7 +198,7 @@ function Details({ cert, now }: { cert: Certificate; now: number }) {
           title={`Delete certificate "${cert.name}"?`}
           description={
             usersText
-              ? `Used by ${usersText}. Choose another certificate on these hosts first.`
+              ? "Hosts still use it. The certificate and its key are deleted; this cannot be undone."
               : users
                 ? "No host uses it. The certificate and its key are deleted; this cannot be undone."
                 : "If a host uses it, npme refuses the delete. Otherwise the certificate and its key are deleted; this cannot be undone."
@@ -211,7 +213,9 @@ function Details({ cert, now }: { cert: Certificate; now: number }) {
             toast({ title: "Certificate deleted", description: cert.name });
             navigate(listPath("/certificates"), { replace: true });
           }}
-        />
+        >
+          {users && <UsedByHosts instance={inst} hosts={users} text="Choose another certificate on these hosts first:" />}
+        </ConfirmDialog>
       )}
     </>
   );

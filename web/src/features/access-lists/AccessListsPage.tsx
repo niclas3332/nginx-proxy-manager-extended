@@ -1,4 +1,5 @@
 import { KeyRound, MoreHorizontal, Pencil, Trash2 } from "lucide-react";
+import { UsedByHosts } from "../hosts/HostDialog";
 import { useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
@@ -241,7 +242,7 @@ export function AccessListsPage() {
         title={`Delete access list "${deleting?.name ?? ""}"?`}
         description={
           deletingUsers && deletingUsers.length > 0
-            ? `Used by ${deletingUsers.map((h) => h.name).join(", ")}. Pick another list (or none) on these hosts first.`
+            ? "Hosts still use this list. Its logins are deleted too. This cannot be undone."
             : "No host uses this list. Its logins are deleted too. This cannot be undone."
         }
         confirmLabel="Delete access list"
@@ -253,7 +254,11 @@ export function AccessListsPage() {
           await del.mutateAsync(deleting.id);
           toast({ title: "Access list deleted", description: deleting.name });
         }}
-      />
+      >
+        {deleting && deletingUsers && (
+          <UsedByHosts instance={deleting._instance} hosts={deletingUsers} text="Pick another list (or none) on these hosts first:" />
+        )}
+      </ConfirmDialog>
     </>
   );
 }

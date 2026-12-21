@@ -1,4 +1,5 @@
 import { RotateCw, Trash2 } from "lucide-react";
+import { UsedByHosts } from "../hosts/HostDialog";
 import { useMemo, useState, type ReactNode } from "react";
 import { Controller, useForm, type FieldPath, type RegisterOptions, type UseFormReturn } from "react-hook-form";
 import { Link, useNavigate } from "react-router";
@@ -15,7 +16,7 @@ import { toast } from "../../components/ui/toast";
 import { fieldErrors, problemCode, toProblem } from "../../lib/problem";
 import { StaleNote, useStaleGuard } from "../../lib/useStaleGuard";
 import { useCan } from "../auth/useMe";
-import { useInstance, useInstancePath, useListPath } from "../fleet/instance";
+import { useInstance, useListPath } from "../fleet/instance";
 import { nameRules } from "../sites/NewSiteDialog";
 import { updateApp, useDeleteApp, useLifecycle, useRuntimes, type App, type AppInput } from "./api";
 import { runtimeLabel } from "./model";
@@ -465,7 +466,7 @@ function SettingsForm({ app }: { app: App }) {
 function DangerZone({ app }: { app: App }) {
   const navigate = useNavigate();
   const listPath = useListPath();
-  const path = useInstancePath();
+  const inst = useInstance();
   const can = useCan();
   const del = useDeleteApp();
   const problem = del.error ? toProblem(del.error) : null;
@@ -502,18 +503,11 @@ function DangerZone({ app }: { app: App }) {
           }}
         >
           {problemCode(del.error) === "in_use" && hosts.length > 0 && (
-            <div className="mb-3 rounded-lg border border-line bg-raised/50 px-3.5 py-2.5 text-[13px]">
-              <p className="mb-1.5">Delete these hosts or give them another app first:</p>
-              <ul className="space-y-1">
-                {hosts.map((h) => (
-                  <li key={h.id}>
-                    <Link to={path(`/hosts/${h.id}`)} className="font-mono text-accent underline-offset-2 hover:underline">
-                      {(h.domains ?? []).join(", ") || h.id}
-                    </Link>
-                  </li>
-                ))}
-              </ul>
-            </div>
+            <UsedByHosts
+              instance={inst}
+              hosts={hosts.map((h) => ({ id: h.id, name: (h.domains ?? []).join(", ") || h.id }))}
+              text="Delete these hosts or give them another app first:"
+            />
           )}
         </ConfirmDialog>
       </CardContent>

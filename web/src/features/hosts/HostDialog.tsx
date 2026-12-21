@@ -163,3 +163,24 @@ export function EditHostButton({
     </>
   );
 }
+
+/**
+ * The hosts that still use an object (delete dialogs of access lists, certificates, networks, apps): each with "Edit"
+ * that opens the host form in place, so the object can be taken off the host without leaving the dialog.
+ */
+export function UsedByHosts({ instance, hosts, text }: { instance: InstanceRef; hosts: { id: string; name: string }[]; text: ReactNode }) {
+  if (hosts.length === 0) return null;
+  return (
+    <div className="mb-3 rounded-lg border border-line bg-raised/50 px-3.5 py-2.5 text-[13px]">
+      <p className="mb-1.5">{text}</p>
+      <ul className="space-y-1">
+        {hosts.map((h) => (
+          <li key={h.id} className="flex items-center justify-between gap-2">
+            <span className="min-w-0 truncate font-medium">{h.name}</span>
+            <EditHostButton instance={instance} hostId={h.id} name={h.name} label="Edit" />
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}

@@ -1,4 +1,5 @@
 import { MoreHorizontal, Network as NetworkIcon, Pencil, Plus, Trash2 } from "lucide-react";
+import { UsedByHosts } from "../hosts/HostDialog";
 import { useState, type ReactNode } from "react";
 import { Link } from "react-router";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
@@ -303,7 +304,7 @@ export function NetworksPage() {
         title={`Delete network "${deleting?.name ?? ""}"?`}
         description={
           deletingUsers && deletingUsers.length > 0
-            ? `Used by ${deletingUsers.map((h) => h.name).join(", ")}. Remove it from these hosts first.`
+            ? "Hosts still use this network. This cannot be undone."
             : "No host uses this network. This cannot be undone."
         }
         confirmLabel="Delete network"
@@ -315,7 +316,9 @@ export function NetworksPage() {
           await del.mutateAsync(deleting.id);
           toast({ title: "Network deleted", description: deleting.name });
         }}
-      />
+      >
+        {deleting && deletingUsers && <UsedByHosts instance={deleting._instance} hosts={deletingUsers} text="Remove it from these hosts first:" />}
+      </ConfirmDialog>
     </>
   );
 }

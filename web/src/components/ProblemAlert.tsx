@@ -1,14 +1,28 @@
 import { CircleAlert } from "lucide-react";
+import { lazy, Suspense } from "react";
 import type { Problem } from "../api/client";
 import { cn } from "../lib/cn";
 import { fieldErrors } from "../lib/problem";
 import { CodeBlock } from "./CodeBlock";
+
+// The fixing action of a problem (e.g. "Open CrowdSec settings"): lazy, it pulls in settings forms and the host form.
+const ProblemFix = lazy(() => import("./ProblemFix"));
+const fixable = new Set([
+  "crowdsec_disabled",
+  "crowdsec_unreachable",
+  "crowdsec_machine_required",
+  "security_scan_disabled",
+  "instance_refused",
+  "fleet_wrong_role",
+  "admin_host_required",
+]);
 
 /**
  * Shows an API problem: detail, hint, and the field errors that no form field displays.
  * <ProblemAlert problem={save.problem} fields={["name", "domains"]} />
  * fields = names shown next to inputs; without it every field error is listed here.
  * nginx_config_invalid shows the nginx output (detail) as a code block, with its line breaks.
+ * A problem with a known fix (see ProblemFix) gets the button that fixes it, on the instance where it failed.
  */
 export function ProblemAlert({ problem, fields, className }: { problem: Problem | null; fields?: string[]; className?: string }) {
   if (!problem) return null;
@@ -44,6 +58,13 @@ export function ProblemAlert({ problem, fields, className }: { problem: Problem 
           </ul>
         )}
         {problem.hint && <p className="text-[13px] text-muted">{problem.hint}</p>}
+        {fixable.has(problem.code) && (
+          <div className="pt-1">
+            <Suspense fallback={null}>
+              <ProblemFix code={problem.code} />
+            </Suspense>
+          </div>
+        )}
       </div>
     </div>
   );
