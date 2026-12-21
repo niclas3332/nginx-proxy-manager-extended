@@ -27,7 +27,7 @@ import { ikey, useInstance } from "../fleet/instance";
 import { useFleetInstances } from "../fleet/lists";
 import { useNetworks } from "../networks/api";
 import { lanAddrs, networkIsLocal, publicAddrs } from "./dnsHint";
-import { boxState, fleetZones, hostProxied, noZoneReasons, type ZoneRef } from "./dnsZones";
+import { boxState, fleetCheck, fleetZones, hostProxyState, noZoneReasons, type ZoneRef } from "./dnsZones";
 import { useHostDNSCheck } from "./DomainTargetHint";
 import type { HostFormApi } from "./sections/fields";
 
@@ -197,7 +197,15 @@ export function HostDNSRecords({ form, hostId }: { form: HostFormApi; hostId?: s
     retry: false,
   });
   const zonesQ = useDNSZones({ selection: "all", enabled: allowed && fleet.isController });
-  const fleetPending = fleet.isController && zonesQ.query.isPending;
+  // whether the other instances' zones are known: else a domain in no zone may still be in one of them
+  const others = fleetCheck({
+    isController: fleet.isController,
+    pending: zonesQ.query.isPending,
+    error: zonesQ.query.isError ? (toProblem(zonesQ.query.error).detail ?? "error") : null,
+    instances: zonesQ.instances,
+    answered: new Set((zonesQ.query.data ?? []).map((p) => p._instance)),
+    inst,
+  });
   const { ctrl: ctrlZones, other: otherZones } = useMemo(() => fleetZones(zonesQ.query.data ?? [], inst), [zonesQ.query.data, inst]);
 
   const watched = form.watch("domains") ?? noDomains;
@@ -308,10 +316,13 @@ export function HostDNSRecords({ form, hostId }: { form: HostFormApi; hostId?: s
   const byDomain = new Map<string, DNSHostChange>();
   for (const c of plan.data ?? []) if (c.action !== "delete") byDomain.set(c.domain, c);
   const deletes = (plan.data ?? []).filter((c) => c.action === "delete" || c.action === "keep");
-  const proxySwitch = hostProxied(
-    proxyAll,
-    ownNames.map((d) => byDomain.get(d)?.record?.proxied),
-  );
+  // the host's switch waits for the plan (the records' proxy settings) instead of showing off and flipping
+  const proxyRecords = ownNames.flatMap((d) => {
+    const c = byDomain.get(d);
+    const counts = c && (c.action === "create" || c.action === "update" || c.action === "unchanged") && c.note !== "proxy_off_private" && c.reason !== "points_already";
+    return counts ? [c.record?.proxied === true] : [];
+  });
+  const proxy = hostProxyState(proxyAll, proxyRecords, ownNames.length === 0 || plan.data !== undefined || plan.isError);
 
   // The save step reads the latest state through a ref (the form calls it while saving).
   const prepare: Prepare = async (dryRun, onProgress) => {
@@ -386,18 +397,27 @@ export function HostDNSRecords({ form, hostId }: { form: HostFormApi; hostId?: s
       page).
     </NoteLine>
   ));
-  const unmanagedLines = fleetPending
-    ? unmanaged.map((d) => (
-        <li key={`none-${d}`} className="flex items-center gap-1.5 text-muted">
+  const unmanagedLines = noZoneReasons(unmanaged, ownQ.data ?? {}, instName, checkZone, others).map((t) => (
+    <NoteLine key={t} tone="warn">
+      {t}
+    </NoteLine>
+  ));
+  // the other instances' zones are not known: the lines above say so, this asks again
+  const recheck = unmanaged.length > 0 && others.state !== "ok" && (
+    <li className="flex items-center gap-2 text-muted">
+      {others.state === "pending" ? (
+        <>
           <LoaderCircle className="size-3.5 shrink-0 animate-spin" aria-hidden />
-          <span className="font-mono wrap-anywhere">{d}</span>: looking for its zone on the other instances…
-        </li>
-      ))
-    : noZoneReasons(unmanaged, ownQ.data ?? {}, instName, checkZone).map((t) => (
-        <NoteLine key={t} tone="warn">
-          {t}
-        </NoteLine>
-      ));
+          Looking for the zones on the other instances…
+        </>
+      ) : (
+        <Button size="sm" variant="ghost" pending={zonesQ.query.isFetching} onClick={() => void zonesQ.query.refetch()}>
+          <RotateCw aria-hidden />
+          Try again
+        </Button>
+      )}
+    </li>
+  );
 
   if (state.kind === "no_credential")
     return (
@@ -448,9 +468,11 @@ export function HostDNSRecords({ form, hostId }: { form: HostFormApi; hostId?: s
         )}
         {manage && canWrite && !local && (
           <span className="inline-flex items-center gap-1.5">
+            {proxy.pending && <LoaderCircle className="size-3.5 shrink-0 animate-spin text-muted" aria-label="Reading the records" />}
             <Switch
               id={proxyId}
-              checked={proxySwitch}
+              checked={proxy.checked}
+              disabled={proxy.pending}
               onCheckedChange={(v) => {
                 setProxyChoice(v);
                 // the host's switch sets every domain; a domain's own switch overrides it again afterwards
@@ -458,6 +480,7 @@ export function HostDNSRecords({ form, hostId }: { form: HostFormApi; hostId?: s
               }}
             />
             <label htmlFor={proxyId}>Proxied by Cloudflare</label>
+            {proxy.mixed && <span className="text-muted">(some records proxied)</span>}
           </span>
         )}
         <Link to="/dns" className="text-accent hover:underline">
@@ -539,6 +562,7 @@ export function HostDNSRecords({ form, hostId }: { form: HostFormApi; hostId?: s
             ))}
           {elsewhereLines}
           {unmanagedLines}
+          {recheck}
         </ul>
       )}
       {manage && canWrite && names.length > 0 && (managed || sharing) && <p className="text-xs text-muted">Applied when you save the host.</p>}

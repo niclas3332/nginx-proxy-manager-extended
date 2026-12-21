@@ -51,11 +51,50 @@ export function placeDomains(names: readonly string[], own: readonly ZoneRef[], 
 const quoted = (names: string[]) => names.map((n) => `"${n}"`).join(", ");
 
 /**
+ * Whether the zones of the other instances (fleet live list) are known. ok: answered (or no fleet); pending: still
+ * loading; failed: the list or some instances' answers are missing. who = whose zones ("the controller's zones").
+ */
+export type FleetCheck = { state: "ok" } | { state: "pending"; who: string } | { state: "failed"; who: string; error: string };
+
+/** An instance entry of the fleet live answer. */
+export type FleetEntryState = { ref: InstanceRef; name: string; state: string; error?: string };
+
+/**
+ * The FleetCheck of the fleet live list for a host on inst: the whole query (pending, error) and every instance other
+ * than inst that gave no zones (answered = the instances with data in the answer).
+ */
+export function fleetCheck(o: {
+  isController: boolean;
+  pending: boolean;
+  error: string | null;
+  instances: readonly FleetEntryState[] | null;
+  answered: ReadonlySet<InstanceRef>;
+  inst: InstanceRef;
+}): FleetCheck {
+  if (!o.isController) return { state: "ok" };
+  const whole = o.inst !== null ? "the controller's zones" : "the other instances' zones";
+  if (o.error !== null) return { state: "failed", who: whole, error: o.error };
+  if (o.pending) return { state: "pending", who: whole };
+  const missing = (o.instances ?? []).filter((i) => i.ref !== o.inst && !o.answered.has(i.ref));
+  if (missing.length === 0) return { state: "ok" };
+  const who =
+    missing.length === 1 && missing[0].ref === null && o.inst !== null ? "the controller's zones" : `the zones of ${missing.map((i) => i.name).join(", ")}`;
+  if (missing.every((i) => i.state === "pending")) return { state: "pending", who };
+  return { state: "failed", who, error: missing.map((i) => `${i.name}: ${i.error || i.state}`).join("; ") };
+}
+
+/**
  * Why npme cannot manage the records (and the Cloudflare proxy) of domains no zone holds, one line per domain; one
  * line for all of them when the reason is the same for each (no credential, or none whose zones could be read).
  * own = the list-dns-zones answer of the host's instance; zoneOfDomain = the zone the DNS check found ("" = unknown).
  */
-export function noZoneReasons(domains: readonly string[], own: ZonesAnswer, instName: string, zoneOfDomain: (d: string) => string): string[] {
+export function noZoneReasons(
+  domains: readonly string[],
+  own: ZonesAnswer,
+  instName: string,
+  zoneOfDomain: (d: string) => string,
+  others: FleetCheck = { state: "ok" },
+): string[] {
   if (domains.length === 0) return [];
   const creds = own.credentials ?? [];
   const what =
@@ -70,6 +109,11 @@ export function noZoneReasons(domains: readonly string[], own: ZonesAnswer, inst
   const account =
     working.length === 1 ? `the Cloudflare account of "${working[0].name}"` : `the Cloudflare accounts of ${quoted(working.map((c) => c.name))}`;
   const more = failed.length ? ` (${failText})` : "";
+  // the zones of the other instances are not known: the domain may be in one of them, so never say "not in the account"
+  if (others.state !== "ok") {
+    const why = others.state === "pending" ? "still loading" : others.error;
+    return domains.map((d) => `${d}: not in the zones of ${quoted(working.map((c) => c.name))}${more} — ${others.who} could not be checked (${why}).`);
+  }
   return domains.map((d) => {
     const zone = zoneOfDomain(d);
     const which = zone ? `the zone ${zone} is not in ${account}` : `no zone in ${account} holds it`;
@@ -107,6 +151,23 @@ export function boxState(o: {
   // lines say why) or the controller has zones the save can share
   const usable = (o.own.data.credentials?.length ?? 0) > 0 || o.ctrl.length > 0;
   return usable ? { kind: "ready", places } : { kind: "no_credential", places };
+}
+
+/**
+ * The host's "Proxied by Cloudflare" switch. choice = the user's switch; records = the proxy setting of each record
+ * the plan keeps for the host (create, update, unchanged); planned = the plan is loaded. pending: the records are
+ * not known yet (the switch waits instead of flipping); checked: the choice, else on when every record is proxied;
+ * mixed: some records are proxied and some not (the switch shows off).
+ */
+export function hostProxyState(
+  choice: boolean | undefined,
+  records: readonly boolean[],
+  planned: boolean,
+): { checked: boolean; pending: boolean; mixed: boolean } {
+  if (choice !== undefined) return { checked: choice, pending: false, mixed: false };
+  if (!planned) return { checked: false, pending: true, mixed: false };
+  const on = records.filter(Boolean).length;
+  return { checked: hostProxied(undefined, records), pending: false, mixed: on > 0 && on < records.length };
 }
 
 /**

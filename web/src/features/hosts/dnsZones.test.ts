@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { boxState, fleetZones, hostProxied, noZoneReasons, placeDomains, zoneRefs, type FleetZonesPart, type ZonesAnswer } from "./dnsZones";
+import { boxState, fleetCheck, fleetZones, hostProxied, hostProxyState, noZoneReasons, placeDomains, zoneRefs, type FleetZonesPart, type ZonesAnswer } from "./dnsZones";
 
 const zone = (name: string, cred = "c1", credName = "Cloudflare main") => ({ id: `z-${name}`, name, credential_id: cred, credential_name: credName });
 const answer = (zones: string[], creds: { name: string; error?: string }[] = [{ name: "Cloudflare main" }]): ZonesAnswer => ({
@@ -91,5 +91,54 @@ describe("hostProxied", () => {
     expect(hostProxied(undefined, [true, false])).toBe(false);
     expect(hostProxied(undefined, [true, undefined])).toBe(false);
     expect(hostProxied(undefined, [])).toBe(false);
+  });
+});
+
+describe("hostProxyState", () => {
+  it("waits for the plan instead of showing off and flipping", () => {
+    expect(hostProxyState(undefined, [], false)).toEqual({ checked: false, pending: true, mixed: false });
+    expect(hostProxyState(undefined, [true, true], true)).toEqual({ checked: true, pending: false, mixed: false });
+  });
+  it("shows mixed records as off with the mixed flag", () => {
+    expect(hostProxyState(undefined, [true, false], true)).toEqual({ checked: false, pending: false, mixed: true });
+    expect(hostProxyState(undefined, [false, false], true)).toEqual({ checked: false, pending: false, mixed: false });
+  });
+  it("follows the user's choice at once, also before the plan is loaded", () => {
+    expect(hostProxyState(true, [false], false)).toEqual({ checked: true, pending: false, mixed: false });
+  });
+});
+
+describe("fleetCheck and noZoneReasons without the other instances' zones", () => {
+  const entry = (ref: string | null, name: string, state = "online", error?: string) => ({ ref, name, state, error });
+  const ok = { isController: true, pending: false, error: null, instances: [entry(null, "ctrl"), entry("edge", "edge")], inst: "edge" };
+
+  it("is ok without a fleet or when every other instance answered", () => {
+    expect(fleetCheck({ ...ok, isController: false, pending: true, answered: new Set() })).toEqual({ state: "ok" });
+    expect(fleetCheck({ ...ok, answered: new Set([null]) })).toEqual({ state: "ok" });
+  });
+
+  it("is pending or failed while the controller's zones are not known", () => {
+    expect(fleetCheck({ ...ok, pending: true, answered: new Set() })).toEqual({ state: "pending", who: "the controller's zones" });
+    expect(fleetCheck({ ...ok, error: "Bad gateway", answered: new Set() })).toEqual({ state: "failed", who: "the controller's zones", error: "Bad gateway" });
+    expect(fleetCheck({ ...ok, instances: [entry(null, "ctrl", "online", "timeout"), entry("edge", "edge")], answered: new Set(["edge"]) })).toEqual({
+      state: "failed",
+      who: "the controller's zones",
+      error: "ctrl: timeout",
+    });
+    expect(fleetCheck({ ...ok, instances: [entry(null, "ctrl", "pending")], answered: new Set() })).toEqual({ state: "pending", who: "the controller's zones" });
+    expect(fleetCheck({ ...ok, inst: null, instances: [entry(null, "ctrl"), entry("lab", "lab", "offline")], answered: new Set([null]) })).toEqual({
+      state: "failed",
+      who: "the zones of lab",
+      error: "lab: offline",
+    });
+  });
+
+  it("never says 'not in the account' while those zones are not known", () => {
+    const failed = { state: "failed" as const, who: "the controller's zones", error: "timeout" };
+    const [line] = noZoneReasons(["tools.example.net"], answer(["example.com"]), "edge", () => "example.net", failed);
+    expect(line).toBe('tools.example.net: not in the zones of "Cloudflare main" — the controller\'s zones could not be checked (timeout).');
+    expect(line).not.toContain("not in the Cloudflare account");
+    const [wait] = noZoneReasons(["tools.example.net"], answer(["example.com"]), "edge", () => "", { state: "pending", who: "the controller's zones" });
+    expect(wait).toBe('tools.example.net: not in the zones of "Cloudflare main" — the controller\'s zones could not be checked (still loading).');
   });
 });
