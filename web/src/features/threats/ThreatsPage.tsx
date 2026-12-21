@@ -14,7 +14,7 @@ import { formatDateTime, formatNumber, formatPercent } from "../../lib/format";
 import { toProblem } from "../../lib/problem";
 import { analyticsOff, rowHostKey, useHostName, type TopItem } from "../analytics/api";
 import { useBlockState } from "../analytics/blockState";
-import { AddressBadge } from "../analytics/components/BlockBadges";
+import { AddressBadge, RowBlockMenu } from "../analytics/components/BlockBadges";
 import { FilterBar } from "../analytics/components/FilterBar";
 import { WorldMap } from "../analytics/components/WorldMap";
 import { normalizeValue, valueError, type Cond, type CondField } from "../analytics/conds";
@@ -31,6 +31,7 @@ import { FleetThreats } from "./FleetThreats";
 import { Funnel } from "./Funnel";
 import { REQUEST_RULES, ruleLabel } from "./labels";
 import { mergeThreats, retentionText, type MergedThreats, type ThreatTopItem } from "./merge";
+import { AddressLinksMenu } from "./AddressLinks";
 import { ProfileLink } from "./ProfileLink";
 import { RejectionsChart } from "./RejectionsChart";
 
@@ -290,7 +291,7 @@ function Addresses({ state, enabled, several, hrefIn }: { state: AnalyticsState;
   const blocks = useBlockState(useMemo(() => visible.map((r) => ({ ip: r.ip, _instance: r._instance })), [visible]));
   return (
     <Card>
-      <CardHeader title="Addresses" description="Full addresses with a refused request or a rule hit (stored single requests). Click an address for its profile." />
+      <CardHeader title="Addresses" description="Full addresses with a refused request or a rule hit (stored single requests). Click an address for its profile; the row menus link its views and block, unblock or allow it on the row's instance." />
       <CardContent className="space-y-3">
         {q.query.isPending ? (
           <SkeletonRows rows={4} />
@@ -309,6 +310,9 @@ function Addresses({ state, enabled, several, hrefIn }: { state: AnalyticsState;
                 <TH className="hidden text-right sm:table-cell">Requests</TH>
                 <TH className="hidden md:table-cell">Network</TH>
                 <TH className="hidden lg:table-cell">Last seen</TH>
+                <TH className="w-px">
+                  <span className="sr-only">Actions</span>
+                </TH>
               </tr>
             </THead>
             <TBody>
@@ -343,6 +347,12 @@ function Addresses({ state, enabled, several, hrefIn }: { state: AnalyticsState;
                       {a.asn_org || (a.asn ? `AS${a.asn}` : "–")}
                     </TD>
                     <TD className="hidden text-[13px] whitespace-nowrap lg:table-cell">{a.last_seen ? formatDateTime(a.last_seen) : "–"}</TD>
+                    <TD className="whitespace-nowrap">
+                      <span className="flex items-center justify-end">
+                        <AddressLinksMenu ip={a.ip} traffic={a._instance} />
+                        <RowBlockMenu ip={a.ip} instance={a._instance} info={blocks.ip({ ip: a.ip, _instance: a._instance })} />
+                      </span>
+                    </TD>
                   </TR>
                 );
               })}

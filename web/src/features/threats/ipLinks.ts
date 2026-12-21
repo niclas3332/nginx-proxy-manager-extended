@@ -4,6 +4,7 @@
 // the caller names the instance the traffic is on (the block's origin, a row of one instance's requests).
 import { DAY_MS, DEFAULT_STATE, toSearch, withCond, type AnalyticsState, type RangeKey } from "../analytics/state";
 import { listPath, type InstanceRef } from "../fleet/instance";
+import { profileHref } from "./api";
 
 export type IPLinkOptions = {
   /** The instance whose traffic the links show (null = this one); undefined = All. Never a fleet copy's instance. */
@@ -15,7 +16,7 @@ export type IPLinkOptions = {
 };
 
 export type IPLinks = {
-  /** /threats/address/<ip> (the profile asks every instance under All). */
+  /** /threats/address/<ip> under All (the profile asks every instance). */
   profile: string;
   /** Analytics → Requests filtered to the address, over a range that covers since (default 7 days). */
   requests: string;
@@ -56,10 +57,8 @@ export function ipLinks(ip: string, opts: IPLinkOptions = {}, now: number = Date
   const base: AnalyticsState = withCond({ ...DEFAULT_STATE, traffic: "all" }, { field: "ip", op: "is", values: [ip] });
   const requests = toSearch({ ...base, ...rangeSince(opts.since, now) });
   const live = toSearch(base);
-  const encoded = encodeURIComponent(ip);
-  const profile = `/threats/address/${encoded}`;
   return {
-    profile: opts.traffic === undefined ? profile : listPath(opts.traffic, profile),
+    profile: profileHref(ip),
     requests: withInstance("/analytics/requests", requests, opts.traffic),
     live: withInstance("/analytics/live", live, opts.traffic),
     blocked: withInstance("/blocked-ips", new URLSearchParams({ ip, q: ip }), opts.list),

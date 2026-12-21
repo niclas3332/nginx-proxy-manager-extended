@@ -43,10 +43,10 @@ function sourceLine(s: BlockSource, ended: boolean): string {
 
 /**
  * "Blocked" (sources and until in the tooltip) or "Was blocked" (ended in the last 30 days) of an address; nothing
- * otherwise. link: the badge opens the address profile (off inside a row that is a button itself); instance: the
+ * otherwise. link: the badge opens the address profile under All (off inside a row that is a button itself); instance: the
  * instance the row comes from (undefined = the page's selection).
  */
-export function AddressBadge({ ip, info, link = true, instance }: { ip: string; info?: IPBlock; link?: boolean; instance?: InstanceRef }) {
+export function AddressBadge({ ip, info, link = true }: { ip: string; info?: IPBlock; link?: boolean; instance?: InstanceRef }) {
   if (!info || (info.state !== "blocked" && info.state !== "was_blocked")) return null;
   const blocked = info.state === "blocked";
   const sources = (info.sources ?? []).filter((s) => (blocked ? !s.ended_at : true));
@@ -63,7 +63,7 @@ export function AddressBadge({ ip, info, link = true, instance }: { ip: string; 
   return (
     <Tooltip content={tip}>
       {link ? (
-        <Link to={profileHref(ip, instance)} className="inline-flex shrink-0 rounded-full" aria-label={`${blocked ? "Blocked" : "Was blocked"}: show the profile of ${ip}`}>
+        <Link to={profileHref(ip)} className="inline-flex shrink-0 rounded-full" aria-label={`${blocked ? "Blocked" : "Was blocked"}: show the profile of ${ip}`}>
           {badge}
         </Link>
       ) : (

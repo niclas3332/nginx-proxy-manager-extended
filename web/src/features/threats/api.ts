@@ -70,12 +70,11 @@ export function selectionOf(instance: InstanceRef | undefined): Selection | unde
 }
 
 /**
- * Page path of the profile of an address: /threats/address/<ip>, with ?instance=<id> for an address seen on another
- * fleet instance (null and undefined: the selection of the page that opens it).
+ * Page path of the profile of an address: /threats/address/<ip> under All, so it shows the address on every instance
+ * (owner UX round 2026-12-21, item 20: never only the instance of a row, which may hold just a fleet copy of a block).
  */
-export function profileHref(ip: string, instance?: InstanceRef): string {
-  const path = `/threats/address/${encodeURIComponent(ip)}`;
-  return instance ? `${path}?instance=${encodeURIComponent(instance)}` : path;
+export function profileHref(ip: string): string {
+  return `/threats/address/${encodeURIComponent(ip)}`;
 }
 
 /** Conditions of every refused request and of every request with a rule hit. */
