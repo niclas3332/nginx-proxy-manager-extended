@@ -49,9 +49,19 @@ function OutLink({ href, children }: { href: string; children: ReactNode }) {
   );
 }
 
-/** Latest release from the daily update check; nothing while the check is off or has not run yet. */
-function UpdateLine() {
-  const u = useUpdateStatus().data;
+/**
+ * Latest release from the daily update check of an instance (null = this one; another one through the fleet, so
+ * "available" compares with its version); nothing while the check is off or has not run yet.
+ */
+function UpdateLine({ instance }: { instance: InstanceRef }) {
+  const local = useUpdateStatus();
+  const remote = useQuery({
+    queryKey: ikey(instance, qk.updateStatus),
+    enabled: instance !== null,
+    queryFn: async () => unwrap(await clientFor(instance).GET("/api/v1/system/update")),
+    staleTime: 5 * 60_000,
+  });
+  const u = instance === null ? local.data : remote.data;
   if (!u || !u.enabled || !u.latest) return null;
   return (
     <p className="text-sm">
@@ -137,7 +147,7 @@ function About({ instance, all }: { instance: InstanceRef; all: boolean }) {
             )
           }
         </QueryState>
-        <UpdateLine />
+        <UpdateLine instance={instance} />
         <ul className="space-y-3 text-sm">
           <li>
             <OutLink href="/api/docs">API docs</OutLink>
