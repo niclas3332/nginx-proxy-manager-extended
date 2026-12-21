@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { answeredInstances, groupByFleet, instancesLabel, instanceTotal, sumOf } from "./fleetGroup";
+import { answeredInstances, distinctLabels, groupByFleet, instanceHint, instancesLabel, instanceTotal, sumOf } from "./fleetGroup";
 import type { Tagged } from "./merge";
 
 type Block = { id: string; ip: string; reason: string; hits: number };
@@ -71,5 +71,18 @@ describe("answeredInstances", () => {
       ),
     ).toEqual([{ ref: null, name: "ctl" }]);
     expect(answeredInstances(null, "here")).toEqual([{ ref: null, name: "here" }]);
+  });
+});
+
+describe("distinctLabels", () => {
+  test("only colliding names get their hint", () => {
+    const m = distinctLabels([
+      { key: "local", name: "npme", hint: "this controller" },
+      { key: "a", name: "npme", hint: "npme.example.net" },
+      { key: "b", name: "web", hint: "web.example.net" },
+    ]);
+    expect([...m.values()]).toEqual(["npme (this controller)", "npme (npme.example.net)", "web"]);
+    expect(instanceHint("https://npme.example.net:8443/", "x")).toBe("npme.example.net:8443");
+    expect(instanceHint("", "0193abcd-ef")).toBe("0193abcd");
   });
 });

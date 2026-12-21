@@ -13,10 +13,12 @@ import {
 import { useCallback, useMemo, useState } from "react";
 import { useSearchParams } from "react-router";
 import { api, unwrap } from "../../api/client";
+import { queryClient } from "../../api/queryClient";
 import { qk } from "../../api/keys";
 import type { components } from "../../api/schema";
 import { useMe } from "../auth/useMe";
 import type { InstanceRef } from "./context";
+import { distinctLabels, instanceHint } from "./fleetGroup";
 import { loadMoreState, mergeTagged, nextCursors, pageSources, refOf, visibleMerged, type ListInstance, type PageEntry, type Tagged } from "./merge";
 
 export { rowKey, type ListInstance, type Tagged } from "./merge";
@@ -139,6 +141,10 @@ export function useFleetInstances() {
     const instances = data?.instances ?? [];
     const byId = new Map(instances.map((i) => [i.id, i]));
     const localName = data?.local.name || "This instance";
+    const labels = distinctLabels([
+      { key: "local", name: localName, hint: "this controller" },
+      ...instances.map((i) => ({ key: i.id, name: i.name, hint: instanceHint(i.ui_url, i.id) })),
+    ]);
     return {
       query,
       loading: enabled && query.isPending,
@@ -147,8 +153,8 @@ export function useFleetInstances() {
       instances,
       /** The instance with this ID, undefined when unknown. */
       find: (id: string) => byId.get(id),
-      /** Display name of an instance reference (null = this instance). */
-      nameOf: (ref: InstanceRef) => (ref === null ? localName : (byId.get(ref)?.name ?? ref)),
+      /** Display name of an instance reference (null = this instance); a name two instances share gets the host of its UI (or "this controller") added. */
+      nameOf: (ref: InstanceRef) => labels.get(ref ?? "local") ?? (ref === null ? localName : (byId.get(ref)?.name ?? ref)),
     };
     // query is a new object on every render; data and status are what the result depends on.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -193,11 +199,25 @@ export function selectionRef(v: Selection): InstanceRef | undefined {
   return v === "local" ? null : v;
 }
 
+/**
+ * Display name of an entry of a fleet answer: the instance's name, with the host of its UI (or "this controller")
+ * when two instances share the name (distinctLabels over the cached instance list).
+ */
+function entryName(e: { id: string; name: string }): string {
+  const d = queryClient.getQueryData<components["schemas"]["FleetInstancesOutputBody"]>(qk.fleetInstances);
+  if (!d?.instances?.length) return e.name;
+  const labels = distinctLabels([
+    { key: "local", name: d.local.name || "This instance", hint: "this controller" },
+    ...d.instances.map((i) => ({ key: i.id, name: i.name, hint: instanceHint(i.ui_url, i.id) })),
+  ]);
+  return labels.get(e.id) ?? e.name;
+}
+
 function listInstance(e: FleetEntry, error?: string): ListInstance {
   return {
     ref: refOf(e.id),
     id: e.id,
-    name: e.name,
+    name: entryName(e),
     state: e.state,
     fetchedAt: e.fetched_at,
     error: error ?? e.error,
@@ -222,7 +242,7 @@ function toMerged<T>(body: FleetEntries, pick: (body: unknown) => T[]): Merged<T
     let error: string | undefined;
     if (e.body !== undefined && e.body !== null) {
       try {
-        parts.push({ ref: refOf(e.id), name: e.name, items: pick(e.body) ?? [] });
+        parts.push({ ref: refOf(e.id), name: entryName(e), items: pick(e.body) ?? [] });
       } catch {
         // An instance of another version may answer in another shape.
         error = "invalid_answer";
@@ -416,7 +436,7 @@ async function fetchLivePage<T>(
       }
       const next = ok ? ((e.body as { next_cursor?: string }).next_cursor ?? "") : "";
       const hidden = ok && (e.body as { hidden?: boolean }).hidden === true;
-      return { id: e.id, name: e.name, state: e.state, error, ok: ok && error === e.error, items, next, hidden, stale: e.stale, asOf: e.as_of };
+      return { id: e.id, name: entryName(e), state: e.state, error, ok: ok && error === e.error, items, next, hidden, stale: e.stale, asOf: e.as_of };
     }),
   };
 }

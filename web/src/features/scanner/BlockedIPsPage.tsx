@@ -28,6 +28,7 @@ import { InstancesCell, PerInstanceToggle, useFleetGrouping, type FleetEntry } f
 import { InstanceChooserButton, useInstanceSkip } from "../fleet/InstanceChooser";
 import { hostsQuery, type Host } from "../hosts/api";
 import { useCrowdSecStatus, type CrowdSecStatus } from "../settings/crowdsec";
+import { useCrowdSecAnalytics } from "../crowdsec/api";
 import {
   blockOrigin,
   blocksPageSize,
@@ -191,16 +192,53 @@ function Honeypots({ all }: { all: boolean }) {
   );
 }
 
+/** One Local API and the instances that pull from it; addresses = what it blocks (the highest count of them). */
+type LapiGroup = { names: string[]; addresses: number };
+
 /**
- * Shown while CrowdSec is on: its blocks are separate from the scanner's list. parts = the addresses per instance with
- * CrowdSec on (a controller with All selected, more than one instance): the text adds them up and names each.
+ * Instances with CrowdSec on, grouped by their Local API (lapi_key of the CrowdSec analytics; unknown = the
+ * instance alone, so nothing is ever added up twice). null while a key is not known for every instance.
  */
-function CrowdSecNote({ addresses, parts }: { addresses: number; parts?: { name: string; addresses: number }[] }) {
-  const each = parts && parts.length > 1 ? ` (${parts.map((x) => `${x.name}: ${formatNumber(x.addresses)}`).join(", ")})` : "";
+export function lapiGroups(on: { key: string | undefined; name: string; addresses: number }[]): LapiGroup[] | null {
+  if (on.some((x) => x.key === undefined)) return null;
+  const by = new Map<string, LapiGroup>();
+  for (const x of on) {
+    const g = by.get(x.key!);
+    if (g) {
+      g.names.push(x.name);
+      g.addresses = Math.max(g.addresses, x.addresses);
+    } else by.set(x.key!, { names: [x.name], addresses: x.addresses });
+  }
+  return [...by.values()];
+}
+
+const addrWord = (n: number) => (n === 1 ? "address" : "addresses");
+
+/**
+ * Shown while CrowdSec is on: its blocks are separate from the scanner's list. groups (a controller with All
+ * selected): one entry per Local API; instances that share one see the same decisions, so their count is taken once.
+ * perInstance = the counts per instance while the Local APIs are not known yet (then nothing is added up).
+ */
+function CrowdSecNote({ addresses, groups, perInstance }: { addresses?: number; groups?: LapiGroup[] | null; perInstance?: { name: string; addresses: number }[] }) {
+  let text: string;
+  if (groups && groups.length > 0) {
+    const total = groups.reduce((n, g) => n + g.addresses, 0);
+    const shared = groups.length === 1 && groups[0].names.length > 1;
+    const parts = groups.map((g) => `${formatNumber(g.addresses)} on ${g.names.join(", ")}${g.names.length > 1 ? " (one shared Local API)" : ""}`);
+    text = shared
+      ? `CrowdSec blocks ${formatNumber(total)} more ${addrWord(total)}, the same on all ${groups[0].names.length} instances (${groups[0].names.join(", ")} share one Local API)`
+      : groups.length === 1
+        ? `CrowdSec blocks ${formatNumber(total)} more ${addrWord(total)}`
+        : `CrowdSec blocks ${formatNumber(total)} more ${addrWord(total)}: ${parts.join("; ")}`;
+  } else if (perInstance && perInstance.length > 1) {
+    text = `CrowdSec blocks more addresses: ${perInstance.map((x) => `${x.name}: ${formatNumber(x.addresses)}`).join(", ")}`;
+  } else {
+    const n = addresses ?? perInstance?.[0]?.addresses ?? 0;
+    text = `CrowdSec blocks ${formatNumber(n)} more ${addrWord(n)}`;
+  }
   return (
     <p role="note" className="text-[13px] text-muted">
-      CrowdSec blocks {formatNumber(addresses)} more {addresses === 1 ? "address" : "addresses"}
-      {each}, separately from the scanner blocks. See the CrowdSec tab.
+      {text}, separately from the scanner blocks. See the CrowdSec tab.
     </p>
   );
 }
@@ -891,6 +929,12 @@ function BlockedIPs({ all }: { all: boolean }) {
   });
   const crowdsecOn = crowdsec.data !== undefined && crowdsec.data.state !== "off";
   const allCrowdSecData = allCrowdSec.query.data;
+  // The Local API of each instance (lapi_key; "" = none), so instances that share one are counted once.
+  const csAnalytics = useCrowdSecAnalytics("24h", allowed && all);
+  const lapiKeys = useMemo(
+    () => new Map((csAnalytics.query.data ?? []).map((a) => [a._instance ?? "local", a.lapi_key || `instance:${a._instance ?? "local"}`])),
+    [csAnalytics.query.data],
+  );
   // All: CrowdSec per instance. on = the instances with CrowdSec on, off = those with it off (unknown ones in neither).
   const cs = useMemo(() => {
     const list = allCrowdSecData ?? [];
@@ -978,7 +1022,12 @@ function BlockedIPs({ all }: { all: boolean }) {
           </>
         )}
         {!all && crowdsecOn && <CrowdSecNote addresses={crowdsec.data?.addresses ?? 0} />}
-        {all && cs.on.length > 0 && <CrowdSecNote addresses={cs.addresses} parts={cs.on.map((x) => ({ name: x._instanceName, addresses: x.addresses }))} />}
+        {all && cs.on.length > 0 && (
+          <CrowdSecNote
+            groups={lapiGroups(cs.on.map((x) => ({ key: lapiKeys.get(x._instance ?? "local"), name: x._instanceName, addresses: x.addresses })))}
+            perInstance={cs.on.map((x) => ({ name: x._instanceName, addresses: x.addresses }))}
+          />
+        )}
         <IPCheck all={all} />
         <Honeypots all={all} />
         <section aria-label="Blocks">

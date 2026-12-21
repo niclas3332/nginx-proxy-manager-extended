@@ -98,3 +98,23 @@ export function instanceNames(e: FleetEntry<unknown>): string[] {
 export function instanceKeys(e: FleetEntry<unknown>): string[] {
   return e.instances.map((i) => refKey(i.ref));
 }
+
+/**
+ * Display labels that tell instances apart: a name used by more than one instance gets its hint in brackets
+ * ("npme (198.51.100.4)", "npme (this controller)"); unique names stay as they are. Returns label per key.
+ */
+export function distinctLabels(list: readonly { key: string; name: string; hint: string }[]): Map<string, string> {
+  const count = new Map<string, number>();
+  for (const x of list) count.set(x.name, (count.get(x.name) ?? 0) + 1);
+  return new Map(list.map((x) => [x.key, (count.get(x.name) ?? 0) > 1 && x.hint ? `${x.name} (${x.hint})` : x.name]));
+}
+
+/** Hint of an instance for distinctLabels: the host of its own UI, else the start of its ID. */
+export function instanceHint(uiURL: string, id: string): string {
+  try {
+    if (uiURL) return new URL(uiURL).host;
+  } catch {
+    // not a URL: fall back to the ID
+  }
+  return id.slice(0, 8);
+}
