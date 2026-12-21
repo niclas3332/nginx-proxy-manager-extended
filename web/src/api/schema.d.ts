@@ -2347,13 +2347,13 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
-        put?: never;
         /**
          * Check where the domains of a host point
-         * @description Read-only (POST only for the body; nothing is changed or audited). Looks up the A and AAAA records of up to 20 domains with the resolver of this instance (3 s per lookup) and compares them with the public addresses of this instance (get-public-addresses plus the addresses sent): points_here, proxied (every record is in Cloudflare's published ranges), elsewhere, resolves (no public address known), none, error or invalid. It also looks up the NS records of each registrable domain: when they are Cloudflare's and a Cloudflare DNS credential is linked (update-dns-check-settings), the zone's records are read through the Cloudflare API (read-only, 10 s), so a proxied record is judged by its origin address. At most 30 checks per minute per user or token (429 rate_limited).
+         * @description Read-only (nothing is changed or audited). Looks up the A and AAAA records of up to 20 domains with the resolver of this instance (3 s per lookup) and compares them with the public addresses of this instance (get-public-addresses plus the addresses sent): points_here, proxied (every record is in Cloudflare's published ranges), elsewhere, resolves (no public address known), none, error or invalid. It also looks up the NS records of each registrable domain: when they are Cloudflare's and a Cloudflare DNS credential is linked (update-dns-check-settings), the zone's records are read through the Cloudflare API (read-only, 10 s), so a proxied record is judged by its origin address. At most 30 checks per minute per user or token (429 rate_limited).
          */
-        post: operations["check-host-dns"];
+        get: operations["check-host-dns"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -7546,18 +7546,6 @@ export interface components {
             notes: string[] | null;
             /** @description The effective build plan (overrides applied) */
             plan: components["schemas"]["Plan"];
-        };
-        DnsCheckInputBody: {
-            /**
-             * Format: uri
-             * @description A URL to the JSON Schema for this object.
-             * @example https://example.com/api/v1/schemas/DnsCheckInputBody.json
-             */
-            readonly $schema?: string;
-            /** @description More addresses of this instance the caller knows (for example the controller's view of it from list-fleet-instances); private ones are ignored */
-            addresses?: string[] | null;
-            /** @description The domains of the host (a wildcard *.example.com is checked with a random name below it) */
-            domains: string[] | null;
         };
         DnsCheckOutputBody: {
             /**
@@ -19741,16 +19729,17 @@ export interface operations {
     };
     "check-host-dns": {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description The domains of the host, comma-separated (a wildcard *.example.com is checked with a random name below it) */
+                domains?: string[] | null;
+                /** @description More addresses of this instance the caller knows, comma-separated (for example the controller's view of it from list-fleet-instances); private ones are ignored */
+                addresses?: string[] | null;
+            };
             header?: never;
             path?: never;
             cookie?: never;
         };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["DnsCheckInputBody"];
-            };
-        };
+        requestBody?: never;
         responses: {
             /** @description OK */
             200: {

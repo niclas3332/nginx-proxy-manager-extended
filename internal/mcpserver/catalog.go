@@ -84,7 +84,7 @@ var catalog = []catalogEntry{
 	{op: "enable-host"},
 	{op: "disable-host"},
 	{op: "set-host-crowdsec-appsec"},
-	{op: "check-host-dns", body: true},
+	{op: "check-host-dns"},
 	{op: "get-public-addresses"},
 	{op: "get-dns-check-settings"},
 	{op: "update-dns-check-settings", notes: []string{noteReplace}},
@@ -347,7 +347,6 @@ var openWorld = map[string]bool{
 // readOnlyPost are POST operations that change nothing (POST only for the body).
 var readOnlyPost = map[string]bool{
 	"post-fleet-live": true,
-	"check-host-dns":  true,
 }
 
 // fleetPath reports whether path is a fleet operation of this instance (/api/v1/fleet or below): the fleet proxy

@@ -101,10 +101,8 @@ func ownAddrs(ctx context.Context, d Deps) (string, []publicAddrBody) {
 }
 
 type dnsCheckInput struct {
-	Body struct {
-		Domains   []string `json:"domains" minItems:"1" maxItems:"20" doc:"The domains of the host (a wildcard *.example.com is checked with a random name below it)"`
-		Addresses []string `json:"addresses,omitempty" maxItems:"20" doc:"More addresses of this instance the caller knows (for example the controller's view of it from list-fleet-instances); private ones are ignored"`
-	}
+	Domains   []string `query:"domains" minItems:"1" maxItems:"20" doc:"The domains of the host, comma-separated (a wildcard *.example.com is checked with a random name below it)"`
+	Addresses []string `query:"addresses" maxItems:"20" doc:"More addresses of this instance the caller knows, comma-separated (for example the controller's view of it from list-fleet-instances); private ones are ignored"`
 }
 
 type dnsCheckResultBody struct {
@@ -243,9 +241,9 @@ func registerDNSCheck(h huma.API, d Deps) {
 
 	lim := &minuteLimiter{n: dnsCheckPerMinute}
 	Register(h, huma.Operation{
-		OperationID: "check-host-dns", Method: http.MethodPost, Path: "/api/v1/hosts/dns-check",
+		OperationID: "check-host-dns", Method: http.MethodGet, Path: "/api/v1/hosts/dns-check",
 		Summary: "Check where the domains of a host point", Tags: []string{"hosts"},
-		Description: "Read-only (POST only for the body; nothing is changed or audited). Looks up the A and AAAA records of up to 20 domains " +
+		Description: "Read-only (nothing is changed or audited). Looks up the A and AAAA records of up to 20 domains " +
 			"with the resolver of this instance (3 s per lookup) and compares them with the public addresses of this instance " +
 			"(get-public-addresses plus the addresses sent): points_here, proxied (every record is in Cloudflare's published ranges), " +
 			"elsewhere, resolves (no public address known), none, error or invalid. It also looks up the NS records of each registrable domain: " +
@@ -253,12 +251,12 @@ func registerDNSCheck(h huma.API, d Deps) {
 			"through the Cloudflare API (read-only, 10 s), so a proxied record is judged by its origin address. " +
 			"At most 30 checks per minute per user or token (429 rate_limited).",
 	}, OpMeta{Scope: read}, func(ctx context.Context, in *dnsCheckInput) (*dnsCheckOutput, error) {
-		for i, v := range in.Body.Domains {
+		for i, v := range in.Domains {
 			if len(v) > 253 {
 				return nil, invalidAnalyticsInput(fmt.Sprintf("domains[%d]", i), "at most 253 characters")
 			}
 		}
-		for i, v := range in.Body.Addresses {
+		for i, v := range in.Addresses {
 			if _, err := netip.ParseAddr(strings.TrimSpace(v)); err != nil {
 				return nil, invalidAnalyticsInput(fmt.Sprintf("addresses[%d]", i), "not an IP address")
 			}
@@ -270,7 +268,7 @@ func registerDNSCheck(h huma.API, d Deps) {
 				http.Header{"Retry-After": {"60"}})
 		}
 		_, own := ownAddrs(ctx, d)
-		here := slices.Clone(in.Body.Addresses)
+		here := slices.Clone(in.Addresses)
 		for _, a := range own {
 			here = append(here, a.Addr)
 		}
@@ -285,7 +283,7 @@ func registerDNSCheck(h huma.API, d Deps) {
 		}
 		cctx, cancel := context.WithTimeout(ctx, 25*time.Second)
 		defer cancel()
-		res := c.Check(cctx, in.Body.Domains, here)
+		res := c.Check(cctx, in.Domains, here)
 		out := &dnsCheckOutput{}
 		out.Body.PublicAddresses = orEmpty(here)
 		out.Body.CloudflareLinks = len(doc.CloudflareCredentialIDs)

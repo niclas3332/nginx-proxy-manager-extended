@@ -12,7 +12,6 @@ var opsPrefixes = []struct {
 	ops    []string // nil = every cached operation
 }{
 	{"/api/v1/hosts", []string{"list-hosts", "list-uptime-monitors"}},
-	{"/api/v1/hosts/dns-check", []string{}}, // read-only check (POST for the body): no list changes
 	{"/api/v1/certificates", []string{"list-certificates"}},
 	{"/api/v1/dns-credentials", []string{"list-dns-credentials", "list-certificates"}},
 	{"/api/v1/access-lists", []string{"list-access-lists"}},

@@ -2,6 +2,7 @@ import { Controller } from "react-hook-form";
 import { FormField } from "../../../components/FormField";
 import { ListInput } from "../../../components/ListInput";
 import { Input } from "../../../components/ui/input";
+import { DomainTargetHint } from "../DomainTargetHint";
 import { hasDeployEndpoint } from "../model";
 import { DeployEndpointField } from "./DeployEndpointField";
 import { errorOf, Section, type HostFormApi } from "./fields";
@@ -50,6 +51,7 @@ export function GeneralSection({ form }: { form: HostFormApi }) {
           )}
         />
       )}
+      {kind !== "stream" && <DomainTargetHint domains={form.watch("domains")} />}
       {hasDeployEndpoint(kind) && <DeployEndpointField form={form} />}
     </Section>
   );
