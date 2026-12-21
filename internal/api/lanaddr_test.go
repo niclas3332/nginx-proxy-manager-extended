@@ -1,6 +1,7 @@
 package api
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
@@ -8,7 +9,7 @@ import (
 )
 
 // TestLocalHostDNS: a host only private networks may reach is checked against the LAN addresses of the instance (the
-// lan_addresses setting, then its interfaces) and its managed records point to the LAN address, never proxied.
+// lan_addresses setting when set, else its interfaces) and its managed records point to the LAN address, never proxied.
 func TestLocalHostDNS(t *testing.T) {
 	oldR, oldI := dnsCheckResolver, lanInterfaces
 	dnsCheckResolver = apiFakeResolver{"npme.local.example.com": "192.168.1.9", "pub.local.example.com": "203.0.113.10",
@@ -146,5 +147,86 @@ func TestLocalHostDNS(t *testing.T) {
 	}
 	if len(mem.byName("nas.local.example.com")) != 0 {
 		t.Fatal("a record was written")
+	}
+}
+
+// TestLANSettingReplacesDetection: a wrongly detected interface address is fixed by the setting, which replaces the
+// detection; an empty setting is automatic detection again.
+func TestLANSettingReplacesDetection(t *testing.T) {
+	oldR, oldI := dnsCheckResolver, lanInterfaces
+	dnsCheckResolver = apiFakeResolver{"npme.local.example.com": "192.168.1.9", "other.local.example.com": "192.168.1.50"}
+	lanInterfaces = func() []string { return []string{"192.168.1.50"} } // detected, but not where the LAN reaches npme
+	t.Cleanup(func() { dnsCheckResolver, lanInterfaces = oldR, oldI })
+
+	g := newFixture(t)
+	writer := tokenWith(t, g, authz.Grant{Scope: authz.ScopeHostsRead, Kind: authz.KindAll, ID: "*"},
+		authz.Grant{Scope: authz.ScopeHostsWrite, Kind: authz.KindAll, ID: "*"})
+	admin := map[string]string{"Authorization": "Bearer " + g.token(t, authz.ScopeSettingsWrite)}
+	check := func(name string, want ...string) {
+		t.Helper()
+		rec := g.do("GET", "/api/v1/hosts/dns-check?domains=npme.local.example.com,other.local.example.com&network=local", "", writer, "")
+		if rec.Code != 200 {
+			t.Fatalf("%s: %d %s", name, rec.Code, rec.Body)
+		}
+		for i, r := range decode(t, rec)["results"].([]any) {
+			if v := r.(map[string]any)["verdict"]; v != want[i] {
+				t.Errorf("%s: %v verdict %v, want %s", name, r.(map[string]any)["domain"], v, want[i])
+			}
+		}
+	}
+	settings := func() (stored, detected []any) {
+		t.Helper()
+		m := decode(t, g.do("GET", "/api/v1/settings/lan-addresses", "", writer, ""))
+		return m["lan_addresses"].([]any), m["interface_addresses"].([]any)
+	}
+
+	check("automatic", "lan_other", "points_here")
+	if stored, detected := settings(); len(stored) != 0 || len(detected) != 1 || detected[0] != "192.168.1.50" {
+		t.Fatalf("settings (automatic): %v %v", stored, detected)
+	}
+
+	if rec := g.do("PUT", "/api/v1/settings/lan-addresses", `{"lan_addresses":["192.168.1.9"]}`, admin, ""); rec.Code != 200 {
+		t.Fatalf("set: %d %s", rec.Code, rec.Body)
+	}
+	check("set", "points_here", "lan_other")
+	if stored, detected := settings(); len(stored) != 1 || stored[0] != "192.168.1.9" || len(detected) != 1 {
+		t.Fatalf("settings (set): %v %v", stored, detected)
+	}
+	m := decode(t, g.do("GET", "/api/v1/system/public-addresses", "", writer, ""))
+	if l := m["lan_addresses"].([]any); len(l) != 1 || l[0].(map[string]any)["addr"] != "192.168.1.9" || l[0].(map[string]any)["source"] != "setting" {
+		t.Fatalf("public-addresses lan_addresses = %v", l)
+	}
+
+	if rec := g.do("PUT", "/api/v1/settings/lan-addresses", `{"lan_addresses":[]}`, admin, ""); rec.Code != 200 {
+		t.Fatalf("clear: %d %s", rec.Code, rec.Body)
+	}
+	check("automatic again", "lan_other", "points_here")
+}
+
+// TestLANAddressesNotInYAML: the LAN addresses belong to the machine, the YAML export leaves them out and an import
+// that names them is blocked.
+func TestLANAddressesNotInYAML(t *testing.T) {
+	g := newFixture(t)
+	cookie := g.sessionCookie(t)
+	if rec := g.do("PUT", "/api/v1/settings/lan-addresses", `{"lan_addresses":["192.168.1.9"]}`, csrfHdr, cookie); rec.Code != 200 {
+		t.Fatalf("set: %d %s", rec.Code, rec.Body)
+	}
+	rec := g.do("GET", "/api/v1/config/export", "", nil, cookie)
+	if rec.Code != 200 {
+		t.Fatalf("export: %d %s", rec.Code, rec.Body)
+	}
+	if text := decode(t, rec)["yaml"].(string); strings.Contains(text, "192.168.1.9") || strings.Contains(text, "lan_addresses") {
+		t.Fatalf("the export carries the LAN addresses:\n%s", text)
+	}
+	doc := "apiVersion: npme/v2\nkind: Config\nsettings:\n  lan_addresses:\n    lan_addresses: [192.168.1.20]\n"
+	if code, res := configImport(t, g, cookie, doc, true); code != 200 || planStatus(res, "setting", "lan_addresses") != "blocked" {
+		t.Fatalf("import dry run: %d %v", code, res)
+	}
+	if code, res := configImport(t, g, cookie, doc, false); code != 422 || res["code"] != "config_import_blocked" {
+		t.Fatalf("import: %d %v", code, res)
+	}
+	m := decode(t, g.do("GET", "/api/v1/settings/lan-addresses", "", nil, cookie))
+	if l := m["lan_addresses"].([]any); len(l) != 1 || l[0] != "192.168.1.9" {
+		t.Fatalf("lan_addresses after the import = %v", l)
 	}
 }

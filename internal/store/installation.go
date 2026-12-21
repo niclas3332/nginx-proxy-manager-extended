@@ -22,6 +22,11 @@ const InstallationIDKey = "installation.id"
 // (disaster recovery on new hardware). Backups carry it only in their manifest; never in the YAML export.
 const PreviousInstallationIDsKey = "installation.previous_ids"
 
+// LANAddressesKey is the kv key of the LAN addresses set for this machine (update-lan-address-settings): they belong
+// to the machine like the installation ID, so backups never carry them, a restore keeps the live value and the YAML
+// export leaves them out.
+const LANAddressesKey = "hosts.lan_addresses"
+
 // MaxPreviousInstallationIDs is the most previous installation IDs kept.
 const MaxPreviousInstallationIDs = 20
 

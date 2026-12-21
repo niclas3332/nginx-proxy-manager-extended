@@ -3900,12 +3900,12 @@ export interface paths {
         };
         /**
          * Get the LAN addresses of this instance
-         * @description The LAN addresses a host only private networks may reach (network local or vpn, or custom networks that are all private) must point to: the stored ones and those of this instance's network interfaces. The host DNS check (check-host-dns) and the host DNS records (dns.manage without dns.address) use them. Needs hosts:write on all hosts or settings:write.
+         * @description The LAN addresses a host only private networks may reach (network local or vpn, or custom networks that are all private) must point to: the stored ones when set, else those detected on this instance's network interfaces. The host DNS check (check-host-dns) and the host DNS records (dns.manage without dns.address) use them. Needs hosts:write on all hosts or settings:write.
          */
         get: operations["get-lan-address-settings"];
         /**
          * Set the LAN addresses of this instance
-         * @description Replaces the stored LAN addresses of this instance (at most 10; each an IPv4 or IPv6 address of a network, 422 invalid_input otherwise). npme uses them next to the private addresses of its own network interfaces, so set them when npme cannot see its LAN address (for example in a container on a Docker bridge network, which sees only 172.x). Needs settings:write. Recorded in the audit log as settings.lan_addresses_updated.
+         * @description Replaces the stored LAN addresses of this instance (at most 10; each an IPv4 or IPv6 address of a network, 422 invalid_input otherwise). When set they replace the addresses npme detects on its own network interfaces (so a wrongly detected address can be fixed, or one npme cannot see added, for example in a container on a Docker bridge network, which sees only 172.x); an empty list = automatic detection again. They belong to this machine: never in a backup or the YAML export, a restore keeps the live value. Needs settings:write. Recorded in the audit log as settings.lan_addresses_updated.
          */
         put: operations["update-lan-address-settings"];
         post?: never;
@@ -4585,7 +4585,7 @@ export interface paths {
         };
         /**
          * Get the public addresses of this instance
-         * @description The addresses a domain must point to so that this instance serves it, as far as npme knows them from the fleet: on a controller the address the instances see it connect from, on a managed instance the address of its fleet URL. npme never asks an outside "what is my IP" service, so an instance outside a fleet knows none. Private addresses (LAN, loopback, CGNAT) are left out; private_only says that only such were known. lan_addresses are the LAN addresses of this instance (the lan_addresses setting, then the private addresses of its network interfaces), where the domains of a host only private networks may reach must point; they are listed only for callers with hosts:write on all hosts. Needs hosts:read.
+         * @description The addresses a domain must point to so that this instance serves it, as far as npme knows them from the fleet: on a controller the address the instances see it connect from, on a managed instance the address of its fleet URL. npme never asks an outside "what is my IP" service, so an instance outside a fleet knows none. Private addresses (LAN, loopback, CGNAT) are left out; private_only says that only such were known. lan_addresses are the LAN addresses of this instance (the lan_addresses setting when set, else the private addresses of its network interfaces), where the domains of a host only private networks may reach must point; they are listed only for callers with hosts:write on all hosts. Needs hosts:read.
          */
         get: operations["get-public-addresses"];
         put?: never;
@@ -9932,9 +9932,9 @@ export interface components {
              * @example https://example.com/api/v1/schemas/LanSettingsBody.json
              */
             readonly $schema?: string;
-            /** @description The private addresses of this instance's own network interfaces, which npme uses next to the stored ones (Docker's bridge interfaces and, inside a container, 172.16.0.0/12 left out) */
+            /** @description The private addresses npme detects on this instance's own network interfaces (Docker's bridge interfaces and, inside a container, 172.16.0.0/12 left out); used only while lan_addresses is empty */
             interface_addresses: string[] | null;
-            /** @description The stored LAN addresses of this instance (at most 10): for setups npme cannot see on its interfaces (a container on a Docker bridge network, a port forward from another machine) */
+            /** @description The stored LAN addresses of this instance (at most 10). When set they are the only LAN addresses npme uses (they replace the detected interface_addresses); empty = automatic detection. Machine-specific: never in a backup or the YAML export, a restore keeps the live value */
             lan_addresses: string[] | null;
         };
         ListAccessListsOutputBody: {
@@ -11434,7 +11434,7 @@ export interface components {
             readonly $schema?: string;
             /** @description The public addresses of this instance npme knows from the fleet; empty when none is known */
             addresses: components["schemas"]["PublicAddrBody"][] | null;
-            /** @description The LAN addresses of this instance, where the domains of a host only private networks may reach (network local, vpn, or custom networks that are all private) must point: the stored lan_addresses setting first, then the private addresses of its own network interfaces (Docker's bridge interfaces and, inside a container, 172.16.0.0/12 left out). Only for callers with hosts:write on all hosts (else empty; lan_known says whether one is known) */
+            /** @description The LAN addresses of this instance, where the domains of a host only private networks may reach (network local, vpn, or custom networks that are all private) must point: the lan_addresses setting when it is set (it replaces the detection), else the private addresses of its own network interfaces (Docker's bridge interfaces and, inside a container, 172.16.0.0/12 left out). Only for callers with hosts:write on all hosts (else empty; lan_known says whether one is known) */
             lan_addresses: components["schemas"]["LanAddrBody"][] | null;
             /** @description npme knows at least one LAN address of this instance */
             lan_known: boolean;

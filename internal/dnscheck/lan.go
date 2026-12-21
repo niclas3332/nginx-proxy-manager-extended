@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
 )
 
 // Where a host must be reachable from, so where its domains must point.
@@ -22,9 +24,10 @@ const (
 	ExpectLAN = "lan"
 )
 
-// LANKey is kv hosts.lan_addresses: the LAN addresses of this instance that npme cannot see on its interfaces
-// (update-lan-address-settings).
-const LANKey = "hosts.lan_addresses"
+// LANKey is kv hosts.lan_addresses (store.LANAddressesKey): the LAN addresses set for this instance
+// (update-lan-address-settings). When set they replace the addresses npme detects on its interfaces. They belong to
+// the machine: never in a backup or the YAML export, a restore keeps the live value.
+const LANKey = store.LANAddressesKey
 
 // MaxLANAddrs is the most stored LAN addresses.
 const MaxLANAddrs = 10
@@ -246,8 +249,9 @@ func StoredLAN(ctx context.Context, kv KV) ([]string, error) {
 	return out, nil
 }
 
-// LANAddrs returns the LAN addresses of this instance: the stored ones first, then those of its interfaces
-// (interfaces() = SystemLAN in production), distinct.
+// LANAddrs returns the LAN addresses of this instance: the stored ones when the setting has any (they replace the
+// detection, so a wrongly detected address can be fixed), else those of its interfaces (interfaces() = SystemLAN in
+// production), distinct.
 func LANAddrs(ctx context.Context, kv KV, interfaces func() []string) ([]LANAddr, error) {
 	stored, err := StoredLAN(ctx, kv)
 	if err != nil {
@@ -259,7 +263,7 @@ func LANAddrs(ctx context.Context, kv KV, interfaces func() []string) ([]LANAddr
 		seen[a] = true
 		out = append(out, LANAddr{Addr: a, Source: LANSetting})
 	}
-	if interfaces != nil {
+	if len(out) == 0 && interfaces != nil {
 		for _, a := range interfaces() {
 			if !seen[a] {
 				seen[a] = true

@@ -57,7 +57,7 @@ type publicAddrsOutput struct {
 		Role         string           `json:"role" enum:"off,controller,managed"`
 		Addresses    []publicAddrBody `json:"addresses" doc:"The public addresses of this instance npme knows from the fleet; empty when none is known"`
 		PrivateOnly  bool             `json:"private_only" doc:"The fleet knows addresses of this instance, but all of them are private (LAN, loopback, CGNAT): it is only reachable in its network"`
-		LANAddresses []lanAddrBody    `json:"lan_addresses" doc:"The LAN addresses of this instance, where the domains of a host only private networks may reach (network local, vpn, or custom networks that are all private) must point: the stored lan_addresses setting first, then the private addresses of its own network interfaces (Docker's bridge interfaces and, inside a container, 172.16.0.0/12 left out). Only for callers with hosts:write on all hosts (else empty; lan_known says whether one is known)"`
+		LANAddresses []lanAddrBody    `json:"lan_addresses" doc:"The LAN addresses of this instance, where the domains of a host only private networks may reach (network local, vpn, or custom networks that are all private) must point: the lan_addresses setting when it is set (it replaces the detection), else the private addresses of its own network interfaces (Docker's bridge interfaces and, inside a container, 172.16.0.0/12 left out). Only for callers with hosts:write on all hosts (else empty; lan_known says whether one is known)"`
 		LANKnown     bool             `json:"lan_known" doc:"npme knows at least one LAN address of this instance"`
 	}
 }
@@ -70,7 +70,7 @@ type lanAddrBody struct {
 // lanInterfaces returns the LAN addresses of this machine's network interfaces (tests replace it).
 var lanInterfaces = dnscheck.SystemLAN
 
-// lanAddrs returns the LAN addresses of this instance: the stored setting first, then its interfaces' addresses.
+// lanAddrs returns the LAN addresses of this instance: the stored setting when set, else its interfaces' addresses.
 func lanAddrs(ctx context.Context, d Deps) []dnscheck.LANAddr {
 	var kv dnscheck.KV
 	if d.Store != nil {
@@ -422,7 +422,7 @@ func registerDNSCheck(h huma.API, d Deps) {
 			"on a controller the address the instances see it connect from, on a managed instance the address of its fleet URL. " +
 			"npme never asks an outside \"what is my IP\" service, so an instance outside a fleet knows none. Private addresses " +
 			"(LAN, loopback, CGNAT) are left out; private_only says that only such were known. lan_addresses are the LAN addresses " +
-			"of this instance (the lan_addresses setting, then the private addresses of its network interfaces), where the domains of a host " +
+			"of this instance (the lan_addresses setting when set, else the private addresses of its network interfaces), where the domains of a host " +
 			"only private networks may reach must point; they are listed only for callers with hosts:write on all hosts. Needs hosts:read.",
 	}, OpMeta{Scope: read}, func(ctx context.Context, _ *struct{}) (*publicAddrsOutput, error) {
 		role, all := ownAddrs(ctx, d)
@@ -680,8 +680,8 @@ func registerDNSCheck(h huma.API, d Deps) {
 }
 
 type lanSettingsBody struct {
-	LANAddresses       []string `json:"lan_addresses" doc:"The stored LAN addresses of this instance (at most 10): for setups npme cannot see on its interfaces (a container on a Docker bridge network, a port forward from another machine)"`
-	InterfaceAddresses []string `json:"interface_addresses" doc:"The private addresses of this instance's own network interfaces, which npme uses next to the stored ones (Docker's bridge interfaces and, inside a container, 172.16.0.0/12 left out)"`
+	LANAddresses       []string `json:"lan_addresses" doc:"The stored LAN addresses of this instance (at most 10). When set they are the only LAN addresses npme uses (they replace the detected interface_addresses); empty = automatic detection. Machine-specific: never in a backup or the YAML export, a restore keeps the live value"`
+	InterfaceAddresses []string `json:"interface_addresses" doc:"The private addresses npme detects on this instance's own network interfaces (Docker's bridge interfaces and, inside a container, 172.16.0.0/12 left out); used only while lan_addresses is empty"`
 }
 
 type lanSettingsOutput struct {
@@ -721,7 +721,7 @@ func registerLANSettings(h huma.API, d Deps) {
 		OperationID: "get-lan-address-settings", Method: http.MethodGet, Path: "/api/v1/settings/lan-addresses",
 		Summary: "Get the LAN addresses of this instance", Tags: []string{"settings"},
 		Description: "The LAN addresses a host only private networks may reach (network local or vpn, or custom networks that are all private) " +
-			"must point to: the stored ones and those of this instance's network interfaces. The host DNS check (check-host-dns) and the " +
+			"must point to: the stored ones when set, else those detected on this instance's network interfaces. The host DNS check (check-host-dns) and the " +
 			"host DNS records (dns.manage without dns.address) use them. Needs hosts:write on all hosts or settings:write.",
 	}, OpMeta{Scope: authz.ScopeHostsRead}, func(ctx context.Context, _ *struct{}) (*lanSettingsOutput, error) {
 		p, _ := authz.FromContext(ctx)
@@ -740,9 +740,10 @@ func registerLANSettings(h huma.API, d Deps) {
 		OperationID: "update-lan-address-settings", Method: http.MethodPut, Path: "/api/v1/settings/lan-addresses",
 		Summary: "Set the LAN addresses of this instance", Tags: []string{"settings"},
 		Description: "Replaces the stored LAN addresses of this instance (at most 10; each an IPv4 or IPv6 address of a network, " +
-			"422 invalid_input otherwise). npme uses them next to the private addresses of its own network interfaces, so set them when " +
-			"npme cannot see its LAN address (for example in a container on a Docker bridge network, which sees only 172.x). Needs " +
-			"settings:write. Recorded in the audit log as settings.lan_addresses_updated.",
+			"422 invalid_input otherwise). When set they replace the addresses npme detects on its own network interfaces (so a wrongly " +
+			"detected address can be fixed, or one npme cannot see added, for example in a container on a Docker bridge network, which sees " +
+			"only 172.x); an empty list = automatic detection again. They belong to this machine: never in a backup or the YAML export, a " +
+			"restore keeps the live value. Needs settings:write. Recorded in the audit log as settings.lan_addresses_updated.",
 	}, OpMeta{Scope: authz.ScopeSettingsWrite}, func(ctx context.Context, in *updateLANSettingsInput) (*updateLANSettingsOutput, error) {
 		if err := requireGlobal(ctx, authz.ScopeSettingsWrite); err != nil {
 			return nil, err

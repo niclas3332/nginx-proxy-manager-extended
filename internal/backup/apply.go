@@ -397,8 +397,8 @@ func (e *Engine) replaceConfig(ctx context.Context, st *store.Store, dir, stageI
 	src := stage.DB
 	kept := map[string]*string{}
 	// the installation IDs belong to this installation (never in a backup), a restore keeps them and adds the
-	// backup's IDs to the previous ones (below)
-	for _, k := range []string{StateKey, LastRestoreKey, store.InstallationIDKey, store.PreviousInstallationIDsKey} {
+	// backup's IDs to the previous ones (below); the LAN addresses belong to this machine, a restore keeps them too
+	for _, k := range []string{StateKey, LastRestoreKey, store.InstallationIDKey, store.PreviousInstallationIDsKey, store.LANAddressesKey} {
 		v, ok, err := st.KVGet(ctx, k)
 		if err != nil {
 			return err

@@ -10,7 +10,7 @@ import (
 )
 
 // settingOps are the settings of the settings section: key → GET and PUT operation. The admin port access is never
-// exported or imported (an import could lock the admin out).
+// exported or imported (an import could lock the admin out), nor the LAN addresses (they belong to the machine).
 var settingOps = []struct{ key, get, update string }{
 	{"analytics", "get-analytics-settings", "update-analytics-settings"},
 	{"notifications", "get-notification-settings", "update-notification-settings"},
@@ -77,10 +77,14 @@ func planSettings(ctx context.Context, p *Planner, d Doc) error {
 		it := p.Item(KindSetting, key)
 		i := settingIndex(key)
 		if i == len(settingOps) {
-			if key == "admin-port" || key == "admin_port" {
+			switch key {
+			case "admin-port", "admin_port":
 				it.add(SeverityBlocking, "unknown_setting",
 					"The admin port access is never imported (an import could lock you out): change it in npme.")
-			} else {
+			case "lan-addresses", "lan_addresses":
+				it.add(SeverityBlocking, "unknown_setting",
+					"The LAN addresses belong to the machine and are never imported: set them on each instance (DNS page, update-lan-address-settings).")
+			default:
 				it.add(SeverityBlocking, "unknown_setting", "There is no setting %q; known settings: %s.", key, settingKeys())
 			}
 			continue

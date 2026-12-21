@@ -547,3 +547,30 @@ func TestRestoreAddsPreviousInstallationID(t *testing.T) {
 		}
 	})
 }
+
+// TestRestoreKeepsLANAddresses: the LAN addresses belong to the machine; a backup never carries them and a restore
+// keeps the live value, never the backup's.
+func TestRestoreKeepsLANAddresses(t *testing.T) {
+	storetest.ForEachDSN(t, func(t *testing.T, d config.DBDriver, dsn string) {
+		ctx := context.Background()
+		r := newRestoreEnv(t, d, dsn)
+		if keep := DumpFilter(Table{Name: "kv", Columns: []string{"key", "value"}}); keep([]any{store.LANAddressesKey, "x"}) {
+			t.Fatal("the dump keeps the LAN addresses")
+		}
+		if err := r.st.KVSet(ctx, store.LANAddressesKey, `{"lan_addresses":["192.168.1.9"]}`); err != nil {
+			t.Fatal(err)
+		}
+		r.backupAndChange(t)
+		// the restoring machine has its own LAN address
+		const live = `{"lan_addresses":["192.168.1.20"]}`
+		if err := r.st.KVSet(ctx, store.LANAddressesKey, live); err != nil {
+			t.Fatal(err)
+		}
+		if applied, err := r.e.ApplyPending(ctx, r.audit); err != nil || !applied {
+			t.Fatalf("apply: %v %v", applied, err)
+		}
+		if v, ok, err := r.st.KVGet(ctx, store.LANAddressesKey); err != nil || !ok || v != live {
+			t.Fatalf("LAN addresses after restore = %q %v %v", v, ok, err)
+		}
+	})
+}

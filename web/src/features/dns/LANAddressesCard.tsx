@@ -1,5 +1,6 @@
 // The LAN addresses of every instance (Settings form under All, one input per instance): where the domains of a host
-// only private networks may reach point. npme adds the private addresses it sees on its own network interfaces.
+// only private networks may reach point. Set addresses replace the private addresses npme detects on its own network
+// interfaces; empty = automatic detection.
 import { clientFor, unwrap } from "../../api/client";
 import type { components } from "../../api/schema";
 import { QueryState } from "../../components/QueryState";
@@ -24,6 +25,13 @@ export function lanTextError(text: string): string | undefined {
   if (list.length > 10) return "At most 10 addresses.";
   const bad = list.find((s) => !/^[0-9.]+$/.test(s) && !/^[0-9a-fA-F:.]+$/.test(s));
   return bad ? `${bad} is not an IP address.` : undefined;
+}
+
+/** The line under an instance's input: what npme uses with this text (set addresses replace the detection). */
+export function lanDetectedNote(text: string, detected: string[]): string {
+  const auto = detected.length > 0 ? `detected: ${detected.join(", ")}` : "npme detects no LAN address on the network interfaces";
+  if (parseLANText(text).length > 0) return `Only these addresses count (they replace the detection; ${auto}). Empty the field to use automatic detection.`;
+  return detected.length > 0 ? `Automatic, ${auto}.` : `Automatic: ${auto}. Enter the address.`;
 }
 
 async function putLAN(ref: InstanceRef, v: Values) {
@@ -55,8 +63,9 @@ export function LANAddressesCard() {
       <h2 className="text-sm font-semibold">LAN addresses</h2>
       <p className="mb-3 text-[13px] text-muted">
         A host only for your network (network &quot;Local network only&quot;, VPN, or custom networks that are all private) must point to the server&apos;s address in
-        your network, not its public one. npme uses the addresses entered here first, then the private addresses it sees on its own network interfaces. Enter the
-        address when npme cannot see it, for example in a container on a Docker bridge network.
+        your network, not its public one. Empty = automatic: npme uses the private addresses it detects on its own network interfaces. Addresses entered here
+        replace the detection: enter them when npme detects a wrong address or none, for example in a container on a Docker bridge network. They belong to
+        this machine: backups and the YAML export never carry them.
       </p>
       <QueryState query={form.query} loading={<Skeleton className="h-16" />} isEmpty={() => false}>
         {() => (
@@ -67,16 +76,15 @@ export function LANAddressesCard() {
               <FfOwn
                 own={form.own("lan")}
                 label="LAN addresses"
-                format={(v) => v || "none"}
-                help="Up to 10 IPv4 or IPv6 addresses, separated by commas."
+                format={(v) => v || "automatic"}
+                help="Up to 10 IPv4 or IPv6 addresses, separated by commas. Empty = automatic detection."
                 control={(item, aria) => {
                   const seen = body.get(item.id)?.interface_addresses ?? [];
+                  const placeholder = seen.length > 0 ? `automatic: ${seen.join(", ")}` : "automatic: none detected";
                   return (
                     <div>
-                      {ownText({ mono: true, placeholder: "192.168.1.10", className: "max-w-md" })(item, aria)}
-                      <p className="mt-1 text-xs text-muted">
-                        {seen.length > 0 ? `Seen on the network interfaces: ${seen.join(", ")}` : "npme sees no LAN address on the network interfaces."}
-                      </p>
+                      {ownText({ mono: true, placeholder, className: "max-w-md" })(item, aria)}
+                      <p className="mt-1 text-xs text-muted">{lanDetectedNote(item.value, seen)}</p>
                     </div>
                   );
                 }}

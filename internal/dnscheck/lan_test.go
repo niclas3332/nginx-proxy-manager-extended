@@ -128,9 +128,21 @@ func TestLANAddrs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []LANAddr{{"fd00::9", LANSetting}, {"10.0.0.2", LANSetting}, {"192.168.1.9", LANInterface}}
+	// set addresses replace the detection (a wrongly detected address can be fixed)
+	want := []LANAddr{{"fd00::9", LANSetting}, {"10.0.0.2", LANSetting}}
 	if !slices.Equal(got, want) {
 		t.Errorf("LANAddrs = %v, want %v", got, want)
+	}
+	// empty setting = automatic detection
+	for _, stored := range []string{"", `{"lan_addresses":[]}`} {
+		kv := mapKV{}
+		if stored != "" {
+			kv[LANKey] = stored
+		}
+		auto, err := LANAddrs(context.Background(), kv, func() []string { return []string{"192.168.1.9", "192.168.1.9"} })
+		if err != nil || !slices.Equal(auto, []LANAddr{{"192.168.1.9", LANInterface}}) {
+			t.Errorf("LANAddrs with %q = %v, %v; want the detected address", stored, auto, err)
+		}
 	}
 	if f := FirstLAN(got); f != "10.0.0.2" {
 		t.Errorf("FirstLAN = %q, want the first IPv4 address", f)
