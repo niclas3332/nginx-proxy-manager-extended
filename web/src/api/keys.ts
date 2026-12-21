@@ -114,6 +114,8 @@ export const qk = {
   oauthRequest: (id: string) => ["oauth", "request", id] as const,
   crowdsecSettings: ["settings", "crowdsec"] as const,
   crowdsecStatus: ["crowdsec", "status"] as const,
+  crowdsecAnalytics: (range: string) => ["crowdsec", "analytics", range] as const,
+  crowdsecHistory: (filters: string) => ["crowdsec", "history", filters] as const,
   crowdsecDecisions: (ip: string) => ["crowdsec", "decisions", ip] as const,
   accesslogImport: ["import", "accesslog"] as const,
 };

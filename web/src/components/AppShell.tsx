@@ -24,6 +24,7 @@ import {
   ShieldAlert,
   ShieldBan,
   ShieldCheck,
+  ShieldHalf,
   SlidersHorizontal,
   TriangleAlert,
   UserRound,
@@ -32,11 +33,18 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Link, NavLink, useLocation, useNavigate, useSearchParams } from "react-router";
+import {
+  Link,
+  NavLink,
+  useLocation,
+  useNavigate,
+  useSearchParams,
+} from "react-router";
 import { api } from "../api/client";
 import { queryClient } from "../api/queryClient";
 import type { Me } from "../features/auth/useMe";
 import { useCan } from "../features/auth/useMe";
+import { useCrowdSecStates } from "../features/crowdsec/api";
 import { useFleet } from "../features/fleet/api";
 import { pathInstance } from "../features/fleet/instance";
 import { InstanceSelector } from "../features/fleet/InstanceSelector";
@@ -55,7 +63,13 @@ import {
 } from "./ui/dropdown-menu";
 import { Sheet, SheetContent, SheetTrigger } from "./ui/sheet";
 
-type NavItem = { to: string; label: string; icon: LucideIcon; external?: boolean };
+type NavItem = {
+  to: string;
+  label: string;
+  icon: LucideIcon;
+  external?: boolean;
+  needs?: "crowdsec";
+};
 
 const nav: { group: string; items: NavItem[] }[] = [
   {
@@ -73,8 +87,18 @@ const nav: { group: string; items: NavItem[] }[] = [
       { to: "/hosts", label: "Hosts", icon: Globe },
       { to: "/access-lists", label: "Access lists", icon: UsersRound },
       { to: "/networks", label: "Networks", icon: Network },
-      { to: "/proxy-profiles", label: "Proxy profiles", icon: SlidersHorizontal },
+      {
+        to: "/proxy-profiles",
+        label: "Proxy profiles",
+        icon: SlidersHorizontal,
+      },
       { to: "/blocked-ips", label: "Blocked IPs", icon: ShieldBan },
+      {
+        to: "/crowdsec",
+        label: "CrowdSec",
+        icon: ShieldHalf,
+        needs: "crowdsec",
+      },
     ],
   },
   {
@@ -122,18 +146,44 @@ const itemClass = cn(
 
 function Brand() {
   return (
-    <Link to="/" className="flex items-center gap-2.5 rounded-md px-1 py-1" aria-label="npme dashboard">
+    <Link
+      to="/"
+      className="flex items-center gap-2.5 rounded-md px-1 py-1"
+      aria-label="npme dashboard"
+    >
       {/* Mark: a request passing through the proxy node to a service. */}
       <svg viewBox="0 0 28 28" className="size-7 shrink-0" aria-hidden>
         <rect width="28" height="28" rx="7" className="fill-accent" />
-        <path d="M6 14h16" className="stroke-accent-ink" strokeWidth="1.6" strokeLinecap="round" opacity=".55" />
-        <circle cx="6.5" cy="14" r="2" className="fill-accent-ink" opacity=".7" />
+        <path
+          d="M6 14h16"
+          className="stroke-accent-ink"
+          strokeWidth="1.6"
+          strokeLinecap="round"
+          opacity=".55"
+        />
+        <circle
+          cx="6.5"
+          cy="14"
+          r="2"
+          className="fill-accent-ink"
+          opacity=".7"
+        />
         <circle cx="14" cy="14" r="3.6" className="fill-accent-ink" />
-        <circle cx="21.5" cy="14" r="2" className="fill-accent-ink" opacity=".7" />
+        <circle
+          cx="21.5"
+          cy="14"
+          r="2"
+          className="fill-accent-ink"
+          opacity=".7"
+        />
       </svg>
       <span className="leading-tight">
-        <span className="block text-[15px] font-semibold tracking-tight">npme</span>
-        <span className="block text-[11.5px] text-muted">nginx proxy manager</span>
+        <span className="block text-[15px] font-semibold tracking-tight">
+          npme
+        </span>
+        <span className="block text-[11.5px] text-muted">
+          nginx proxy manager
+        </span>
       </span>
     </Link>
   );
@@ -144,32 +194,56 @@ function Nav({ onNavigate }: { onNavigate?: () => void }) {
   const [params] = useSearchParams();
   const { pathname } = useLocation();
   const instance = pathInstance(pathname) ?? params.get("instance");
-  const withInstance = (to: string) => (instance ? `${to}?instance=${encodeURIComponent(instance)}` : to);
+  const withInstance = (to: string) =>
+    instance ? `${to}?instance=${encodeURIComponent(instance)}` : to;
+  // The CrowdSec page shows when CrowdSec is on for the selected instance (All: on at least one).
+  const crowdsec = useCrowdSecStates(useCan()("logs:read", "*"));
+  const crowdsecOn =
+    crowdsec.query.data?.some((s) => s.state !== "off") ?? false;
   return (
-    <nav aria-label="Main" className="flex-1 space-y-5 overflow-y-auto px-3 py-4">
-      {nav.map(({ group, items }) => (
-        <div key={group}>
-          <h2 className="mb-1.5 px-1 text-xs font-medium text-muted">{group}</h2>
-          <ul className="ml-2 border-l border-line">
-            {items.map(({ to, label, icon: Icon, external }) => (
-              <li key={to}>
-                {external ? (
-                  <a href={to} target="_blank" rel="noreferrer noopener" className={itemClass} onClick={onNavigate}>
-                    <Icon aria-hidden />
-                    {label}
-                    <span className="sr-only"> (opens in a new tab)</span>
-                  </a>
-                ) : (
-                  <NavLink to={withInstance(to)} end={to === "/"} className={itemClass} onClick={onNavigate}>
-                    <Icon aria-hidden />
-                    {label}
-                  </NavLink>
-                )}
-              </li>
-            ))}
-          </ul>
-        </div>
-      ))}
+    <nav
+      aria-label="Main"
+      className="flex-1 space-y-5 overflow-y-auto px-3 py-4"
+    >
+      {nav.map(({ group, items: all }) => {
+        const items = all.filter((i) => i.needs !== "crowdsec" || crowdsecOn);
+        return (
+          <div key={group}>
+            <h2 className="mb-1.5 px-1 text-xs font-medium text-muted">
+              {group}
+            </h2>
+            <ul className="ml-2 border-l border-line">
+              {items.map(({ to, label, icon: Icon, external }) => (
+                <li key={to}>
+                  {external ? (
+                    <a
+                      href={to}
+                      target="_blank"
+                      rel="noreferrer noopener"
+                      className={itemClass}
+                      onClick={onNavigate}
+                    >
+                      <Icon aria-hidden />
+                      {label}
+                      <span className="sr-only"> (opens in a new tab)</span>
+                    </a>
+                  ) : (
+                    <NavLink
+                      to={withInstance(to)}
+                      end={to === "/"}
+                      className={itemClass}
+                      onClick={onNavigate}
+                    >
+                      <Icon aria-hidden />
+                      {label}
+                    </NavLink>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </div>
+        );
+      })}
     </nav>
   );
 }
@@ -207,13 +281,19 @@ function UserMenu({ me, compact }: { me: Me; compact?: boolean }) {
           </span>
           {!compact && (
             <>
-              <span className="min-w-0 flex-1 truncate text-sm font-medium">{name}</span>
+              <span className="min-w-0 flex-1 truncate text-sm font-medium">
+                {name}
+              </span>
               <ChevronsUpDown className="size-4 text-muted" aria-hidden />
             </>
           )}
         </button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align={compact ? "end" : "start"} side={compact ? "bottom" : "top"} className="w-56">
+      <DropdownMenuContent
+        align={compact ? "end" : "start"}
+        side={compact ? "bottom" : "top"}
+        className="w-56"
+      >
         <DropdownMenuLabel>Signed in as {name}</DropdownMenuLabel>
         <DropdownMenuItem onSelect={() => navigate("/account")}>
           <UserRound aria-hidden />
@@ -221,9 +301,16 @@ function UserMenu({ me, compact }: { me: Me; compact?: boolean }) {
         </DropdownMenuItem>
         <DropdownMenuSeparator />
         <DropdownMenuLabel>Theme</DropdownMenuLabel>
-        <DropdownMenuRadioGroup value={theme} onValueChange={(v) => setTheme(v as Theme)}>
+        <DropdownMenuRadioGroup
+          value={theme}
+          onValueChange={(v) => setTheme(v as Theme)}
+        >
           {themeOptions.map(({ value, label, icon: Icon }) => (
-            <DropdownMenuRadioItem key={value} value={value} onSelect={(e) => e.preventDefault()}>
+            <DropdownMenuRadioItem
+              key={value}
+              value={value}
+              onSelect={(e) => e.preventDefault()}
+            >
               <Icon aria-hidden />
               {label}
             </DropdownMenuRadioItem>
@@ -241,7 +328,10 @@ function UserMenu({ me, compact }: { me: Me; compact?: boolean }) {
           </DropdownMenuItem>
         ))}
         <DropdownMenuSeparator />
-        <DropdownMenuItem onSelect={() => logout.mutate()} disabled={logout.isPending}>
+        <DropdownMenuItem
+          onSelect={() => logout.mutate()}
+          disabled={logout.isPending}
+        >
           <LogOut aria-hidden />
           Log out
         </DropdownMenuItem>
@@ -259,7 +349,10 @@ function ManagedBanner() {
   return (
     <p className="mb-4 text-[13px] text-muted">
       Managed by{" "}
-      <Link to="/fleet" className="font-medium text-ink underline underline-offset-2">
+      <Link
+        to="/fleet"
+        className="font-medium text-ink underline underline-offset-2"
+      >
         {name}
       </Link>
     </p>
@@ -320,7 +413,12 @@ export function AppShell({ me, children }: { me: Me; children: ReactNode }) {
         <UserMenu me={me} compact />
       </header>
 
-      <main ref={mainRef} id="main" tabIndex={-1} className="min-w-0 px-4 py-6 outline-none sm:px-6 lg:px-10 lg:py-8">
+      <main
+        ref={mainRef}
+        id="main"
+        tabIndex={-1}
+        className="min-w-0 px-4 py-6 outline-none sm:px-6 lg:px-10 lg:py-8"
+      >
         <div className="mx-auto max-w-6xl">
           <ManagedBanner />
           {children}

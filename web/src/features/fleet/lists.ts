@@ -60,6 +60,8 @@ const livePaths = {
   "check-ip-block": "/api/v1/scanner/check",
   "list-crowdsec-decisions": "/api/v1/crowdsec/decisions",
   "get-crowdsec-status": "/api/v1/crowdsec/status",
+  "get-crowdsec-analytics": "/api/v1/crowdsec/analytics",
+  "list-crowdsec-history": "/api/v1/crowdsec/history",
   "list-scanner-allow-list": "/api/v1/scanner/allow-list",
   "list-tokens": "/api/v1/tokens",
   "list-builds": "/api/v1/builds",
