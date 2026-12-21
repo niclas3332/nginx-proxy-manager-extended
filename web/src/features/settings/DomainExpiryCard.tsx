@@ -21,6 +21,8 @@ import { fieldErrors, toProblem } from "../../lib/problem";
 import { StaleNote, useStaleGuard } from "../../lib/useStaleGuard";
 import { useCan } from "../auth/useMe";
 import { ikey, invalidateFor, useInstance, type InstanceRef } from "../fleet/instance";
+import { useFleetInstances, useLiveFleet, useSelection } from "../fleet/lists";
+import { dedupeDomains } from "../fleet/merge";
 import { CRITICAL_DAYS, expiryText, type DomainItem, type DomainList } from "../dashboard/attention/domains";
 
 type DomainSettings = Omit<components["schemas"]["DomainSettingsBody"], "$schema">;
@@ -64,21 +66,25 @@ const stateNames: Record<DomainItem["state"], { label: string; tone: BadgeTone }
   pending: { label: "Not checked yet", tone: "neutral" },
 };
 
-function DomainTable({ list }: { list: DomainList }) {
-  const items = list.items ?? [];
-  if (items.length === 0) return <p className="text-[13px] text-muted">No hosts with a domain yet.</p>;
+/** A row of the table: warn = warn_days of its instance, instances = names under All (else undefined). */
+type DomainRow = DomainItem & { warn: number; instances?: string[] };
+
+function DomainTable({ rows }: { rows: DomainRow[] }) {
+  if (rows.length === 0) return <p className="text-[13px] text-muted">No hosts with a domain yet.</p>;
+  const several = rows.some((r) => r.instances);
   return (
     <Table>
       <THead>
         <tr>
           <TH>Domain</TH>
           <TH>Expires</TH>
+          {several && <TH className="hidden sm:table-cell">Instances</TH>}
           <TH className="hidden sm:table-cell">Registrar</TH>
           <TH className="hidden md:table-cell">Checked</TH>
         </tr>
       </THead>
       <TBody>
-        {items.map((d) => {
+        {rows.map((d) => {
           const st = stateNames[d.state] ?? { label: d.state, tone: "neutral" as const };
           const days = d.days_left;
           return (
@@ -94,7 +100,7 @@ function DomainTable({ list }: { list: DomainList }) {
                   <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
                     <span className="whitespace-nowrap">{formatDateTime(d.expires_at)}</span>
                     {days !== undefined && (
-                      <Badge tone={days <= CRITICAL_DAYS ? "danger" : days <= list.warn_days ? "warn" : "neutral"}>{expiryText(days)}</Badge>
+                      <Badge tone={days <= CRITICAL_DAYS ? "danger" : days <= d.warn ? "warn" : "neutral"}>{expiryText(days)}</Badge>
                     )}
                   </span>
                 ) : (
@@ -105,6 +111,7 @@ function DomainTable({ list }: { list: DomainList }) {
                 )}
                 {d.expires_at && d.state === "error" && d.note && <span className="mt-0.5 block text-xs text-muted">Last check failed: {d.note}</span>}
               </TD>
+              {several && <TD className="hidden max-w-48 text-[13px] sm:table-cell">{(d.instances ?? []).join(", ")}</TD>}
               <TD className="hidden max-w-40 text-[13px] sm:table-cell">
                 <span className="block truncate">{d.registrar || "–"}</span>
               </TD>
@@ -114,6 +121,29 @@ function DomainTable({ list }: { list: DomainList }) {
         })}
       </TBody>
     </Table>
+  );
+}
+
+/** The domains of every instance (get-fleet-live list-domain-expiry), one row per domain with the instances naming it. */
+function FleetDomainTable() {
+  const lists = useLiveFleet<DomainList>("list-domain-expiry", {}, (b) => [b as DomainList], { key: qk.domainExpiry, refetchInterval: 5 * 60_000 }).query;
+  return (
+    <QueryState query={lists} loading={<Skeleton className="h-24" />}>
+      {(ls) => {
+        const warn = new Map<string, number>();
+        const items = ls.flatMap((l) =>
+          (l.items ?? []).map((d) => {
+            const key = d.domain.toLowerCase();
+            warn.set(key, Math.max(warn.get(key) ?? 0, l.warn_days));
+            return { ...d, _instance: l._instance, _instanceName: l._instanceName };
+          }),
+        );
+        const rows = dedupeDomains(items)
+          .sort((a, b) => a.domain.localeCompare(b.domain))
+          .map((d) => ({ ...d, warn: warn.get(d.domain.toLowerCase()) ?? 0, instances: d.instances.map((i) => i.name) }));
+        return <DomainTable rows={rows} />;
+      }}
+    </QueryState>
   );
 }
 
@@ -128,6 +158,10 @@ function SettingsForm({ saved, readOnly, canCheck }: { saved: DomainSettings; re
   // The settings have no updated_at; their values are the version.
   const guard = useStaleGuard(form, JSON.stringify(saved), () => saved, pending);
   const list = useDomainExpiry(inst, true, pollUntil);
+  // All on a controller: the domains of every instance (the settings and "Check now" stay this instance's).
+  const fleet = useFleetInstances();
+  const sel = useSelection();
+  const all = inst === null && fleet.isController && sel.value === "all";
   const serverErrors = problem ? fieldErrors(problem) : {};
   const id = useId();
 
@@ -235,9 +269,13 @@ function SettingsForm({ saved, readOnly, canCheck }: { saved: DomainSettings; re
         </div>
         {!saved.enabled && <p className="text-[13px] text-muted">The check is off: the dates below are from the last check and are not updated.</p>}
         <ProblemAlert problem={checkProblem} />
-        <QueryState query={list} loading={<Skeleton className="h-24" />}>
-          {(l) => <DomainTable list={l} />}
-        </QueryState>
+        {all ? (
+          <FleetDomainTable />
+        ) : (
+          <QueryState query={list} loading={<Skeleton className="h-24" />}>
+            {(l) => <DomainTable rows={(l.items ?? []).map((d) => ({ ...d, warn: l.warn_days }))} />}
+          </QueryState>
+        )}
       </div>
     </div>
   );
