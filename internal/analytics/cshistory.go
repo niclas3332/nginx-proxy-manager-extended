@@ -945,3 +945,64 @@ FROM an_cs_decisions d LEFT JOIN an_asns a ON a.asn = d.asn`+where+` ORDER BY d.
 	}
 	return page, nil
 }
+
+// csItemCols are the columns of a CSItem (table alias d, an_asns a).
+const csItemCols = `d.id, d.decision_id, d.lapi_key, d.origin, d.origin_class, d.scenario, d.scope, d.value, d.type,
+d.country, d.asn, COALESCE(a.org, ''), d.first_seen, d.last_seen, d.until_ms, d.ended_at, d.end_reason, d.applied, d.skip_reason`
+
+// scanCSItem reads one row of csItemCols; an open row whose end time passed is shown as ended (expired) at that time.
+func scanCSItem(rs *sql.Rows, now int64) (CSItem, error) {
+	var x CSItem
+	var applied int
+	if err := rs.Scan(&x.ID, &x.DecisionID, &x.LAPIKey, &x.Origin, &x.OriginClass, &x.Scenario, &x.Scope, &x.Value, &x.Type,
+		&x.Country, &x.ASN, &x.ASNOrg, &x.FirstSeen, &x.LastSeen, &x.Until, &x.EndedAt, &x.EndReason, &applied, &x.SkipReason); err != nil {
+		return CSItem{}, err
+	}
+	x.Applied = applied != 0
+	if x.EndedAt == 0 && x.Until <= now {
+		x.EndedAt, x.EndReason = x.Until, CSEndExpired
+	}
+	x.Active = x.EndedAt == 0
+	return x, nil
+}
+
+// ForValues returns every history row whose value is one of values (exact text: an address or a range), oldest
+// first, in chunks of 500 values. Values longer than 128 bytes match nothing.
+func (h *CSHistory) ForValues(ctx context.Context, values []string) ([]CSItem, error) {
+	vals := make([]string, 0, len(values))
+	for _, v := range values {
+		if v != "" && len(v) <= csMaxValue && utf8.ValidString(v) && !strings.ContainsRune(v, 0) {
+			vals = append(vals, v)
+		}
+	}
+	slices.Sort(vals)
+	vals = slices.Compact(vals)
+	now := h.now().UnixMilli()
+	out := []CSItem{}
+	err := csRun(ctx, func(ctx context.Context) error {
+		for chunk := range slices.Chunk(vals, 500) {
+			args := make([]any, len(chunk))
+			for i, v := range chunk {
+				args[i] = v
+			}
+			err := h.each(ctx, `SELECT `+csItemCols+` FROM an_cs_decisions d LEFT JOIN an_asns a ON a.asn = d.asn WHERE d.value IN (`+
+				placeholders(len(args))+`)`, args, func(rs *sql.Rows) error {
+				x, err := scanCSItem(rs, now)
+				if err != nil {
+					return err
+				}
+				out = append(out, x)
+				return nil
+			})
+			if err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	slices.SortFunc(out, func(a, b CSItem) int { return cmp.Or(cmp.Compare(a.FirstSeen, b.FirstSeen), cmp.Compare(a.ID, b.ID)) })
+	return out, nil
+}

@@ -1376,3 +1376,114 @@ func (s *Service) Covering(ctx context.Context, ip netip.Addr) (list []Block, ne
 	slices.SortFunc(list, func(a, b Block) int { return b.CreatedAt.Compare(a.CreatedAt) })
 	return list, s.cfg.Load().allow.contains(ip), nil
 }
+
+// Watched returns the addresses on the watch list now: every tracked address with a scored request (a pattern or
+// rule hit, or a 404 while not_found_threshold is on) in the window.
+func (s *Service) Watched() []netip.Addr {
+	now := s.now()
+	window := time.Duration(clampWindow(s.cfg.Load().eff.WindowMinutes)) * time.Minute
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]netip.Addr, 0, len(s.tr.m))
+	for ip, x := range s.tr.m {
+		if now.Sub(x.last) < window {
+			out = append(out, ip)
+		}
+	}
+	return out
+}
+
+// Suspects returns the number of addresses on the watch list now (Watched).
+func (s *Service) Suspects() int { return len(s.Watched()) }
+
+// BlocksIn returns the blocks created in [from, to), newest first, at most limit; more reports that more exist.
+func (s *Service) BlocksIn(ctx context.Context, from, to time.Time, limit int) ([]Block, bool, error) {
+	if s.repo == nil {
+		return nil, false, errors.New("scanner: no config store")
+	}
+	return s.repo.In(ctx, s.o.Store.DB, from, to, limit)
+}
+
+// BlocksFor returns every block of the address a and every range block that contains it, released and expired ones
+// too, newest first.
+func (s *Service) BlocksFor(ctx context.Context, a netip.Addr) ([]Block, error) {
+	if s.repo == nil {
+		return nil, errors.New("scanner: no config store")
+	}
+	return s.repo.For(ctx, s.o.Store.DB, a)
+}
+
+// wasBlockedFor is how far back CheckBlocks reports ended blocks.
+const wasBlockedFor = 30 * 24 * time.Hour
+
+// AddrBlocks are the blocks of one address for CheckBlocks: Active cover it now (its own block and range blocks),
+// Ended are its own blocks (never ranges, Ruling R42) that ended in the last 30 days, newest first.
+type AddrBlocks struct {
+	Active, Ended []Block
+}
+
+// CheckBlocks returns the blocks of every address of addrs (canonical form, zone dropped, IPv4-mapped unmapped):
+// one database lookup for the active ones and one for the ended ones.
+func (s *Service) CheckBlocks(ctx context.Context, addrs []netip.Addr) (map[netip.Addr]AddrBlocks, error) {
+	if s.repo == nil {
+		return nil, errors.New("scanner: no config store")
+	}
+	now := s.now()
+	owners := map[string][]netip.Addr{} // block ID → the checked addresses it covers
+	targets := make([]string, 0, len(addrs))
+	out := make(map[netip.Addr]AddrBlocks, len(addrs))
+	s.mu.Lock()
+	for _, a := range addrs {
+		a = a.WithZone("").Unmap()
+		if _, dup := out[a]; dup {
+			continue
+		}
+		out[a] = AddrBlocks{}
+		targets = append(targets, a.String())
+		if x, ok := s.active[a]; ok {
+			owners[x.id] = append(owners[x.id], a)
+		}
+		for p, x := range s.nets {
+			if p.Contains(a) {
+				owners[x.id] = append(owners[x.id], a)
+			}
+		}
+	}
+	s.mu.Unlock()
+	ids := make([]string, 0, len(owners))
+	for id := range owners {
+		ids = append(ids, id)
+	}
+	active, err := s.repo.GetMany(ctx, s.o.Store.DB, ids)
+	if err != nil {
+		return nil, err
+	}
+	for _, b := range active {
+		if !b.Active(now) {
+			continue
+		}
+		for _, a := range owners[b.ID] {
+			e := out[a]
+			e.Active = append(e.Active, b)
+			out[a] = e
+		}
+	}
+	ended, err := s.repo.EndedSince(ctx, s.o.Store.DB, targets, now.Add(-wasBlockedFor), now)
+	if err != nil {
+		return nil, err
+	}
+	for _, b := range ended {
+		if b.Net.IsValid() {
+			continue
+		}
+		if e, ok := out[b.IP]; ok {
+			e.Ended = append(e.Ended, b)
+			out[b.IP] = e
+		}
+	}
+	for a, e := range out {
+		slices.SortFunc(e.Active, func(x, y Block) int { return y.CreatedAt.Compare(x.CreatedAt) })
+		out[a] = e
+	}
+	return out, nil
+}

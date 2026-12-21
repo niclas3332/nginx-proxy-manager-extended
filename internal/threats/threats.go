@@ -1,0 +1,264 @@
+// Package threats answers the Threats page (F6 goal 12): the requests npme refused by reason, the scanner detection,
+// the block conversion funnel to CrowdSec, the top lists and the profile of one address. It reads the analytics
+// rollups and raw rows, the scanner blocks and the CrowdSec decision history and joins them in Go over bounded sets.
+package threats
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"net/netip"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/analytics"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/scanner"
+)
+
+// MaxBlocked is the number of blocks the funnel joins: above it the newest are used (Funnel.Sampled).
+const MaxBlocked = 10000
+
+// topLimit is the length of the raw top lists.
+const topLimit = 10
+
+// BlockSource reads the scanner blocks (scanner.Service).
+type BlockSource interface {
+	// BlocksIn returns the blocks created in [from, to), newest first, at most limit; more reports that more exist.
+	BlocksIn(ctx context.Context, from, to time.Time, limit int) (list []scanner.Block, more bool, err error)
+	// BlocksFor returns every block of an address and every range block containing it, also ended ones.
+	BlocksFor(ctx context.Context, a netip.Addr) ([]scanner.Block, error)
+}
+
+// SuspectSource is the scanner's watch list (scanner.Service).
+type SuspectSource interface {
+	Watched() []netip.Addr
+}
+
+// Options are the sources of the service. CS may be nil (no CrowdSec history: the CrowdSec steps of the funnel stay
+// 0); Blocks and Scanner may be nil (tests: no blocks, nothing watched).
+type Options struct {
+	Analytics *analytics.Query
+	CS        *analytics.CSHistory
+	Blocks    BlockSource
+	Scanner   SuspectSource
+	Now       func() time.Time
+}
+
+// Service answers the Threats queries.
+type Service struct{ o Options }
+
+// New creates the service; o.Analytics must be set.
+func New(o Options) *Service {
+	if o.Now == nil {
+		o.Now = time.Now
+	}
+	return &Service{o: o}
+}
+
+// Ranges are the ranges of the Threats page: 24h and 7d in hour buckets, 30d in day buckets, ending now.
+var Ranges = []string{"24h", "7d", "30d"}
+
+// window returns the range rng ending now and its step.
+func (s *Service) window(rng string) (from, to time.Time, step string, err error) {
+	to = s.o.Now().UTC()
+	switch rng {
+	case "", "24h":
+		return to.Add(-24 * time.Hour), to, "hour", nil
+	case "7d":
+		return to.Add(-7 * 24 * time.Hour), to, "hour", nil
+	case "30d":
+		return to.Add(-30 * 24 * time.Hour), to, "day", nil
+	}
+	return time.Time{}, time.Time{}, "", &hosts.ValidationError{Field: "range", Reason: "must be " + strings.Join(Ranges, ", ")}
+}
+
+// KPIs are the numbers of the tiles. The pointers are nil when the range starts before the raw retention.
+type KPIs struct {
+	Rejected          int64
+	RejectedShare     float64 // rejected / requests (0..1)
+	RejectedAddresses *int64
+	// DetectedAddresses are the addresses with a rule hit (raw rows) or a many_404s, host_sweep or rate_limit block.
+	DetectedAddresses *int64
+	WatchedNow        int64
+	// DetectionRate is detected addresses / all distinct full addresses of the range.
+	DetectionRate *float64
+}
+
+// RuleCount is the number of distinct addresses that hit a rule.
+type RuleCount struct {
+	Rule      string
+	Addresses int64
+}
+
+// Summary is the answer of Summary.
+type Summary struct {
+	Range string
+	// Counts are the requests by block class and rule per bucket, with the top hosts and countries (rollups).
+	Counts analytics.ThreatCounts
+	KPIs   KPIs
+	// Raw reports that the range lies inside the raw retention: Detection, Funnel and the raw top lists are set.
+	Raw bool
+	// Detection maps a rule to its distinct addresses (nil when Raw is false).
+	Detection map[string]int64
+	Funnel    *Funnel
+	// FunnelNote says why Funnel is nil ("" when it is set).
+	FunnelNote string
+	// ASNs, Paths and UserAgents are the top lists of refused or rule-hit requests (nil when Raw is false).
+	ASNs, Paths, UserAgents []analytics.TopItem
+	// Rules are the rules by distinct addresses, largest first (empty when Raw is false).
+	Rules []RuleCount
+}
+
+// addressRules are the rules of an address (never of one request): they come from the blocks with their reason.
+var addressRules = []string{scanner.RuleMany404s, scanner.RuleHostSweep, scanner.RuleRateLimit}
+
+// blockRule returns the rule of an automatic block reason (rule:<id> or fleet:<id>, not fleet:manual or
+// fleet:honeypot:<domain>); "" otherwise.
+func blockRule(reason string) string {
+	if r, ok := strings.CutPrefix(reason, scanner.ReasonRulePrefix); ok {
+		return r
+	}
+	if r, ok := strings.CutPrefix(reason, "fleet:"); ok && r != "manual" && !strings.Contains(r, ":") {
+		return r
+	}
+	return ""
+}
+
+// npmeBlock reports whether a block reason is one of npme's own blocks for the funnel: rule:*, auto, honeypot:* and
+// fleet:*.
+func npmeBlock(reason string) bool {
+	return reason == "auto" || strings.HasPrefix(reason, scanner.ReasonRulePrefix) || strings.HasPrefix(reason, "honeypot:") ||
+		strings.HasPrefix(reason, "fleet:")
+}
+
+// Summary answers the Threats page for f (its From and To are replaced by the range rng: 24h, 7d or 30d ending now).
+func (s *Service) Summary(ctx context.Context, f analytics.Filter, rng string) (Summary, error) {
+	from, to, step, err := s.window(rng)
+	if err != nil {
+		return Summary{}, err
+	}
+	f.From, f.To = from, to
+	out := Summary{Range: cmp.Or(rng, "24h"), Detection: nil}
+	if out.Counts, err = s.o.Analytics.ThreatCounts(ctx, f, step); err != nil {
+		return Summary{}, err
+	}
+	c := out.Counts
+	out.KPIs.Rejected = c.Rejected
+	if c.Requests > 0 {
+		out.KPIs.RejectedShare = float64(c.Rejected) / float64(c.Requests)
+	}
+	var watched []netip.Addr
+	if s.o.Scanner != nil {
+		watched = s.o.Scanner.Watched()
+	}
+	out.KPIs.WatchedNow = int64(len(watched))
+	out.Rules = []RuleCount{}
+	out.Raw = s.o.Analytics.InRaw(from)
+	if !out.Raw {
+		out.FunnelNote = "The address-level numbers need raw request rows: the range starts before the raw retention (raw_retention_days)."
+		return out, nil
+	}
+	raw, err := s.o.Analytics.ThreatRaw(ctx, f, topLimit)
+	if errors.Is(err, analytics.ErrOutsideRawRetention) { // the retention moved between the two checks
+		out.Raw = false
+		out.FunnelNote = "The address-level numbers need raw request rows: the range starts before the raw retention (raw_retention_days)."
+		return out, nil
+	}
+	if err != nil {
+		return Summary{}, err
+	}
+	out.ASNs, out.Paths, out.UserAgents = raw.ASNs, raw.Paths, raw.UserAgents
+	out.KPIs.RejectedAddresses = &raw.RejectedAddresses
+
+	var blocks []scanner.Block
+	more := false
+	if s.o.Blocks != nil {
+		if blocks, more, err = s.o.Blocks.BlocksIn(ctx, from, to, MaxBlocked); err != nil {
+			return Summary{}, fmt.Errorf("threats: blocks: %w", err)
+		}
+	}
+	// detection: per-request rules from raw rows, address rules from the blocks
+	detected := raw.Detected // address → first rule hit (ms)
+	extra := map[string]struct{}{}
+	byRule := map[string]map[string]struct{}{}
+	for _, b := range blocks {
+		r := blockRule(b.Reason)
+		if !slices.Contains(addressRules, r) {
+			continue
+		}
+		t := b.Target()
+		if byRule[r] == nil {
+			byRule[r] = map[string]struct{}{}
+		}
+		byRule[r][t] = struct{}{}
+		if _, ok := detected[t]; !ok {
+			extra[t] = struct{}{}
+		}
+	}
+	out.Detection = map[string]int64{}
+	for r, n := range raw.DetectedByRule {
+		out.Detection[r] = n
+	}
+	for r, set := range byRule {
+		out.Detection[r] += int64(len(set))
+	}
+	for r, n := range out.Detection {
+		out.Rules = append(out.Rules, RuleCount{Rule: r, Addresses: n})
+	}
+	slices.SortFunc(out.Rules, func(a, b RuleCount) int {
+		return cmp.Or(cmp.Compare(b.Addresses, a.Addresses), cmp.Compare(a.Rule, b.Rule))
+	})
+	nDetected := raw.DetectedAddresses + int64(len(extra))
+	out.KPIs.DetectedAddresses = &nDetected
+	if all := raw.Addresses + int64(len(extra)); all > 0 {
+		rate := float64(nDetected) / float64(all)
+		out.KPIs.DetectionRate = &rate
+	}
+
+	fn, err := s.funnel(ctx, f, blocks, more, detected, extra, watched)
+	if err != nil {
+		return Summary{}, err
+	}
+	fn.Detected = nDetected
+	out.Funnel = &fn
+	return out, nil
+}
+
+// AddressesAnswer is the answer of Addresses: From is the start of the rows read (the range start, or the start of
+// the raw retention when that is later).
+type AddressesAnswer struct {
+	From, To int64
+	Items    []analytics.AddrRow
+}
+
+// Addresses returns up to limit (1..500, 0 = 100) full addresses of the range that were refused or hit a rule (raw
+// rows; a range starting before the raw retention reads from its start).
+func (s *Service) Addresses(ctx context.Context, f analytics.Filter, rng string, limit int) (AddressesAnswer, error) {
+	from, to, _, err := s.window(rng)
+	if err != nil {
+		return AddressesAnswer{}, err
+	}
+	if limit == 0 {
+		limit = 100
+	}
+	if limit < 1 || limit > 500 {
+		return AddressesAnswer{}, &hosts.ValidationError{Field: "limit", Reason: "must be between 1 and 500"}
+	}
+	if start := s.o.Analytics.RawStart(); from.Before(start) {
+		from = start.Add(time.Second) // the query takes its own now: stay inside the retention
+	}
+	f.From, f.To = from, to
+	out := AddressesAnswer{From: from.UnixMilli(), To: to.UnixMilli(), Items: []analytics.AddrRow{}}
+	if !from.Before(to) {
+		return out, nil
+	}
+	items, err := s.o.Analytics.Addresses(ctx, f, limit)
+	if err != nil {
+		return AddressesAnswer{}, err
+	}
+	out.Items = items
+	return out, nil
+}

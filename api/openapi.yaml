@@ -3418,6 +3418,62 @@ components:
         - crowdsec_blocked
         - captcha
       type: object
+    CheckIPBlocksInputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/CheckIPBlocksInputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        ips:
+          description: Addresses to check (at most 500); a value that is not an address is answered with state invalid
+          items:
+            type: string
+          maxItems: 500
+          type:
+            - array
+            - "null"
+        user_agents:
+          description: User agents to check against the blocked user-agent list (at most 500, each at most 1024 characters)
+          items:
+            type: string
+          maxItems: 500
+          type:
+            - array
+            - "null"
+      required:
+        - ips
+      type: object
+    CheckIPBlocksOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/CheckIPBlocksOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        ips:
+          items:
+            $ref: "#/components/schemas/IpBlockStateBody"
+          type:
+            - array
+            - "null"
+        user_agents:
+          description: Only the user agents that match an active blocked pattern
+          items:
+            $ref: "#/components/schemas/UaMatchBody"
+          type:
+            - array
+            - "null"
+      required:
+        - ips
+        - user_agents
+      type: object
     CheckReleaseOutputBody:
       additionalProperties: false
       properties:
@@ -7780,6 +7836,63 @@ components:
         - merged
         - blocked
         - warnings
+      type: object
+    IpBlockSourceBody:
+      additionalProperties: false
+      properties:
+        ended_at:
+          description: When it ended (unix ms); 0 while active
+          format: int64
+          type: integer
+        id:
+          description: Block ID, or the CrowdSec decision ID (history row ID for an ended decision)
+          type: string
+        kind:
+          description: scanner (a block of this instance), fleet (a copy of a fleet block) or crowdsec (a decision)
+          enum:
+            - scanner
+            - fleet
+            - crowdsec
+          type: string
+        reason:
+          description: The block reason (manual, rule:<rule>, honeypot:<domain>, fleet:<…>) or, for CrowdSec, the scenario
+          type: string
+        until:
+          description: End of the block (unix ms); 0 = until unblocked
+          format: int64
+          type: integer
+      required:
+        - kind
+        - reason
+        - id
+        - until
+        - ended_at
+      type: object
+    IpBlockStateBody:
+      additionalProperties: false
+      properties:
+        ip:
+          description: The address as sent
+          type: string
+        sources:
+          description: The active blocks (blocked) or the ended ones (was_blocked), newest first
+          items:
+            $ref: "#/components/schemas/IpBlockSourceBody"
+          type:
+            - array
+            - "null"
+        state:
+          description: "blocked: an active scanner block (address or range) or an applied CrowdSec ban or captcha decision covers it; was_blocked: a block of exactly this address or a CrowdSec decision of this value ended in the last 30 days; invalid: not an address"
+          enum:
+            - blocked
+            - was_blocked
+            - none
+            - invalid
+          type: string
+      required:
+        - ip
+        - state
+        - sources
       type: object
     IpRuleBody:
       additionalProperties: false
@@ -13629,6 +13742,616 @@ components:
         - detail
         - dry_run
       type: object
+    ThreatAddressBody:
+      additionalProperties: false
+      properties:
+        asn:
+          description: 0 = unknown
+          format: int64
+          type: integer
+        asn_org:
+          type: string
+        country:
+          type: string
+        first_seen:
+          description: Unix ms
+          format: int64
+          type: integer
+        ip:
+          type: string
+        last_seen:
+          description: Unix ms
+          format: int64
+          type: integer
+        rejected:
+          format: int64
+          type: integer
+        requests:
+          format: int64
+          type: integer
+        rule_hits:
+          format: int64
+          type: integer
+      required:
+        - ip
+        - requests
+        - rejected
+        - rule_hits
+        - first_seen
+        - last_seen
+        - country
+        - asn
+        - asn_org
+      type: object
+    ThreatAddressesOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/ThreatAddressesOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        from:
+          description: "Start of the rows read (unix ms): the range start, or the start of the raw retention when that is later"
+          format: int64
+          type: integer
+        items:
+          description: Ordered by refused requests plus rule hits, then requests
+          items:
+            $ref: "#/components/schemas/ThreatAddressBody"
+          type:
+            - array
+            - "null"
+        range:
+          type: string
+        to:
+          format: int64
+          type: integer
+      required:
+        - range
+        - from
+        - to
+        - items
+      type: object
+    ThreatProfileBlockBody:
+      additionalProperties: false
+      properties:
+        active:
+          type: boolean
+        created_at:
+          description: Unix ms
+          format: int64
+          type: integer
+        expires_at:
+          description: Unix ms; 0 = until unblocked
+          format: int64
+          type: integer
+        id:
+          type: string
+        kind:
+          description: "fleet: a copy of a fleet block (reason fleet:<…>)"
+          enum:
+            - scanner
+            - fleet
+          type: string
+        reason:
+          description: manual, auto, rule:<rule>, honeypot:<domain> or fleet:<…>
+          type: string
+        released_at:
+          description: Unix ms; 0 = not released
+          format: int64
+          type: integer
+        released_by:
+          type: string
+        returns:
+          description: Requests of the address after the block ended; null while it is active (and for blocks older than the newest 50 ended ones)
+          format: int64
+          type:
+            - integer
+            - "null"
+        target:
+          description: The blocked address or range
+          type: string
+      required:
+        - id
+        - kind
+        - target
+        - reason
+        - created_at
+        - expires_at
+        - released_at
+        - released_by
+        - active
+        - returns
+      type: object
+    ThreatProfileOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/ThreatProfileOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        asn:
+          format: int64
+          type: integer
+        asn_org:
+          type: string
+        blocks:
+          description: Every scanner block of the address and every range block containing it, ended ones too, newest first
+          items:
+            $ref: "#/components/schemas/ThreatProfileBlockBody"
+          type:
+            - array
+            - "null"
+        country:
+          type: string
+        crowdsec:
+          description: The CrowdSec history rows of this value, oldest first
+          items:
+            $ref: "#/components/schemas/CrowdsecHistoryItemBody"
+          type:
+            - array
+            - "null"
+        first_seen:
+          description: First request in the range (unix ms); 0 = none
+          format: int64
+          type: integer
+        from:
+          description: "Start of the timeline (unix ms): the range start, or the start of the raw retention when that is later"
+          format: int64
+          type: integer
+        ip:
+          type: string
+        last_seen:
+          description: Last request in the range (unix ms); 0 = none
+          format: int64
+          type: integer
+        note:
+          description: "profile_unavailable: the range holds only truncated rows of this address (privacy level); everything else is empty"
+          enum:
+            - profile_unavailable
+          type: string
+        range:
+          type: string
+        requests:
+          format: int64
+          type: integer
+        returns:
+          description: Requests after its latest block ended
+          format: int64
+          type: integer
+        step:
+          enum:
+            - hour
+            - day
+          type: string
+        timeline:
+          description: Every bucket of the timeline
+          items:
+            $ref: "#/components/schemas/ThreatProfilePointBody"
+          type:
+            - array
+            - "null"
+        to:
+          format: int64
+          type: integer
+      required:
+        - ip
+        - range
+        - from
+        - to
+        - step
+        - requests
+        - first_seen
+        - last_seen
+        - country
+        - asn
+        - asn_org
+        - timeline
+        - blocks
+        - crowdsec
+        - returns
+      type: object
+    ThreatProfilePointBody:
+      additionalProperties: false
+      properties:
+        rejected:
+          additionalProperties:
+            format: int64
+            type: integer
+          description: Refused requests by block class
+          type: object
+        requests:
+          format: int64
+          type: integer
+        rules:
+          additionalProperties:
+            format: int64
+            type: integer
+          description: Rule hits by rule
+          type: object
+        t:
+          description: Bucket start (unix ms)
+          format: int64
+          type: integer
+      required:
+        - t
+        - requests
+        - rejected
+        - rules
+      type: object
+    ThreatsBucketBody:
+      additionalProperties: false
+      properties:
+        rejected:
+          format: int64
+          type: integer
+        requests:
+          format: int64
+          type: integer
+        rule_hits:
+          description: Requests with a rule hit
+          format: int64
+          type: integer
+        t:
+          description: Bucket start (unix ms)
+          format: int64
+          type: integer
+      required:
+        - t
+        - requests
+        - rejected
+        - rule_hits
+      type: object
+    ThreatsCountryBody:
+      additionalProperties: false
+      properties:
+        country:
+          description: ISO 3166-1 alpha-2 code; empty when unknown
+          type: string
+        rejected:
+          format: int64
+          type: integer
+        requests:
+          format: int64
+          type: integer
+        rule_hits:
+          format: int64
+          type: integer
+      required:
+        - country
+        - requests
+        - rejected
+        - rule_hits
+      type: object
+    ThreatsFunnelBody:
+      additionalProperties: false
+      properties:
+        banned:
+          description: Blocked addresses with any CrowdSec decision that lasted until the block or later
+          format: int64
+          type: integer
+        blocked:
+          description: Addresses npme blocked in the range (reasons rule:*, auto, honeypot:*, fleet:*; single addresses)
+          format: int64
+          type: integer
+        came_back:
+          description: Blocked addresses with a request after one of their blocks ended
+          format: int64
+          type: integer
+        detected:
+          description: Addresses with a rule hit or an address-rule block
+          format: int64
+          type: integer
+        known_to_crowdsec_before:
+          description: Blocked addresses with a CrowdSec decision that started before their first block of the range
+          format: int64
+          type: integer
+        median_first_hit_to_block_seconds:
+          description: Median time from the first rule hit of the range to the first block; null without such an address
+          format: int64
+          type:
+            - integer
+            - "null"
+        pushed:
+          description: Blocked addresses with a CrowdSec decision of origin class npme that lasted until the block or later
+          format: int64
+          type: integer
+        repeat_offenders:
+          description: Addresses blocked at least twice in the range
+          format: int64
+          type: integer
+        watched:
+          description: Detected addresses on the watch list now
+          format: int64
+          type: integer
+      required:
+        - detected
+        - watched
+        - blocked
+        - pushed
+        - banned
+        - came_back
+        - known_to_crowdsec_before
+        - median_first_hit_to_block_seconds
+        - repeat_offenders
+      type: object
+    ThreatsHostBody:
+      additionalProperties: false
+      properties:
+        host_id:
+          description: Host ID; _ is the default server
+          type: string
+        rejected:
+          format: int64
+          type: integer
+        requests:
+          format: int64
+          type: integer
+        rule_hits:
+          format: int64
+          type: integer
+      required:
+        - host_id
+        - requests
+        - rejected
+        - rule_hits
+      type: object
+    ThreatsKPIsBody:
+      additionalProperties: false
+      properties:
+        detected_addresses:
+          description: Distinct addresses with a rule hit (raw rows) or a many_404s, host_sweep or rate_limit block; null when the range starts before the raw retention
+          format: int64
+          type:
+            - integer
+            - "null"
+        detection_rate:
+          description: detected_addresses / all distinct full addresses of the range (0..1); null when the range starts before the raw retention or has no address
+          format: double
+          type:
+            - number
+            - "null"
+        rejected:
+          description: Requests npme refused on purpose (every blocked class)
+          format: int64
+          type: integer
+        rejected_addresses:
+          description: Distinct full addresses with a refused request (raw rows); null when the range starts before the raw retention
+          format: int64
+          type:
+            - integer
+            - "null"
+        rejected_share:
+          description: rejected / requests (0..1)
+          format: double
+          type: number
+        watched_now:
+          description: Addresses on the scanner's watch list now (a scored request in the window)
+          format: int64
+          type: integer
+      required:
+        - rejected
+        - rejected_share
+        - rejected_addresses
+        - detected_addresses
+        - watched_now
+        - detection_rate
+      type: object
+    ThreatsOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/ThreatsOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        buckets:
+          description: Requests, refused requests and rule hits of every bucket
+          items:
+            $ref: "#/components/schemas/ThreatsBucketBody"
+          type:
+            - array
+            - "null"
+        detection:
+          description: Distinct addresses per rule; null beyond the raw retention
+          items:
+            $ref: "#/components/schemas/ThreatsRuleBody"
+          type:
+            - array
+            - "null"
+        from:
+          description: "Start of the range read: the range start aligned down to the step (unix ms)"
+          format: int64
+          type: integer
+        funnel:
+          $ref: "#/components/schemas/ThreatsFunnelBody"
+          description: Block conversion at address level; absent beyond the raw retention (see funnel_note)
+        funnel_note:
+          description: Why funnel is absent
+          type: string
+        funnel_sampled:
+          description: "true when more than 10 000 blocks were created in the range: the newest 10 000 were joined"
+          type: boolean
+        hidden:
+          description: true when some traffic class was left out (see the traffic parameter)
+          type: boolean
+        kpis:
+          $ref: "#/components/schemas/ThreatsKPIsBody"
+        range:
+          type: string
+        raw:
+          description: "true when the range lies inside the raw retention: the address numbers, the funnel and the raw top lists are set"
+          type: boolean
+        rejections:
+          description: Refused requests per bucket by block class (classes with requests only)
+          items:
+            $ref: "#/components/schemas/ThreatsSeriesBody"
+          type:
+            - array
+            - "null"
+        requests:
+          format: int64
+          type: integer
+        source:
+          description: rollup (the counts come from the hour or day rollups, also beyond the raw retention) or raw (a raw-only filter)
+          enum:
+            - rollup
+            - raw
+          type: string
+        step:
+          enum:
+            - hour
+            - day
+          type: string
+        to:
+          description: End of the range (unix ms, exclusive)
+          format: int64
+          type: integer
+        top:
+          $ref: "#/components/schemas/ThreatsTopBody"
+      required:
+        - range
+        - from
+        - to
+        - step
+        - source
+        - raw
+        - requests
+        - kpis
+        - buckets
+        - rejections
+        - detection
+        - funnel_sampled
+        - top
+      type: object
+    ThreatsPointBody:
+      additionalProperties: false
+      properties:
+        count:
+          format: int64
+          type: integer
+        t:
+          description: Bucket start (unix ms)
+          format: int64
+          type: integer
+      required:
+        - t
+        - count
+      type: object
+    ThreatsRuleBody:
+      additionalProperties: false
+      properties:
+        addresses:
+          description: Distinct addresses
+          format: int64
+          type: integer
+        rule:
+          description: attack_paths, default_server, no_user_agent, user_agents, honeypot (request rules, filter rule:is:<rule>), many_404s, host_sweep or rate_limit (address rules, from the blocks)
+          type: string
+      required:
+        - rule
+        - addresses
+      type: object
+    ThreatsSeriesBody:
+      additionalProperties: false
+      properties:
+        class:
+          description: "Block class: scanner, crowdsec, ua, rate, conn, appsec, captcha, deny, misdirected or honeypot (filter blocked:is:<class>)"
+          type: string
+        points:
+          description: Every bucket of the range, also empty ones
+          items:
+            $ref: "#/components/schemas/ThreatsPointBody"
+          type:
+            - array
+            - "null"
+        total:
+          format: int64
+          type: integer
+      required:
+        - class
+        - total
+        - points
+      type: object
+    ThreatsTopBody:
+      additionalProperties: false
+      properties:
+        asns:
+          description: Top 10 autonomous systems of refused or rule-hit requests (raw rows); null beyond the raw retention
+          items:
+            $ref: "#/components/schemas/ThreatsTopItemBody"
+          type:
+            - array
+            - "null"
+        countries:
+          description: Top 10 countries by refused requests plus rule hits (rollups)
+          items:
+            $ref: "#/components/schemas/ThreatsCountryBody"
+          type:
+            - array
+            - "null"
+        hosts:
+          description: Top 10 hosts by refused requests plus rule hits (rollups)
+          items:
+            $ref: "#/components/schemas/ThreatsHostBody"
+          type:
+            - array
+            - "null"
+        paths:
+          description: Top 10 paths of refused or rule-hit requests (raw rows); null beyond the raw retention
+          items:
+            $ref: "#/components/schemas/ThreatsTopItemBody"
+          type:
+            - array
+            - "null"
+        rules:
+          description: Rules by distinct addresses (empty beyond the raw retention)
+          items:
+            $ref: "#/components/schemas/ThreatsRuleBody"
+          type:
+            - array
+            - "null"
+        user_agents:
+          description: Top 10 user agents of refused or rule-hit requests (raw rows); null beyond the raw retention
+          items:
+            $ref: "#/components/schemas/ThreatsTopItemBody"
+          type:
+            - array
+            - "null"
+      required:
+        - hosts
+        - countries
+        - asns
+        - paths
+        - user_agents
+        - rules
+      type: object
+    ThreatsTopItemBody:
+      additionalProperties: false
+      properties:
+        key:
+          description: ASN (decimal), path or user agent
+          type: string
+        label:
+          description: The ASN organization for asns, else the key
+          type: string
+        requests:
+          description: Refused or rule-hit requests
+          format: int64
+          type: integer
+      required:
+        - key
+        - label
+        - requests
+      type: object
     TlsBody:
       additionalProperties: false
       properties:
@@ -13746,6 +14469,27 @@ components:
       required:
         - host_key
         - dry_run
+      type: object
+    UaMatchBody:
+      additionalProperties: false
+      properties:
+        ban:
+          description: A hit blocks the address at once
+          type: boolean
+        builtin:
+          description: A built-in pattern
+          type: boolean
+        pattern:
+          description: The blocked pattern it contains
+          type: string
+        ua:
+          description: The user agent as sent
+          type: string
+      required:
+        - ua
+        - pattern
+        - ban
+        - builtin
       type: object
     UnblockCrowdSecBody:
       additionalProperties: false
@@ -16661,12 +17405,12 @@ paths:
             examples:
               - all
             type: string
-        - description: "Filter conditions field:op:values, repeat the parameter for more (at most 20, each at most 4096 characters). All conditions and the single filters above must match (AND); the values of one condition are alternatives (OR), separated by commas (\\, is a comma and \\\\ a backslash inside a value; at most 20 values). Fields and operators: domain, path, referrer_domain, browser, os, method, user_agent: is, not, contains, prefix (contains and prefix ignore case); status, asn: is, not, between (two values low,high); country, device, bot (true or false), status_class (1..5), ip (an address or a CIDR; a CIDR also matches truncated IPs inside it; not keeps rows without IP): is, not. not means none of the values. domain conditions and country, status_class and bot conditions also work on daily data; every other condition is raw-only and needs a range inside the raw retention."
+        - description: "Filter conditions field:op:values, repeat the parameter for more (at most 20, each at most 4096 characters). All conditions and the single filters above must match (AND); the values of one condition are alternatives (OR), separated by commas (\\, is a comma and \\\\ a backslash inside a value; at most 20 values). Fields and operators: domain, path, referrer_domain, browser, os, method, user_agent: is, not, contains, prefix (contains and prefix ignore case); status, asn: is, not, between (two values low,high); country, device, bot (true or false), status_class (1..5), ip (an address or a CIDR; a CIDR also matches truncated IPs inside it; not keeps rows without IP), blocked (the check that refused the request: none, scanner, crowdsec, ua, rate, conn, appsec, captcha, deny, misdirected, honeypot), rule (the blocking rule a request hit: none, attack_paths, default_server, no_user_agent, user_agents, honeypot): is, not. not means none of the values. domain conditions and country, status_class, bot, blocked and rule conditions also work on daily data; every other condition is raw-only and needs a range inside the raw retention."
           explode: true
           in: query
           name: filter
           schema:
-            description: "Filter conditions field:op:values, repeat the parameter for more (at most 20, each at most 4096 characters). All conditions and the single filters above must match (AND); the values of one condition are alternatives (OR), separated by commas (\\, is a comma and \\\\ a backslash inside a value; at most 20 values). Fields and operators: domain, path, referrer_domain, browser, os, method, user_agent: is, not, contains, prefix (contains and prefix ignore case); status, asn: is, not, between (two values low,high); country, device, bot (true or false), status_class (1..5), ip (an address or a CIDR; a CIDR also matches truncated IPs inside it; not keeps rows without IP): is, not. not means none of the values. domain conditions and country, status_class and bot conditions also work on daily data; every other condition is raw-only and needs a range inside the raw retention."
+            description: "Filter conditions field:op:values, repeat the parameter for more (at most 20, each at most 4096 characters). All conditions and the single filters above must match (AND); the values of one condition are alternatives (OR), separated by commas (\\, is a comma and \\\\ a backslash inside a value; at most 20 values). Fields and operators: domain, path, referrer_domain, browser, os, method, user_agent: is, not, contains, prefix (contains and prefix ignore case); status, asn: is, not, between (two values low,high); country, device, bot (true or false), status_class (1..5), ip (an address or a CIDR; a CIDR also matches truncated IPs inside it; not keeps rows without IP), blocked (the check that refused the request: none, scanner, crowdsec, ua, rate, conn, appsec, captcha, deny, misdirected, honeypot), rule (the blocking rule a request hit: none, attack_paths, default_server, no_user_agent, user_agents, honeypot): is, not. not means none of the values. domain conditions and country, status_class, bot, blocked and rule conditions also work on daily data; every other condition is raw-only and needs a range inside the raw retention."
             examples:
               - - path:prefix:/api
             items:
@@ -16850,12 +17594,12 @@ paths:
             examples:
               - all
             type: string
-        - description: "Filter conditions field:op:values, repeat the parameter for more (at most 20, each at most 4096 characters). All conditions and the single filters above must match (AND); the values of one condition are alternatives (OR), separated by commas (\\, is a comma and \\\\ a backslash inside a value; at most 20 values). Fields and operators: domain, path, referrer_domain, browser, os, method, user_agent: is, not, contains, prefix (contains and prefix ignore case); status, asn: is, not, between (two values low,high); country, device, bot (true or false), status_class (1..5), ip (an address or a CIDR; a CIDR also matches truncated IPs inside it; not keeps rows without IP): is, not. not means none of the values. domain conditions and country, status_class and bot conditions also work on daily data; every other condition is raw-only and needs a range inside the raw retention."
+        - description: "Filter conditions field:op:values, repeat the parameter for more (at most 20, each at most 4096 characters). All conditions and the single filters above must match (AND); the values of one condition are alternatives (OR), separated by commas (\\, is a comma and \\\\ a backslash inside a value; at most 20 values). Fields and operators: domain, path, referrer_domain, browser, os, method, user_agent: is, not, contains, prefix (contains and prefix ignore case); status, asn: is, not, between (two values low,high); country, device, bot (true or false), status_class (1..5), ip (an address or a CIDR; a CIDR also matches truncated IPs inside it; not keeps rows without IP), blocked (the check that refused the request: none, scanner, crowdsec, ua, rate, conn, appsec, captcha, deny, misdirected, honeypot), rule (the blocking rule a request hit: none, attack_paths, default_server, no_user_agent, user_agents, honeypot): is, not. not means none of the values. domain conditions and country, status_class, bot, blocked and rule conditions also work on daily data; every other condition is raw-only and needs a range inside the raw retention."
           explode: true
           in: query
           name: filter
           schema:
-            description: "Filter conditions field:op:values, repeat the parameter for more (at most 20, each at most 4096 characters). All conditions and the single filters above must match (AND); the values of one condition are alternatives (OR), separated by commas (\\, is a comma and \\\\ a backslash inside a value; at most 20 values). Fields and operators: domain, path, referrer_domain, browser, os, method, user_agent: is, not, contains, prefix (contains and prefix ignore case); status, asn: is, not, between (two values low,high); country, device, bot (true or false), status_class (1..5), ip (an address or a CIDR; a CIDR also matches truncated IPs inside it; not keeps rows without IP): is, not. not means none of the values. domain conditions and country, status_class and bot conditions also work on daily data; every other condition is raw-only and needs a range inside the raw retention."
+            description: "Filter conditions field:op:values, repeat the parameter for more (at most 20, each at most 4096 characters). All conditions and the single filters above must match (AND); the values of one condition are alternatives (OR), separated by commas (\\, is a comma and \\\\ a backslash inside a value; at most 20 values). Fields and operators: domain, path, referrer_domain, browser, os, method, user_agent: is, not, contains, prefix (contains and prefix ignore case); status, asn: is, not, between (two values low,high); country, device, bot (true or false), status_class (1..5), ip (an address or a CIDR; a CIDR also matches truncated IPs inside it; not keeps rows without IP), blocked (the check that refused the request: none, scanner, crowdsec, ua, rate, conn, appsec, captcha, deny, misdirected, honeypot), rule (the blocking rule a request hit: none, attack_paths, default_server, no_user_agent, user_agents, honeypot): is, not. not means none of the values. domain conditions and country, status_class, bot, blocked and rule conditions also work on daily data; every other condition is raw-only and needs a range inside the raw retention."
             examples:
               - - path:prefix:/api
             items:
@@ -17055,12 +17799,12 @@ paths:
             examples:
               - all
             type: string
-        - description: "Filter conditions field:op:values, repeat the parameter for more (at most 20, each at most 4096 characters). All conditions and the single filters above must match (AND); the values of one condition are alternatives (OR), separated by commas (\\, is a comma and \\\\ a backslash inside a value; at most 20 values). Fields and operators: domain, path, referrer_domain, browser, os, method, user_agent: is, not, contains, prefix (contains and prefix ignore case); status, asn: is, not, between (two values low,high); country, device, bot (true or false), status_class (1..5), ip (an address or a CIDR; a CIDR also matches truncated IPs inside it; not keeps rows without IP): is, not. not means none of the values. domain conditions and country, status_class and bot conditions also work on daily data; every other condition is raw-only and needs a range inside the raw retention."
+        - description: "Filter conditions field:op:values, repeat the parameter for more (at most 20, each at most 4096 characters). All conditions and the single filters above must match (AND); the values of one condition are alternatives (OR), separated by commas (\\, is a comma and \\\\ a backslash inside a value; at most 20 values). Fields and operators: domain, path, referrer_domain, browser, os, method, user_agent: is, not, contains, prefix (contains and prefix ignore case); status, asn: is, not, between (two values low,high); country, device, bot (true or false), status_class (1..5), ip (an address or a CIDR; a CIDR also matches truncated IPs inside it; not keeps rows without IP), blocked (the check that refused the request: none, scanner, crowdsec, ua, rate, conn, appsec, captcha, deny, misdirected, honeypot), rule (the blocking rule a request hit: none, attack_paths, default_server, no_user_agent, user_agents, honeypot): is, not. not means none of the values. domain conditions and country, status_class, bot, blocked and rule conditions also work on daily data; every other condition is raw-only and needs a range inside the raw retention."
           explode: true
           in: query
           name: filter
           schema:
-            description: "Filter conditions field:op:values, repeat the parameter for more (at most 20, each at most 4096 characters). All conditions and the single filters above must match (AND); the values of one condition are alternatives (OR), separated by commas (\\, is a comma and \\\\ a backslash inside a value; at most 20 values). Fields and operators: domain, path, referrer_domain, browser, os, method, user_agent: is, not, contains, prefix (contains and prefix ignore case); status, asn: is, not, between (two values low,high); country, device, bot (true or false), status_class (1..5), ip (an address or a CIDR; a CIDR also matches truncated IPs inside it; not keeps rows without IP): is, not. not means none of the values. domain conditions and country, status_class and bot conditions also work on daily data; every other condition is raw-only and needs a range inside the raw retention."
+            description: "Filter conditions field:op:values, repeat the parameter for more (at most 20, each at most 4096 characters). All conditions and the single filters above must match (AND); the values of one condition are alternatives (OR), separated by commas (\\, is a comma and \\\\ a backslash inside a value; at most 20 values). Fields and operators: domain, path, referrer_domain, browser, os, method, user_agent: is, not, contains, prefix (contains and prefix ignore case); status, asn: is, not, between (two values low,high); country, device, bot (true or false), status_class (1..5), ip (an address or a CIDR; a CIDR also matches truncated IPs inside it; not keeps rows without IP), blocked (the check that refused the request: none, scanner, crowdsec, ua, rate, conn, appsec, captcha, deny, misdirected, honeypot), rule (the blocking rule a request hit: none, attack_paths, default_server, no_user_agent, user_agents, honeypot): is, not. not means none of the values. domain conditions and country, status_class, bot, blocked and rule conditions also work on daily data; every other condition is raw-only and needs a range inside the raw retention."
             examples:
               - - path:prefix:/api
             items:
@@ -17380,12 +18124,12 @@ paths:
             examples:
               - all
             type: string
-        - description: "Filter conditions field:op:values, repeat the parameter for more (at most 20, each at most 4096 characters). All conditions and the single filters above must match (AND); the values of one condition are alternatives (OR), separated by commas (\\, is a comma and \\\\ a backslash inside a value; at most 20 values). Fields and operators: domain, path, referrer_domain, browser, os, method, user_agent: is, not, contains, prefix (contains and prefix ignore case); status, asn: is, not, between (two values low,high); country, device, bot (true or false), status_class (1..5), ip (an address or a CIDR; a CIDR also matches truncated IPs inside it; not keeps rows without IP): is, not. not means none of the values. domain conditions and country, status_class and bot conditions also work on daily data; every other condition is raw-only and needs a range inside the raw retention."
+        - description: "Filter conditions field:op:values, repeat the parameter for more (at most 20, each at most 4096 characters). All conditions and the single filters above must match (AND); the values of one condition are alternatives (OR), separated by commas (\\, is a comma and \\\\ a backslash inside a value; at most 20 values). Fields and operators: domain, path, referrer_domain, browser, os, method, user_agent: is, not, contains, prefix (contains and prefix ignore case); status, asn: is, not, between (two values low,high); country, device, bot (true or false), status_class (1..5), ip (an address or a CIDR; a CIDR also matches truncated IPs inside it; not keeps rows without IP), blocked (the check that refused the request: none, scanner, crowdsec, ua, rate, conn, appsec, captcha, deny, misdirected, honeypot), rule (the blocking rule a request hit: none, attack_paths, default_server, no_user_agent, user_agents, honeypot): is, not. not means none of the values. domain conditions and country, status_class, bot, blocked and rule conditions also work on daily data; every other condition is raw-only and needs a range inside the raw retention."
           explode: true
           in: query
           name: filter
           schema:
-            description: "Filter conditions field:op:values, repeat the parameter for more (at most 20, each at most 4096 characters). All conditions and the single filters above must match (AND); the values of one condition are alternatives (OR), separated by commas (\\, is a comma and \\\\ a backslash inside a value; at most 20 values). Fields and operators: domain, path, referrer_domain, browser, os, method, user_agent: is, not, contains, prefix (contains and prefix ignore case); status, asn: is, not, between (two values low,high); country, device, bot (true or false), status_class (1..5), ip (an address or a CIDR; a CIDR also matches truncated IPs inside it; not keeps rows without IP): is, not. not means none of the values. domain conditions and country, status_class and bot conditions also work on daily data; every other condition is raw-only and needs a range inside the raw retention."
+            description: "Filter conditions field:op:values, repeat the parameter for more (at most 20, each at most 4096 characters). All conditions and the single filters above must match (AND); the values of one condition are alternatives (OR), separated by commas (\\, is a comma and \\\\ a backslash inside a value; at most 20 values). Fields and operators: domain, path, referrer_domain, browser, os, method, user_agent: is, not, contains, prefix (contains and prefix ignore case); status, asn: is, not, between (two values low,high); country, device, bot (true or false), status_class (1..5), ip (an address or a CIDR; a CIDR also matches truncated IPs inside it; not keeps rows without IP), blocked (the check that refused the request: none, scanner, crowdsec, ua, rate, conn, appsec, captcha, deny, misdirected, honeypot), rule (the blocking rule a request hit: none, attack_paths, default_server, no_user_agent, user_agents, honeypot): is, not. not means none of the values. domain conditions and country, status_class, bot, blocked and rule conditions also work on daily data; every other condition is raw-only and needs a range inside the raw retention."
             examples:
               - - path:prefix:/api
             items:
@@ -17422,7 +18166,7 @@ paths:
         - analytics
   /api/v1/analytics/summary:
     get:
-      description: "Requests, traffic, visitors, error rate and average response time of a range, read from the minute, hour or day rollups (see the timeseries step). The range starts at the start of the bucket that contains from, so that bucket is counted whole. Tokens see only the hosts they have analytics:read for. With a raw-only filter (path, referrer_domain, browser, os, device, asn, ip, status, or a filter condition on another field than domain, country, status_class and bot) the totals come from raw rows: 422 range_outside_raw_retention when from is before the raw retention; with compare=previous, previous is left out when the previous range starts before it."
+      description: "Requests, traffic, visitors, error rate and average response time of a range, read from the minute, hour or day rollups (see the timeseries step). The range starts at the start of the bucket that contains from, so that bucket is counted whole. Tokens see only the hosts they have analytics:read for. With a raw-only filter (path, referrer_domain, browser, os, device, asn, ip, status, or a filter condition on another field than domain, country, status_class, bot, blocked and rule) the totals come from raw rows: 422 range_outside_raw_retention when from is before the raw retention; with compare=previous, previous is left out when the previous range starts before it."
       operationId: get-analytics-summary
       parameters:
         - description: "Start of the range (inclusive): unix ms or RFC 3339. Default: to minus 24 h."
@@ -17576,12 +18320,12 @@ paths:
             examples:
               - all
             type: string
-        - description: "Filter conditions field:op:values, repeat the parameter for more (at most 20, each at most 4096 characters). All conditions and the single filters above must match (AND); the values of one condition are alternatives (OR), separated by commas (\\, is a comma and \\\\ a backslash inside a value; at most 20 values). Fields and operators: domain, path, referrer_domain, browser, os, method, user_agent: is, not, contains, prefix (contains and prefix ignore case); status, asn: is, not, between (two values low,high); country, device, bot (true or false), status_class (1..5), ip (an address or a CIDR; a CIDR also matches truncated IPs inside it; not keeps rows without IP): is, not. not means none of the values. domain conditions and country, status_class and bot conditions also work on daily data; every other condition is raw-only and needs a range inside the raw retention."
+        - description: "Filter conditions field:op:values, repeat the parameter for more (at most 20, each at most 4096 characters). All conditions and the single filters above must match (AND); the values of one condition are alternatives (OR), separated by commas (\\, is a comma and \\\\ a backslash inside a value; at most 20 values). Fields and operators: domain, path, referrer_domain, browser, os, method, user_agent: is, not, contains, prefix (contains and prefix ignore case); status, asn: is, not, between (two values low,high); country, device, bot (true or false), status_class (1..5), ip (an address or a CIDR; a CIDR also matches truncated IPs inside it; not keeps rows without IP), blocked (the check that refused the request: none, scanner, crowdsec, ua, rate, conn, appsec, captcha, deny, misdirected, honeypot), rule (the blocking rule a request hit: none, attack_paths, default_server, no_user_agent, user_agents, honeypot): is, not. not means none of the values. domain conditions and country, status_class, bot, blocked and rule conditions also work on daily data; every other condition is raw-only and needs a range inside the raw retention."
           explode: true
           in: query
           name: filter
           schema:
-            description: "Filter conditions field:op:values, repeat the parameter for more (at most 20, each at most 4096 characters). All conditions and the single filters above must match (AND); the values of one condition are alternatives (OR), separated by commas (\\, is a comma and \\\\ a backslash inside a value; at most 20 values). Fields and operators: domain, path, referrer_domain, browser, os, method, user_agent: is, not, contains, prefix (contains and prefix ignore case); status, asn: is, not, between (two values low,high); country, device, bot (true or false), status_class (1..5), ip (an address or a CIDR; a CIDR also matches truncated IPs inside it; not keeps rows without IP): is, not. not means none of the values. domain conditions and country, status_class and bot conditions also work on daily data; every other condition is raw-only and needs a range inside the raw retention."
+            description: "Filter conditions field:op:values, repeat the parameter for more (at most 20, each at most 4096 characters). All conditions and the single filters above must match (AND); the values of one condition are alternatives (OR), separated by commas (\\, is a comma and \\\\ a backslash inside a value; at most 20 values). Fields and operators: domain, path, referrer_domain, browser, os, method, user_agent: is, not, contains, prefix (contains and prefix ignore case); status, asn: is, not, between (two values low,high); country, device, bot (true or false), status_class (1..5), ip (an address or a CIDR; a CIDR also matches truncated IPs inside it; not keeps rows without IP), blocked (the check that refused the request: none, scanner, crowdsec, ua, rate, conn, appsec, captcha, deny, misdirected, honeypot), rule (the blocking rule a request hit: none, attack_paths, default_server, no_user_agent, user_agents, honeypot): is, not. not means none of the values. domain conditions and country, status_class, bot, blocked and rule conditions also work on daily data; every other condition is raw-only and needs a range inside the raw retention."
             examples:
               - - path:prefix:/api
             items:
@@ -17620,7 +18364,7 @@ paths:
         - analytics
   /api/v1/analytics/timeseries:
     get:
-      description: Requests, traffic, 5xx errors and average response time per bucket, optionally one series per host, domain, country or status class. With a raw-only filter (path, referrer_domain, browser, os, device, asn, ip, status, or a filter condition on another field than domain, country, status_class and bot) the buckets are built from raw rows (422 range_outside_raw_retention when from is before the raw retention).
+      description: Requests, traffic, 5xx errors and average response time per bucket, optionally one series per host, domain, country or status class. With a raw-only filter (path, referrer_domain, browser, os, device, asn, ip, status, or a filter condition on another field than domain, country, status_class, bot, blocked and rule) the buckets are built from raw rows (422 range_outside_raw_retention when from is before the raw retention).
       operationId: get-analytics-timeseries
       parameters:
         - description: "Start of the range (inclusive): unix ms or RFC 3339. Default: to minus 24 h."
@@ -17774,12 +18518,12 @@ paths:
             examples:
               - all
             type: string
-        - description: "Filter conditions field:op:values, repeat the parameter for more (at most 20, each at most 4096 characters). All conditions and the single filters above must match (AND); the values of one condition are alternatives (OR), separated by commas (\\, is a comma and \\\\ a backslash inside a value; at most 20 values). Fields and operators: domain, path, referrer_domain, browser, os, method, user_agent: is, not, contains, prefix (contains and prefix ignore case); status, asn: is, not, between (two values low,high); country, device, bot (true or false), status_class (1..5), ip (an address or a CIDR; a CIDR also matches truncated IPs inside it; not keeps rows without IP): is, not. not means none of the values. domain conditions and country, status_class and bot conditions also work on daily data; every other condition is raw-only and needs a range inside the raw retention."
+        - description: "Filter conditions field:op:values, repeat the parameter for more (at most 20, each at most 4096 characters). All conditions and the single filters above must match (AND); the values of one condition are alternatives (OR), separated by commas (\\, is a comma and \\\\ a backslash inside a value; at most 20 values). Fields and operators: domain, path, referrer_domain, browser, os, method, user_agent: is, not, contains, prefix (contains and prefix ignore case); status, asn: is, not, between (two values low,high); country, device, bot (true or false), status_class (1..5), ip (an address or a CIDR; a CIDR also matches truncated IPs inside it; not keeps rows without IP), blocked (the check that refused the request: none, scanner, crowdsec, ua, rate, conn, appsec, captcha, deny, misdirected, honeypot), rule (the blocking rule a request hit: none, attack_paths, default_server, no_user_agent, user_agents, honeypot): is, not. not means none of the values. domain conditions and country, status_class, bot, blocked and rule conditions also work on daily data; every other condition is raw-only and needs a range inside the raw retention."
           explode: true
           in: query
           name: filter
           schema:
-            description: "Filter conditions field:op:values, repeat the parameter for more (at most 20, each at most 4096 characters). All conditions and the single filters above must match (AND); the values of one condition are alternatives (OR), separated by commas (\\, is a comma and \\\\ a backslash inside a value; at most 20 values). Fields and operators: domain, path, referrer_domain, browser, os, method, user_agent: is, not, contains, prefix (contains and prefix ignore case); status, asn: is, not, between (two values low,high); country, device, bot (true or false), status_class (1..5), ip (an address or a CIDR; a CIDR also matches truncated IPs inside it; not keeps rows without IP): is, not. not means none of the values. domain conditions and country, status_class and bot conditions also work on daily data; every other condition is raw-only and needs a range inside the raw retention."
+            description: "Filter conditions field:op:values, repeat the parameter for more (at most 20, each at most 4096 characters). All conditions and the single filters above must match (AND); the values of one condition are alternatives (OR), separated by commas (\\, is a comma and \\\\ a backslash inside a value; at most 20 values). Fields and operators: domain, path, referrer_domain, browser, os, method, user_agent: is, not, contains, prefix (contains and prefix ignore case); status, asn: is, not, between (two values low,high); country, device, bot (true or false), status_class (1..5), ip (an address or a CIDR; a CIDR also matches truncated IPs inside it; not keeps rows without IP), blocked (the check that refused the request: none, scanner, crowdsec, ua, rate, conn, appsec, captcha, deny, misdirected, honeypot), rule (the blocking rule a request hit: none, attack_paths, default_server, no_user_agent, user_agents, honeypot): is, not. not means none of the values. domain conditions and country, status_class, bot, blocked and rule conditions also work on daily data; every other condition is raw-only and needs a range inside the raw retention."
             examples:
               - - path:prefix:/api
             items:
@@ -17972,12 +18716,12 @@ paths:
             examples:
               - all
             type: string
-        - description: "Filter conditions field:op:values, repeat the parameter for more (at most 20, each at most 4096 characters). All conditions and the single filters above must match (AND); the values of one condition are alternatives (OR), separated by commas (\\, is a comma and \\\\ a backslash inside a value; at most 20 values). Fields and operators: domain, path, referrer_domain, browser, os, method, user_agent: is, not, contains, prefix (contains and prefix ignore case); status, asn: is, not, between (two values low,high); country, device, bot (true or false), status_class (1..5), ip (an address or a CIDR; a CIDR also matches truncated IPs inside it; not keeps rows without IP): is, not. not means none of the values. domain conditions and country, status_class and bot conditions also work on daily data; every other condition is raw-only and needs a range inside the raw retention."
+        - description: "Filter conditions field:op:values, repeat the parameter for more (at most 20, each at most 4096 characters). All conditions and the single filters above must match (AND); the values of one condition are alternatives (OR), separated by commas (\\, is a comma and \\\\ a backslash inside a value; at most 20 values). Fields and operators: domain, path, referrer_domain, browser, os, method, user_agent: is, not, contains, prefix (contains and prefix ignore case); status, asn: is, not, between (two values low,high); country, device, bot (true or false), status_class (1..5), ip (an address or a CIDR; a CIDR also matches truncated IPs inside it; not keeps rows without IP), blocked (the check that refused the request: none, scanner, crowdsec, ua, rate, conn, appsec, captcha, deny, misdirected, honeypot), rule (the blocking rule a request hit: none, attack_paths, default_server, no_user_agent, user_agents, honeypot): is, not. not means none of the values. domain conditions and country, status_class, bot, blocked and rule conditions also work on daily data; every other condition is raw-only and needs a range inside the raw retention."
           explode: true
           in: query
           name: filter
           schema:
-            description: "Filter conditions field:op:values, repeat the parameter for more (at most 20, each at most 4096 characters). All conditions and the single filters above must match (AND); the values of one condition are alternatives (OR), separated by commas (\\, is a comma and \\\\ a backslash inside a value; at most 20 values). Fields and operators: domain, path, referrer_domain, browser, os, method, user_agent: is, not, contains, prefix (contains and prefix ignore case); status, asn: is, not, between (two values low,high); country, device, bot (true or false), status_class (1..5), ip (an address or a CIDR; a CIDR also matches truncated IPs inside it; not keeps rows without IP): is, not. not means none of the values. domain conditions and country, status_class and bot conditions also work on daily data; every other condition is raw-only and needs a range inside the raw retention."
+            description: "Filter conditions field:op:values, repeat the parameter for more (at most 20, each at most 4096 characters). All conditions and the single filters above must match (AND); the values of one condition are alternatives (OR), separated by commas (\\, is a comma and \\\\ a backslash inside a value; at most 20 values). Fields and operators: domain, path, referrer_domain, browser, os, method, user_agent: is, not, contains, prefix (contains and prefix ignore case); status, asn: is, not, between (two values low,high); country, device, bot (true or false), status_class (1..5), ip (an address or a CIDR; a CIDR also matches truncated IPs inside it; not keeps rows without IP), blocked (the check that refused the request: none, scanner, crowdsec, ua, rate, conn, appsec, captcha, deny, misdirected, honeypot), rule (the blocking rule a request hit: none, attack_paths, default_server, no_user_agent, user_agents, honeypot): is, not. not means none of the values. domain conditions and country, status_class, bot, blocked and rule conditions also work on daily data; every other condition is raw-only and needs a range inside the raw retention."
             examples:
               - - path:prefix:/api
             items:
@@ -18179,12 +18923,12 @@ paths:
             examples:
               - all
             type: string
-        - description: "Filter conditions field:op:values, repeat the parameter for more (at most 20, each at most 4096 characters). All conditions and the single filters above must match (AND); the values of one condition are alternatives (OR), separated by commas (\\, is a comma and \\\\ a backslash inside a value; at most 20 values). Fields and operators: domain, path, referrer_domain, browser, os, method, user_agent: is, not, contains, prefix (contains and prefix ignore case); status, asn: is, not, between (two values low,high); country, device, bot (true or false), status_class (1..5), ip (an address or a CIDR; a CIDR also matches truncated IPs inside it; not keeps rows without IP): is, not. not means none of the values. domain conditions and country, status_class and bot conditions also work on daily data; every other condition is raw-only and needs a range inside the raw retention."
+        - description: "Filter conditions field:op:values, repeat the parameter for more (at most 20, each at most 4096 characters). All conditions and the single filters above must match (AND); the values of one condition are alternatives (OR), separated by commas (\\, is a comma and \\\\ a backslash inside a value; at most 20 values). Fields and operators: domain, path, referrer_domain, browser, os, method, user_agent: is, not, contains, prefix (contains and prefix ignore case); status, asn: is, not, between (two values low,high); country, device, bot (true or false), status_class (1..5), ip (an address or a CIDR; a CIDR also matches truncated IPs inside it; not keeps rows without IP), blocked (the check that refused the request: none, scanner, crowdsec, ua, rate, conn, appsec, captcha, deny, misdirected, honeypot), rule (the blocking rule a request hit: none, attack_paths, default_server, no_user_agent, user_agents, honeypot): is, not. not means none of the values. domain conditions and country, status_class, bot, blocked and rule conditions also work on daily data; every other condition is raw-only and needs a range inside the raw retention."
           explode: true
           in: query
           name: filter
           schema:
-            description: "Filter conditions field:op:values, repeat the parameter for more (at most 20, each at most 4096 characters). All conditions and the single filters above must match (AND); the values of one condition are alternatives (OR), separated by commas (\\, is a comma and \\\\ a backslash inside a value; at most 20 values). Fields and operators: domain, path, referrer_domain, browser, os, method, user_agent: is, not, contains, prefix (contains and prefix ignore case); status, asn: is, not, between (two values low,high); country, device, bot (true or false), status_class (1..5), ip (an address or a CIDR; a CIDR also matches truncated IPs inside it; not keeps rows without IP): is, not. not means none of the values. domain conditions and country, status_class and bot conditions also work on daily data; every other condition is raw-only and needs a range inside the raw retention."
+            description: "Filter conditions field:op:values, repeat the parameter for more (at most 20, each at most 4096 characters). All conditions and the single filters above must match (AND); the values of one condition are alternatives (OR), separated by commas (\\, is a comma and \\\\ a backslash inside a value; at most 20 values). Fields and operators: domain, path, referrer_domain, browser, os, method, user_agent: is, not, contains, prefix (contains and prefix ignore case); status, asn: is, not, between (two values low,high); country, device, bot (true or false), status_class (1..5), ip (an address or a CIDR; a CIDR also matches truncated IPs inside it; not keeps rows without IP), blocked (the check that refused the request: none, scanner, crowdsec, ua, rate, conn, appsec, captcha, deny, misdirected, honeypot), rule (the blocking rule a request hit: none, attack_paths, default_server, no_user_agent, user_agents, honeypot): is, not. not means none of the values. domain conditions and country, status_class, bot, blocked and rule conditions also work on daily data; every other condition is raw-only and needs a range inside the raw retention."
             examples:
               - - path:prefix:/api
             items:
@@ -22014,12 +22758,12 @@ paths:
             examples:
               - all
             type: string
-        - description: "Filter conditions field:op:values, repeat the parameter for more (at most 20, each at most 4096 characters). All conditions and the single filters above must match (AND); the values of one condition are alternatives (OR), separated by commas (\\, is a comma and \\\\ a backslash inside a value; at most 20 values). Fields and operators: domain, path, referrer_domain, browser, os, method, user_agent: is, not, contains, prefix (contains and prefix ignore case); status, asn: is, not, between (two values low,high); country, device, bot (true or false), status_class (1..5), ip (an address or a CIDR; a CIDR also matches truncated IPs inside it; not keeps rows without IP): is, not. not means none of the values. domain conditions and country, status_class and bot conditions also work on daily data; every other condition is raw-only and needs a range inside the raw retention."
+        - description: "Filter conditions field:op:values, repeat the parameter for more (at most 20, each at most 4096 characters). All conditions and the single filters above must match (AND); the values of one condition are alternatives (OR), separated by commas (\\, is a comma and \\\\ a backslash inside a value; at most 20 values). Fields and operators: domain, path, referrer_domain, browser, os, method, user_agent: is, not, contains, prefix (contains and prefix ignore case); status, asn: is, not, between (two values low,high); country, device, bot (true or false), status_class (1..5), ip (an address or a CIDR; a CIDR also matches truncated IPs inside it; not keeps rows without IP), blocked (the check that refused the request: none, scanner, crowdsec, ua, rate, conn, appsec, captcha, deny, misdirected, honeypot), rule (the blocking rule a request hit: none, attack_paths, default_server, no_user_agent, user_agents, honeypot): is, not. not means none of the values. domain conditions and country, status_class, bot, blocked and rule conditions also work on daily data; every other condition is raw-only and needs a range inside the raw retention."
           explode: true
           in: query
           name: filter
           schema:
-            description: "Filter conditions field:op:values, repeat the parameter for more (at most 20, each at most 4096 characters). All conditions and the single filters above must match (AND); the values of one condition are alternatives (OR), separated by commas (\\, is a comma and \\\\ a backslash inside a value; at most 20 values). Fields and operators: domain, path, referrer_domain, browser, os, method, user_agent: is, not, contains, prefix (contains and prefix ignore case); status, asn: is, not, between (two values low,high); country, device, bot (true or false), status_class (1..5), ip (an address or a CIDR; a CIDR also matches truncated IPs inside it; not keeps rows without IP): is, not. not means none of the values. domain conditions and country, status_class and bot conditions also work on daily data; every other condition is raw-only and needs a range inside the raw retention."
+            description: "Filter conditions field:op:values, repeat the parameter for more (at most 20, each at most 4096 characters). All conditions and the single filters above must match (AND); the values of one condition are alternatives (OR), separated by commas (\\, is a comma and \\\\ a backslash inside a value; at most 20 values). Fields and operators: domain, path, referrer_domain, browser, os, method, user_agent: is, not, contains, prefix (contains and prefix ignore case); status, asn: is, not, between (two values low,high); country, device, bot (true or false), status_class (1..5), ip (an address or a CIDR; a CIDR also matches truncated IPs inside it; not keeps rows without IP), blocked (the check that refused the request: none, scanner, crowdsec, ua, rate, conn, appsec, captcha, deny, misdirected, honeypot), rule (the blocking rule a request hit: none, attack_paths, default_server, no_user_agent, user_agents, honeypot): is, not. not means none of the values. domain conditions and country, status_class, bot, blocked and rule conditions also work on daily data; every other condition is raw-only and needs a range inside the raw retention."
             examples:
               - - path:prefix:/api
             items:
@@ -22374,7 +23118,7 @@ paths:
         - fleet
   /api/v1/fleet/live/{operation}:
     get:
-      description: "Runs a live read operation (get-analytics-summary, get-analytics-timeseries, get-analytics-top, get-analytics-values, get-analytics-split, list-analytics-requests, list-audit, list-errors, list-error-groups, get-error-timeseries, list-notification-events, list-security-findings, list-uptime-incidents, get-uptime-overview, get-scanner-status, get-scanner-rules, list-scanner-blocks, check-ip-block, list-crowdsec-decisions, get-crowdsec-status, get-crowdsec-analytics, list-crowdsec-history, list-scanner-allow-list, list-tokens, list-builds, list-error-incidents, get-apps-system, list-runtimes, get-sites-settings, get-uptime-settings, list-backups, list-proxy-profile-suggestions, get-system-status, get-system-history) on this instance and, on a controller, on every selected online instance in parallel (5 s per instance, analytics 15 s; errors instance_offline, instance_timeout, response_too_large). Every query parameter except instance, cursors and dimension is passed to the operation. Remote instances run it with the caller's scopes on all resources. An instance of another npme version is not asked when the query has filter conditions (filter) or a traffic class (traffic): its entry has error instance_outdated."
+      description: "Runs a live read operation (get-analytics-summary, get-analytics-timeseries, get-analytics-top, get-analytics-values, get-analytics-split, list-analytics-requests, list-audit, list-errors, list-error-groups, get-error-timeseries, list-notification-events, list-security-findings, list-uptime-incidents, get-uptime-overview, get-scanner-status, get-scanner-rules, list-scanner-blocks, check-ip-block, list-crowdsec-decisions, get-crowdsec-status, get-crowdsec-analytics, list-crowdsec-history, list-scanner-allow-list, list-tokens, list-builds, list-error-incidents, get-apps-system, list-runtimes, get-sites-settings, get-uptime-settings, list-backups, list-proxy-profile-suggestions, get-system-status, get-system-history, get-threats, list-threat-addresses, get-threat-address) on this instance and, on a controller, on every selected online instance in parallel (5 s per instance, analytics 15 s; errors instance_offline, instance_timeout, response_too_large). Every query parameter except instance, cursors and dimension (and ip for get-threat-address, its {ip} path parameter) is passed to the operation. Remote instances run it with the caller's scopes on all resources. An instance of another npme version is not asked when the query has filter conditions (filter) or a traffic class (traffic): its entry has error instance_outdated."
       operationId: get-fleet-live
       parameters:
         - description: A live operation, for example get-analytics-summary
@@ -22427,6 +23171,51 @@ paths:
         - bearer: []
         - session: []
       summary: Ask every instance now
+      tags:
+        - fleet
+    post:
+      description: "Runs a live read operation that takes a JSON body (check-ip-blocks) on this instance and, on a controller, on every selected online instance of the same npme version in parallel (5 s per instance). The body (at most 64 KiB) goes to every instance as it is. An instance of another version is not asked: its entry has error instance_outdated. Remote instances run it with the caller's scopes on all resources; every instance checks them itself. The answer is the same as get-fleet-live."
+      operationId: post-fleet-live
+      parameters:
+        - description: "A live operation with a body: check-ip-blocks"
+          in: path
+          name: operation
+          required: true
+          schema:
+            description: "A live operation with a body: check-ip-blocks"
+            maxLength: 64
+            type: string
+        - description: all (default), local or an instance ID
+          explode: false
+          in: query
+          name: instance
+          schema:
+            description: all (default), local or an instance ID
+            maxLength: 100
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              description: The JSON body of the operation, sent to every instance as it is (at most 64 KiB)
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FleetEntriesOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Ask every instance now (with a body)
       tags:
         - fleet
   /api/v1/fleet/role:
@@ -25275,6 +26064,34 @@ paths:
       summary: Check whether an address is blocked
       tags:
         - scanner
+    post:
+      description: "Read-only (POST only for the body; nothing is changed or audited). For each address: blocked (an active scanner block of the address or a range containing it, a fleet copy, or an applied CrowdSec ban or captcha decision), was_blocked (a block of exactly this address released or expired in the last 30 days, or a CrowdSec history row of this value that ended then; ranges that ended are not checked) or none; a value that is not an address is invalid. For each user agent that the blocked user-agent list refuses: the matching pattern. At most 500 addresses and 500 user agents (422 invalid_input), at most 30 calls per minute per user or token (429 rate_limited). Needs logs:read on all resources."
+      operationId: check-ip-blocks
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CheckIPBlocksInputBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CheckIPBlocksOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Check the block state of many addresses and user agents
+      tags:
+        - scanner
   /api/v1/scanner/rules:
     get:
       description: Every blocking rule with whether it is on, whether it is turned off on this instance, its hits and its blocks of the last 24 hours, where the rules come from (this instance or the fleet controller) and the scanner settings in use. Needs logs:read on all resources.
@@ -27823,6 +28640,465 @@ paths:
       summary: Get server version
       tags:
         - system
+  /api/v1/threats:
+    get:
+      description: The requests npme refused on purpose by block class over time (from the hour or day rollups, so 30d works beyond the raw retention), KPIs, the scanner detection (distinct addresses per rule), the block conversion funnel (detected → watched → blocked by npme → pushed to CrowdSec → banned by CrowdSec → came back; address level, raw retention only) and the top hosts, countries, autonomous systems, paths, user agents and rules. Takes the analytics filters (from and to are replaced by range). Every class and rule can be opened in the request list with filter=blocked:is:<class> or filter=rule:is:<rule>. Needs logs:read and analytics:read on all resources; 503 analytics_unavailable without analytics storage.
+      operationId: get-threats
+      parameters:
+        - description: "Start of the range (inclusive): unix ms or RFC 3339. Default: to minus 24 h."
+          explode: false
+          in: query
+          name: from
+          schema:
+            description: "Start of the range (inclusive): unix ms or RFC 3339. Default: to minus 24 h."
+            examples:
+              - "2026-12-15T00:00:00Z"
+            type: string
+        - description: "End of the range (exclusive): unix ms or RFC 3339. Default: now."
+          explode: false
+          in: query
+          name: to
+          schema:
+            description: "End of the range (exclusive): unix ms or RFC 3339. Default: now."
+            examples:
+              - "1765929600000"
+            type: string
+        - description: Only this host ID; _ is the default server (requests for unknown domains). Tokens need analytics:read on the host.
+          explode: false
+          in: query
+          name: host
+          schema:
+            description: Only this host ID; _ is the default server (requests for unknown domains). Tokens need analytics:read on the host.
+            maxLength: 512
+            type: string
+        - description: Only this domain; _ is the default server
+          explode: false
+          in: query
+          name: domain
+          schema:
+            description: Only this domain; _ is the default server
+            examples:
+              - example.com
+            maxLength: 512
+            type: string
+        - description: Only this ISO 3166-1 alpha-2 country code
+          explode: false
+          in: query
+          name: country
+          schema:
+            description: Only this ISO 3166-1 alpha-2 country code
+            examples:
+              - DE
+            maxLength: 512
+            type: string
+        - description: "Only this status class: 1..5 (1xx..5xx); 0 or omitted: any"
+          explode: false
+          in: query
+          name: status_class
+          schema:
+            description: "Only this status class: 1..5 (1xx..5xx); 0 or omitted: any"
+            examples:
+              - "5"
+            type: string
+        - description: include (default), exclude or only
+          explode: false
+          in: query
+          name: bots
+          schema:
+            description: include (default), exclude or only
+            examples:
+              - exclude
+            type: string
+        - description: "Only this path (exact match, without query string). Raw-only filter: needs a range inside the raw retention."
+          explode: false
+          in: query
+          name: path
+          schema:
+            description: "Only this path (exact match, without query string). Raw-only filter: needs a range inside the raw retention."
+            examples:
+              - /index.html
+            maxLength: 2048
+            type: string
+        - description: "Only requests with a referrer from this domain. Raw-only filter: needs a range inside the raw retention."
+          explode: false
+          in: query
+          name: referrer_domain
+          schema:
+            description: "Only requests with a referrer from this domain. Raw-only filter: needs a range inside the raw retention."
+            examples:
+              - www.example.test
+            maxLength: 2048
+            type: string
+        - description: "Only this browser name. Raw-only filter: needs a range inside the raw retention."
+          explode: false
+          in: query
+          name: browser
+          schema:
+            description: "Only this browser name. Raw-only filter: needs a range inside the raw retention."
+            examples:
+              - Chrome
+            maxLength: 512
+            type: string
+        - description: "Only this operating system name. Raw-only filter: needs a range inside the raw retention."
+          explode: false
+          in: query
+          name: os
+          schema:
+            description: "Only this operating system name. Raw-only filter: needs a range inside the raw retention."
+            examples:
+              - Windows
+            maxLength: 512
+            type: string
+        - description: "Only this device type: desktop, mobile, tablet, bot or other. Raw-only filter: needs a range inside the raw retention."
+          explode: false
+          in: query
+          name: device
+          schema:
+            description: "Only this device type: desktop, mobile, tablet, bot or other. Raw-only filter: needs a range inside the raw retention."
+            examples:
+              - mobile
+            maxLength: 512
+            type: string
+        - description: "Only this autonomous system number (decimal, 1 or more). Raw-only filter: needs a range inside the raw retention."
+          explode: false
+          in: query
+          name: asn
+          schema:
+            description: "Only this autonomous system number (decimal, 1 or more). Raw-only filter: needs a range inside the raw retention."
+            examples:
+              - "64500"
+            type: string
+        - description: "Only this client IP, or the CIDR of a truncated IP as shown in the request list; never matches rows without a stored IP. Raw-only filter: needs a range inside the raw retention."
+          explode: false
+          in: query
+          name: ip
+          schema:
+            description: "Only this client IP, or the CIDR of a truncated IP as shown in the request list; never matches rows without a stored IP. Raw-only filter: needs a range inside the raw retention."
+            examples:
+              - 203.0.113.5
+            maxLength: 512
+            type: string
+        - description: "Only this status code (100..599). Raw-only filter: needs a range inside the raw retention."
+          explode: false
+          in: query
+          name: status
+          schema:
+            description: "Only this status code (100..599). Raw-only filter: needs a range inside the raw retention."
+            examples:
+              - "404"
+            type: string
+        - description: "Traffic classes: empty (default) = every class the analytics settings do not hide (hide: own, special, checks), all, remote (requests from other addresses, also to honeypot hosts) or local (special addresses, own addresses and npme's checks). Every table holds the class, so it never needs raw rows. Answers say hidden: true when some class was left out."
+          explode: false
+          in: query
+          name: traffic
+          schema:
+            description: "Traffic classes: empty (default) = every class the analytics settings do not hide (hide: own, special, checks), all, remote (requests from other addresses, also to honeypot hosts) or local (special addresses, own addresses and npme's checks). Every table holds the class, so it never needs raw rows. Answers say hidden: true when some class was left out."
+            examples:
+              - all
+            type: string
+        - description: "Filter conditions field:op:values, repeat the parameter for more (at most 20, each at most 4096 characters). All conditions and the single filters above must match (AND); the values of one condition are alternatives (OR), separated by commas (\\, is a comma and \\\\ a backslash inside a value; at most 20 values). Fields and operators: domain, path, referrer_domain, browser, os, method, user_agent: is, not, contains, prefix (contains and prefix ignore case); status, asn: is, not, between (two values low,high); country, device, bot (true or false), status_class (1..5), ip (an address or a CIDR; a CIDR also matches truncated IPs inside it; not keeps rows without IP), blocked (the check that refused the request: none, scanner, crowdsec, ua, rate, conn, appsec, captcha, deny, misdirected, honeypot), rule (the blocking rule a request hit: none, attack_paths, default_server, no_user_agent, user_agents, honeypot): is, not. not means none of the values. domain conditions and country, status_class, bot, blocked and rule conditions also work on daily data; every other condition is raw-only and needs a range inside the raw retention."
+          explode: true
+          in: query
+          name: filter
+          schema:
+            description: "Filter conditions field:op:values, repeat the parameter for more (at most 20, each at most 4096 characters). All conditions and the single filters above must match (AND); the values of one condition are alternatives (OR), separated by commas (\\, is a comma and \\\\ a backslash inside a value; at most 20 values). Fields and operators: domain, path, referrer_domain, browser, os, method, user_agent: is, not, contains, prefix (contains and prefix ignore case); status, asn: is, not, between (two values low,high); country, device, bot (true or false), status_class (1..5), ip (an address or a CIDR; a CIDR also matches truncated IPs inside it; not keeps rows without IP), blocked (the check that refused the request: none, scanner, crowdsec, ua, rate, conn, appsec, captcha, deny, misdirected, honeypot), rule (the blocking rule a request hit: none, attack_paths, default_server, no_user_agent, user_agents, honeypot): is, not. not means none of the values. domain conditions and country, status_class, bot, blocked and rule conditions also work on daily data; every other condition is raw-only and needs a range inside the raw retention."
+            examples:
+              - - path:prefix:/api
+            items:
+              type: string
+            maxItems: 20
+            type:
+              - array
+              - "null"
+        - description: "Range ending now: 24h and 7d in hour buckets, 30d in day buckets (UTC)"
+          explode: false
+          in: query
+          name: range
+          schema:
+            default: 24h
+            description: "Range ending now: 24h and 7d in hour buckets, 30d in day buckets (UTC)"
+            enum:
+              - 24h
+              - 7d
+              - 30d
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ThreatsOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Get the threat numbers
+      tags:
+        - threats
+  /api/v1/threats/addresses:
+    get:
+      description: Full addresses (raw rows; truncated addresses are left out) with a refused request or a rule hit in the range, with their requests, refused requests, rule hits, first and last request, country and autonomous system. A range that starts before the raw retention reads from its start. Under All on a controller (get-fleet-live) the answers show the addresses seen on several instances. Takes the analytics filters (from and to are replaced by range). Needs logs:read and analytics:read on all resources; 503 analytics_unavailable without analytics storage.
+      operationId: list-threat-addresses
+      parameters:
+        - description: "Start of the range (inclusive): unix ms or RFC 3339. Default: to minus 24 h."
+          explode: false
+          in: query
+          name: from
+          schema:
+            description: "Start of the range (inclusive): unix ms or RFC 3339. Default: to minus 24 h."
+            examples:
+              - "2026-12-15T00:00:00Z"
+            type: string
+        - description: "End of the range (exclusive): unix ms or RFC 3339. Default: now."
+          explode: false
+          in: query
+          name: to
+          schema:
+            description: "End of the range (exclusive): unix ms or RFC 3339. Default: now."
+            examples:
+              - "1765929600000"
+            type: string
+        - description: Only this host ID; _ is the default server (requests for unknown domains). Tokens need analytics:read on the host.
+          explode: false
+          in: query
+          name: host
+          schema:
+            description: Only this host ID; _ is the default server (requests for unknown domains). Tokens need analytics:read on the host.
+            maxLength: 512
+            type: string
+        - description: Only this domain; _ is the default server
+          explode: false
+          in: query
+          name: domain
+          schema:
+            description: Only this domain; _ is the default server
+            examples:
+              - example.com
+            maxLength: 512
+            type: string
+        - description: Only this ISO 3166-1 alpha-2 country code
+          explode: false
+          in: query
+          name: country
+          schema:
+            description: Only this ISO 3166-1 alpha-2 country code
+            examples:
+              - DE
+            maxLength: 512
+            type: string
+        - description: "Only this status class: 1..5 (1xx..5xx); 0 or omitted: any"
+          explode: false
+          in: query
+          name: status_class
+          schema:
+            description: "Only this status class: 1..5 (1xx..5xx); 0 or omitted: any"
+            examples:
+              - "5"
+            type: string
+        - description: include (default), exclude or only
+          explode: false
+          in: query
+          name: bots
+          schema:
+            description: include (default), exclude or only
+            examples:
+              - exclude
+            type: string
+        - description: "Only this path (exact match, without query string). Raw-only filter: needs a range inside the raw retention."
+          explode: false
+          in: query
+          name: path
+          schema:
+            description: "Only this path (exact match, without query string). Raw-only filter: needs a range inside the raw retention."
+            examples:
+              - /index.html
+            maxLength: 2048
+            type: string
+        - description: "Only requests with a referrer from this domain. Raw-only filter: needs a range inside the raw retention."
+          explode: false
+          in: query
+          name: referrer_domain
+          schema:
+            description: "Only requests with a referrer from this domain. Raw-only filter: needs a range inside the raw retention."
+            examples:
+              - www.example.test
+            maxLength: 2048
+            type: string
+        - description: "Only this browser name. Raw-only filter: needs a range inside the raw retention."
+          explode: false
+          in: query
+          name: browser
+          schema:
+            description: "Only this browser name. Raw-only filter: needs a range inside the raw retention."
+            examples:
+              - Chrome
+            maxLength: 512
+            type: string
+        - description: "Only this operating system name. Raw-only filter: needs a range inside the raw retention."
+          explode: false
+          in: query
+          name: os
+          schema:
+            description: "Only this operating system name. Raw-only filter: needs a range inside the raw retention."
+            examples:
+              - Windows
+            maxLength: 512
+            type: string
+        - description: "Only this device type: desktop, mobile, tablet, bot or other. Raw-only filter: needs a range inside the raw retention."
+          explode: false
+          in: query
+          name: device
+          schema:
+            description: "Only this device type: desktop, mobile, tablet, bot or other. Raw-only filter: needs a range inside the raw retention."
+            examples:
+              - mobile
+            maxLength: 512
+            type: string
+        - description: "Only this autonomous system number (decimal, 1 or more). Raw-only filter: needs a range inside the raw retention."
+          explode: false
+          in: query
+          name: asn
+          schema:
+            description: "Only this autonomous system number (decimal, 1 or more). Raw-only filter: needs a range inside the raw retention."
+            examples:
+              - "64500"
+            type: string
+        - description: "Only this client IP, or the CIDR of a truncated IP as shown in the request list; never matches rows without a stored IP. Raw-only filter: needs a range inside the raw retention."
+          explode: false
+          in: query
+          name: ip
+          schema:
+            description: "Only this client IP, or the CIDR of a truncated IP as shown in the request list; never matches rows without a stored IP. Raw-only filter: needs a range inside the raw retention."
+            examples:
+              - 203.0.113.5
+            maxLength: 512
+            type: string
+        - description: "Only this status code (100..599). Raw-only filter: needs a range inside the raw retention."
+          explode: false
+          in: query
+          name: status
+          schema:
+            description: "Only this status code (100..599). Raw-only filter: needs a range inside the raw retention."
+            examples:
+              - "404"
+            type: string
+        - description: "Traffic classes: empty (default) = every class the analytics settings do not hide (hide: own, special, checks), all, remote (requests from other addresses, also to honeypot hosts) or local (special addresses, own addresses and npme's checks). Every table holds the class, so it never needs raw rows. Answers say hidden: true when some class was left out."
+          explode: false
+          in: query
+          name: traffic
+          schema:
+            description: "Traffic classes: empty (default) = every class the analytics settings do not hide (hide: own, special, checks), all, remote (requests from other addresses, also to honeypot hosts) or local (special addresses, own addresses and npme's checks). Every table holds the class, so it never needs raw rows. Answers say hidden: true when some class was left out."
+            examples:
+              - all
+            type: string
+        - description: "Filter conditions field:op:values, repeat the parameter for more (at most 20, each at most 4096 characters). All conditions and the single filters above must match (AND); the values of one condition are alternatives (OR), separated by commas (\\, is a comma and \\\\ a backslash inside a value; at most 20 values). Fields and operators: domain, path, referrer_domain, browser, os, method, user_agent: is, not, contains, prefix (contains and prefix ignore case); status, asn: is, not, between (two values low,high); country, device, bot (true or false), status_class (1..5), ip (an address or a CIDR; a CIDR also matches truncated IPs inside it; not keeps rows without IP), blocked (the check that refused the request: none, scanner, crowdsec, ua, rate, conn, appsec, captcha, deny, misdirected, honeypot), rule (the blocking rule a request hit: none, attack_paths, default_server, no_user_agent, user_agents, honeypot): is, not. not means none of the values. domain conditions and country, status_class, bot, blocked and rule conditions also work on daily data; every other condition is raw-only and needs a range inside the raw retention."
+          explode: true
+          in: query
+          name: filter
+          schema:
+            description: "Filter conditions field:op:values, repeat the parameter for more (at most 20, each at most 4096 characters). All conditions and the single filters above must match (AND); the values of one condition are alternatives (OR), separated by commas (\\, is a comma and \\\\ a backslash inside a value; at most 20 values). Fields and operators: domain, path, referrer_domain, browser, os, method, user_agent: is, not, contains, prefix (contains and prefix ignore case); status, asn: is, not, between (two values low,high); country, device, bot (true or false), status_class (1..5), ip (an address or a CIDR; a CIDR also matches truncated IPs inside it; not keeps rows without IP), blocked (the check that refused the request: none, scanner, crowdsec, ua, rate, conn, appsec, captcha, deny, misdirected, honeypot), rule (the blocking rule a request hit: none, attack_paths, default_server, no_user_agent, user_agents, honeypot): is, not. not means none of the values. domain conditions and country, status_class, bot, blocked and rule conditions also work on daily data; every other condition is raw-only and needs a range inside the raw retention."
+            examples:
+              - - path:prefix:/api
+            items:
+              type: string
+            maxItems: 20
+            type:
+              - array
+              - "null"
+        - description: "Range ending now: 24h and 7d in hour buckets, 30d in day buckets (UTC)"
+          explode: false
+          in: query
+          name: range
+          schema:
+            default: 24h
+            description: "Range ending now: 24h and 7d in hour buckets, 30d in day buckets (UTC)"
+            enum:
+              - 24h
+              - 7d
+              - 30d
+            type: string
+        - description: Maximum number of addresses
+          explode: false
+          in: query
+          name: limit
+          schema:
+            default: 100
+            description: Maximum number of addresses
+            format: int64
+            maximum: 500
+            minimum: 1
+            type: integer
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ThreatAddressesOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: List the addresses that were refused or hit a rule
+      tags:
+        - threats
+  /api/v1/threats/addresses/{ip}:
+    get:
+      description: The timeline of one address (requests, refused requests by class and rule hits per bucket, from raw rows), every scanner block of the address and every range block containing it (ended ones too, with the requests after each ended), the CrowdSec history rows of the address and its first and last request. An address the analytics store only truncated (privacy level) answers note profile_unavailable and nothing else. 422 invalid_input for a bad address. Needs logs:read and analytics:read on all resources; 503 analytics_unavailable without analytics storage.
+      operationId: get-threat-address
+      parameters:
+        - description: "Range ending now: 24h and 7d in hour buckets, 30d in day buckets (UTC)"
+          explode: false
+          in: query
+          name: range
+          schema:
+            default: 24h
+            description: "Range ending now: 24h and 7d in hour buckets, 30d in day buckets (UTC)"
+            enum:
+              - 24h
+              - 7d
+              - 30d
+            type: string
+        - description: The address (URL-escaped)
+          in: path
+          name: ip
+          required: true
+          schema:
+            description: The address (URL-escaped)
+            examples:
+              - 203.0.113.9
+            maxLength: 64
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ThreatProfileOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Get the profile of an address
+      tags:
+        - threats
   /api/v1/tokens:
     get:
       description: Revoked tokens are not listed. Secrets are never returned.

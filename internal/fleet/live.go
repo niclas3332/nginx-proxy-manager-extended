@@ -1,6 +1,7 @@
 package fleet
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -18,50 +19,73 @@ const (
 )
 
 // LiveOp is a read operation the controller asks every selected instance at request time (no cache): Path is the
-// instance path (with {dimension} for get-analytics-top and get-analytics-values), Timeout the wait per instance.
+// instance path (with {dimension} for get-analytics-top and get-analytics-values, {ip} for get-threat-address), Timeout
+// the wait per instance. Method is "" (GET, get-fleet-live) or POST (a read that takes a JSON body, post-fleet-live).
 type LiveOp struct {
 	ID, Path string
 	Timeout  time.Duration
+	Method   string
 }
+
+// MaxLiveBody is the largest JSON body post-fleet-live forwards.
+const MaxLiveBody = 64 << 10
 
 // LiveOps are the operations get-fleet-live fans out (spec §7.3).
 var LiveOps = []LiveOp{
-	{"get-analytics-summary", "/api/v1/analytics/summary", liveAnalyticsTimeout},
-	{"get-analytics-timeseries", "/api/v1/analytics/timeseries", liveAnalyticsTimeout},
-	{"get-analytics-top", "/api/v1/analytics/top/{dimension}", liveAnalyticsTimeout},
-	{"get-analytics-values", "/api/v1/analytics/values/{dimension}", liveAnalyticsTimeout},
-	{"get-analytics-split", "/api/v1/analytics/split", liveAnalyticsTimeout},
-	{"list-analytics-requests", "/api/v1/analytics/requests", liveAnalyticsTimeout},
-	{"list-audit", "/api/v1/audit", liveTimeout},
-	{"list-errors", "/api/v1/errors", liveTimeout},
-	{"list-error-groups", "/api/v1/errors/groups", liveTimeout},
-	{"get-error-timeseries", "/api/v1/errors/timeseries", liveAnalyticsTimeout},
-	{"list-notification-events", "/api/v1/notifications/events", liveTimeout},
-	{"list-security-findings", "/api/v1/security/findings", liveTimeout},
-	{"list-uptime-incidents", "/api/v1/uptime/incidents", liveTimeout},
-	{"get-uptime-overview", "/api/v1/uptime/overview", liveTimeout},
-	{"get-scanner-status", "/api/v1/scanner/status", liveTimeout},
-	{"get-scanner-rules", "/api/v1/scanner/rules", liveTimeout},
-	{"list-scanner-blocks", "/api/v1/scanner/blocks", liveTimeout},
-	{"check-ip-block", "/api/v1/scanner/check", liveTimeout},
-	{"list-crowdsec-decisions", "/api/v1/crowdsec/decisions", liveTimeout},
-	{"get-crowdsec-status", "/api/v1/crowdsec/status", liveTimeout},
-	{"get-crowdsec-analytics", "/api/v1/crowdsec/analytics", liveAnalyticsTimeout},
-	{"list-crowdsec-history", "/api/v1/crowdsec/history", liveAnalyticsTimeout},
-	{"list-scanner-allow-list", "/api/v1/scanner/allow-list", liveTimeout},
-	{"list-tokens", "/api/v1/tokens", liveTimeout},
-	{"list-builds", "/api/v1/builds", liveTimeout},
-	{"list-error-incidents", "/api/v1/errors/incidents", liveTimeout},
-	{"list-broken-endpoints", "/api/v1/errors/broken", liveTimeout},
-	{"get-apps-system", "/api/v1/system/apps", liveTimeout},
-	{"list-runtimes", "/api/v1/runtimes", liveTimeout},
-	{"get-sites-settings", "/api/v1/settings/sites", liveTimeout},
-	{"get-uptime-settings", "/api/v1/settings/uptime", liveTimeout},
-	{"list-backups", "/api/v1/backups", liveTimeout},
-	{"list-proxy-profile-suggestions", "/api/v1/proxy-profiles/suggestions", liveTimeout},
-	{"list-domain-expiry", "/api/v1/domains/expiry", liveTimeout},
-	{"get-system-status", "/api/v1/system/status", liveTimeout},
-	{"get-system-history", "/api/v1/system/history", liveAnalyticsTimeout},
+	{ID: "get-analytics-summary", Path: "/api/v1/analytics/summary", Timeout: liveAnalyticsTimeout},
+	{ID: "get-analytics-timeseries", Path: "/api/v1/analytics/timeseries", Timeout: liveAnalyticsTimeout},
+	{ID: "get-analytics-top", Path: "/api/v1/analytics/top/{dimension}", Timeout: liveAnalyticsTimeout},
+	{ID: "get-analytics-values", Path: "/api/v1/analytics/values/{dimension}", Timeout: liveAnalyticsTimeout},
+	{ID: "get-analytics-split", Path: "/api/v1/analytics/split", Timeout: liveAnalyticsTimeout},
+	{ID: "list-analytics-requests", Path: "/api/v1/analytics/requests", Timeout: liveAnalyticsTimeout},
+	{ID: "list-audit", Path: "/api/v1/audit", Timeout: liveTimeout},
+	{ID: "list-errors", Path: "/api/v1/errors", Timeout: liveTimeout},
+	{ID: "list-error-groups", Path: "/api/v1/errors/groups", Timeout: liveTimeout},
+	{ID: "get-error-timeseries", Path: "/api/v1/errors/timeseries", Timeout: liveAnalyticsTimeout},
+	{ID: "list-notification-events", Path: "/api/v1/notifications/events", Timeout: liveTimeout},
+	{ID: "list-security-findings", Path: "/api/v1/security/findings", Timeout: liveTimeout},
+	{ID: "list-uptime-incidents", Path: "/api/v1/uptime/incidents", Timeout: liveTimeout},
+	{ID: "get-uptime-overview", Path: "/api/v1/uptime/overview", Timeout: liveTimeout},
+	{ID: "get-scanner-status", Path: "/api/v1/scanner/status", Timeout: liveTimeout},
+	{ID: "get-scanner-rules", Path: "/api/v1/scanner/rules", Timeout: liveTimeout},
+	{ID: "list-scanner-blocks", Path: "/api/v1/scanner/blocks", Timeout: liveTimeout},
+	{ID: "check-ip-block", Path: "/api/v1/scanner/check", Timeout: liveTimeout},
+	{ID: "list-crowdsec-decisions", Path: "/api/v1/crowdsec/decisions", Timeout: liveTimeout},
+	{ID: "get-crowdsec-status", Path: "/api/v1/crowdsec/status", Timeout: liveTimeout},
+	{ID: "get-crowdsec-analytics", Path: "/api/v1/crowdsec/analytics", Timeout: liveAnalyticsTimeout},
+	{ID: "list-crowdsec-history", Path: "/api/v1/crowdsec/history", Timeout: liveAnalyticsTimeout},
+	{ID: "list-scanner-allow-list", Path: "/api/v1/scanner/allow-list", Timeout: liveTimeout},
+	{ID: "list-tokens", Path: "/api/v1/tokens", Timeout: liveTimeout},
+	{ID: "list-builds", Path: "/api/v1/builds", Timeout: liveTimeout},
+	{ID: "list-error-incidents", Path: "/api/v1/errors/incidents", Timeout: liveTimeout},
+	{ID: "list-broken-endpoints", Path: "/api/v1/errors/broken", Timeout: liveTimeout},
+	{ID: "get-apps-system", Path: "/api/v1/system/apps", Timeout: liveTimeout},
+	{ID: "list-runtimes", Path: "/api/v1/runtimes", Timeout: liveTimeout},
+	{ID: "get-sites-settings", Path: "/api/v1/settings/sites", Timeout: liveTimeout},
+	{ID: "get-uptime-settings", Path: "/api/v1/settings/uptime", Timeout: liveTimeout},
+	{ID: "list-backups", Path: "/api/v1/backups", Timeout: liveTimeout},
+	{ID: "list-proxy-profile-suggestions", Path: "/api/v1/proxy-profiles/suggestions", Timeout: liveTimeout},
+	{ID: "list-domain-expiry", Path: "/api/v1/domains/expiry", Timeout: liveTimeout},
+	{ID: "get-system-status", Path: "/api/v1/system/status", Timeout: liveTimeout},
+	{ID: "get-system-history", Path: "/api/v1/system/history", Timeout: liveAnalyticsTimeout},
+	{ID: "get-threats", Path: "/api/v1/threats", Timeout: liveAnalyticsTimeout},
+	{ID: "list-threat-addresses", Path: "/api/v1/threats/addresses", Timeout: liveAnalyticsTimeout},
+	{ID: "get-threat-address", Path: "/api/v1/threats/addresses/{ip}", Timeout: liveAnalyticsTimeout},
+}
+
+// LivePostOps are the read operations with a JSON body that post-fleet-live fans out (Method POST).
+var LivePostOps = []LiveOp{
+	{ID: "check-ip-blocks", Path: "/api/v1/scanner/check", Timeout: liveTimeout, Method: http.MethodPost},
+}
+
+// LivePostOpByID returns the POST live operation with this ID.
+func LivePostOpByID(id string) (LiveOp, bool) {
+	for _, op := range LivePostOps {
+		if op.ID == id {
+			return op, true
+		}
+	}
+	return LiveOp{}, false
 }
 
 // LiveOpByID returns the live operation with this ID.
@@ -90,6 +114,20 @@ type LiveEntry struct {
 // runs on the instance as the caller (Forward: its fleet token cut down to caller.Scopes); a caller without scopes
 // on all resources gets no entries.
 func (s *Service) Live(ctx context.Context, op LiveOp, sel string, path string, query url.Values, cursors map[string]string, caller Caller) []LiveEntry {
+	return s.live(ctx, op, sel, path, query, cursors, nil, caller)
+}
+
+// LivePost is Live for a POST operation (op.Method POST): body (JSON, at most MaxLiveBody) goes to every selected
+// online instance of this version; an instance of another version is not asked (error instance_outdated), because
+// it may not know the operation's body.
+func (s *Service) LivePost(ctx context.Context, op LiveOp, sel string, path string, body []byte, caller Caller) []LiveEntry {
+	if body == nil {
+		body = []byte{}
+	}
+	return s.live(ctx, op, sel, path, nil, nil, body, caller)
+}
+
+func (s *Service) live(ctx context.Context, op LiveOp, sel string, path string, query url.Values, cursors map[string]string, body []byte, caller Caller) []LiveEntry {
 	c := s.o.Controller
 	if c == nil || len(caller.Scopes) == 0 {
 		return nil
@@ -117,8 +155,8 @@ func (s *Service) Live(ctx context.Context, op LiveOp, sel string, path string, 
 		e.State = ListOnline
 		if !compatible {
 			e.State = ListVersionMismatch // reads still work
-			if len(query["filter"]) > 0 || query.Get("traffic") != "" {
-				// another version may not know filter conditions or traffic classes and would answer without them
+			if body != nil || len(query["filter"]) > 0 || query.Get("traffic") != "" {
+				// another version may not know filter conditions, traffic classes or the body of a POST operation
 				e.Error = "instance_outdated"
 				continue
 			}
@@ -137,7 +175,7 @@ func (s *Service) Live(ctx context.Context, op LiveOp, sel string, path string, 
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			e.Body, e.Error = s.liveOne(ctx, op.Timeout, e.ID, target, caller)
+			e.Body, e.Error = s.liveOne(ctx, op.Timeout, e.ID, target, body, caller)
 			if e.Error == "instance_offline" {
 				e.State = ListOffline
 			}
@@ -147,13 +185,21 @@ func (s *Service) Live(ctx context.Context, op LiveOp, sel string, path string, 
 	return out
 }
 
-// liveOne runs one live GET on the instance and returns its JSON answer or the error code.
-func (s *Service) liveOne(ctx context.Context, timeout time.Duration, id, target string, caller Caller) (json.RawMessage, string) {
+// liveOne runs one live GET (body nil) or POST with body on the instance and returns its JSON answer or the error
+// code.
+func (s *Service) liveOne(ctx context.Context, timeout time.Duration, id, target string, body []byte, caller Caller) (json.RawMessage, string) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	method, rd := http.MethodGet, io.Reader(nil)
+	if body != nil {
+		method, rd = http.MethodPost, bytes.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, target, rd)
 	if err != nil {
 		return nil, "invalid_input"
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
 	}
 	resp, err := s.Forward(ctx, id, caller, req)
 	if err != nil {
@@ -163,20 +209,20 @@ func (s *Service) liveOne(ctx context.Context, timeout time.Duration, id, target
 		return nil, "instance_offline"
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, liveMaxBody+1))
+	answer, err := io.ReadAll(io.LimitReader(resp.Body, liveMaxBody+1))
 	switch {
 	case err != nil && ctx.Err() != nil:
 		return nil, "instance_timeout"
 	case err != nil:
 		return nil, "instance_offline"
 	case resp.StatusCode/100 != 2:
-		return nil, liveProblemCode(resp.StatusCode, body)
-	case len(body) > liveMaxBody:
+		return nil, liveProblemCode(resp.StatusCode, answer)
+	case len(answer) > liveMaxBody:
 		return nil, "response_too_large"
-	case !json.Valid(body):
+	case !json.Valid(answer):
 		return nil, "invalid_answer"
 	}
-	return body, ""
+	return answer, ""
 }
 
 // liveProblemCode is the problem code of an error answer of the instance (only [a-z0-9_], at most 64 characters),

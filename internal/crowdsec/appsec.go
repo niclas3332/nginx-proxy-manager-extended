@@ -18,6 +18,9 @@ import (
 
 const appsecTimeout = 500 * time.Millisecond
 
+// AppSecHeader is the answer header of a block (value appsec): nginx sets the access log field blk from it.
+const AppSecHeader = "X-NPME-AppSec"
+
 // hopHeaders are not forwarded to the AppSec component (hop-by-hop, npme's own and the AppSec control headers a
 // client could forge).
 var hopHeaders = []string{"Connection", "Keep-Alive", "Proxy-Connection", "Transfer-Encoding", "Upgrade", "Te", "Trailer",
@@ -37,6 +40,8 @@ func (s *Service) AppSecHandler(client *http.Client) http.Handler {
 		case http.StatusForbidden:
 			s.m.CrowdSecAppSec("block")
 			s.count(analytics.CSAppSecBlock)
+			// nginx copies it into the access log field blk (auth_request_set $npme_blk): the request was refused by AppSec
+			w.Header().Set(AppSecHeader, analytics.BlockedAppSec)
 			w.WriteHeader(http.StatusForbidden)
 		case http.StatusOK:
 			s.m.CrowdSecAppSec("allow")

@@ -170,6 +170,7 @@ map ${{.Var}} ${{.RootVar}} {
 {{- with .CaptchaDir}}
     # CrowdSec captcha decision: every request of the address shows the captcha page until it is solved
     if (-f {{.}}/$remote_addr) {
+        set $npme_blk captcha;
         rewrite ^ /.npme-captcha last;
     }
 {{- end}}
@@ -191,6 +192,8 @@ map ${{.Var}} ${{.RootVar}} {
 {{- if .AppSec}}
     # CrowdSec AppSec: every request is checked first (method, URI and headers; never the body)
     auth_request /.npme-appsec;
+    # a block answers X-NPME-AppSec: appsec, which the access log field blk shows (empty when the check allows)
+    auth_request_set $npme_blk $upstream_http_x_npme_appsec;
 {{- end}}
 {{- template "limitsrv" .}}
 {{- end}}

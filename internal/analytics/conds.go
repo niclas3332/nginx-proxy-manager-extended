@@ -1,6 +1,7 @@
 package analytics
 
 import (
+	"cmp"
 	"fmt"
 	"net/netip"
 	"regexp"
@@ -37,7 +38,15 @@ const (
 
 // CondFields are the fields of a condition.
 var CondFields = []string{"domain", "path", "ip", "country", "status", "status_class", "method", "browser", "os", "device",
-	"referrer_domain", "asn", "user_agent", "bot"}
+	"referrer_domain", "asn", "user_agent", "bot", "blocked", "rule"}
+
+// BlockedValues are the values of a blocked condition (the block class names; none = not refused) and RuleValues
+// those of a rule condition (the per-request scanner rules; none = no rule hit).
+var (
+	BlockedValues = []string{"none", BlockedScanner, BlockedCrowdSec, BlockedUA, BlockedRate, BlockedConn, BlockedAppSec, BlockedCaptcha,
+		"deny", "misdirected", "honeypot"}
+	RuleValues = []string{"none", "attack_paths", "default_server", "no_user_agent", "user_agents", "honeypot"}
+)
 
 var (
 	textOps   = []string{OpIs, OpNot, OpContains, OpPrefix}
@@ -55,7 +64,7 @@ func condOps(field string) []string {
 		return textOps
 	case "status", "asn":
 		return numberOps
-	case "country", "device", "bot", "status_class", "ip":
+	case "country", "device", "bot", "status_class", "ip", "blocked", "rule":
 		return exactOps
 	}
 	return nil
@@ -71,10 +80,10 @@ func condMaxLen(field string) int {
 }
 
 // rawOnly reports whether only raw rows can apply c: everything except domain (an_domains, every table has
-// domain_id) and country, status_class and bot (rollup columns).
+// domain_id) and country, status_class, bot, blocked and rule (rollup columns).
 func (c Cond) rawOnly() bool {
 	switch c.Field {
-	case "domain", "country", "status_class", "bot":
+	case "domain", "country", "status_class", "bot", "blocked", "rule":
 		return false
 	}
 	return true
@@ -149,7 +158,7 @@ func (c *Cond) normalize() {
 		switch c.Field {
 		case "country", "method":
 			c.Values[i] = strings.ToUpper(v)
-		case "domain", "referrer_domain", "device", "bot":
+		case "domain", "referrer_domain", "device", "bot", "blocked", "rule":
 			c.Values[i] = strings.ToLower(v)
 		case "status", "status_class", "asn":
 			if n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64); err == nil {
@@ -231,6 +240,14 @@ func (c Cond) Validate() error {
 		case "bot":
 			if v != "true" && v != "false" {
 				bad = "must be true or false"
+			}
+		case "blocked":
+			if !slices.Contains(BlockedValues, v) {
+				bad = "must be one of " + strings.Join(BlockedValues, ", ")
+			}
+		case "rule":
+			if !slices.Contains(RuleValues, v) {
+				bad = "must be one of " + strings.Join(RuleValues, ", ")
 			}
 		case "ip":
 			if n, ok := normalizeCondIP(v); !ok || n != v {
@@ -321,7 +338,7 @@ func numberExpr(col, op string, values []string) (string, []any) {
 }
 
 // sqlExpr is the SQL of c on a table with alias p (with its dot, or ""): an_requests for every field, a rollup or
-// daily table for domain, country, status_class and bot. statusClass is the status class expression of the table;
+// daily table for domain, country, status_class, bot, blocked and rule. statusClass is the status class expression of the table;
 // pg selects the Postgres form of the ip condition.
 func (c Cond) sqlExpr(p, statusClass string, pg bool) (string, []any) {
 	var expr string
@@ -379,6 +396,15 @@ func (c Cond) sqlExpr(p, statusClass string, pg bool) (string, []any) {
 			}
 		}
 		expr = p + "bot IN (" + strings.Join(parts, ", ") + ")"
+	case "blocked", "rule":
+		names := BlockedValues
+		if c.Field == "rule" {
+			names = RuleValues
+		}
+		for _, v := range c.Values {
+			args = append(args, classCode(c.Field, slices.Index(names, v)))
+		}
+		expr = p + c.Field + " IN (" + placeholders(len(c.Values)) + ")"
 	case "ip":
 		parts := make([]string, len(c.Values))
 		for i, v := range c.Values {
@@ -431,8 +457,27 @@ func (c Cond) field(r RequestRow) string {
 		return strconv.FormatBool(r.Bot)
 	case "ip":
 		return r.IP
+	case "blocked":
+		return cmp.Or(r.Blocked, "none")
+	case "rule":
+		return cmp.Or(r.Rule, "none")
 	}
 	return ""
+}
+
+// classCode is the stored code of the value at index i of BlockedValues (field blocked) or RuleValues (field rule):
+// none is 0, the others follow the order of the block classes and rule codes.
+func classCode(field string, i int) int {
+	if field == "blocked" {
+		if i <= 0 {
+			return BlockNone
+		}
+		return slices.Index(blockNames[:], BlockedValues[i])
+	}
+	if i <= 0 {
+		return RuleNone
+	}
+	return slices.Index(ruleNames[:], RuleValues[i])
 }
 
 // match reports whether r passes c, with the same rules as sqlExpr.

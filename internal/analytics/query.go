@@ -75,7 +75,7 @@ func (f Filter) NeedsRaw() bool {
 
 // errRawFilters is returned when a raw-only filter is used outside the raw retention.
 var errRawFilters = fmt.Errorf("%w: the path, referrer_domain, browser, os, device, asn, ip and status filters and conditions on "+
-	"other fields than domain, country, status_class and bot need raw rows", ErrOutsideRawRetention)
+	"other fields than domain, country, status_class, bot, blocked and rule need raw rows", ErrOutsideRawRetention)
 
 func (f Filter) validate() error {
 	if !f.From.Before(f.To) {
@@ -449,7 +449,7 @@ func dims(w *where, f Filter, p, statusClass string) {
 	}
 	for _, c := range f.Conds {
 		switch c.Field {
-		case "country", "status_class", "bot":
+		case "country", "status_class", "bot", "blocked", "rule":
 			e, args := c.sqlExpr(p, statusClass, w.pg)
 			w.add(e, args...)
 		}
@@ -1077,11 +1077,19 @@ func (q *Query) top(ctx context.Context, f Filter, dim string, limit int, like s
 }
 
 func (q *Query) rawTop(ctx context.Context, f Filter, dim string, limit int, like string) ([]TopItem, error) {
+	return q.rawTopWhere(ctx, f, dim, limit, like, "")
+}
+
+// rawTopWhere is rawTop with the extra condition cond on an_requests r ("" = none).
+func (q *Query) rawTopWhere(ctx context.Context, f Filter, dim string, limit int, like, cond string) ([]TopItem, error) {
 	d := rawTopDims[dim]
 	w := q.newWhere()
 	rawScope(&w, f, "r.", f.From.UnixMilli(), f.To.UnixMilli())
 	if d.extra != "" {
 		w.add(d.extra)
+	}
+	if cond != "" {
+		w.add(cond)
 	}
 	w.add(d.key + " <> ''")
 	keyLike(&w, d.key, like)
@@ -1376,3 +1384,137 @@ WHERE `+w.String()+` ORDER BY r.ts DESC, r.id DESC LIMIT `+strconv.Itoa(limit+1)
 	}
 	return page, nil
 }
+
+// ThreatPoint is one bucket of ThreatCounts: the requests, the refused requests by block class name and the rule hits
+// by rule name (only classes and rules with requests).
+type ThreatPoint struct {
+	T, Requests int64
+	Blocked     map[string]int64
+	Rules       map[string]int64
+}
+
+// ThreatCount is one entry of a threat top list: Key is a host ID ("_" = default server) or a country code ("" =
+// unknown); Rejected are its refused requests, RuleHits its requests with a rule hit.
+type ThreatCount struct {
+	Key                          string
+	Requests, Rejected, RuleHits int64
+}
+
+// ThreatCounts are the request counts of a range grouped by block class and rule: every bucket from From aligned down
+// to the step up to To, the totals and the top 10 hosts and countries by refused requests plus rule hits. Source is
+// rollup (the hour or day rollups, also beyond the raw retention) or raw (a raw-only filter).
+type ThreatCounts struct {
+	From, To           int64
+	Step, Source       string
+	Requests, Rejected int64
+	Blocked, Rules     map[string]int64
+	Points             []ThreatPoint
+	Hosts, Countries   []ThreatCount
+}
+
+// threatTop is the length of the ThreatCounts top lists.
+const threatTop = 10
+
+// ThreatCounts counts the requests of f by block class and rule per step bucket (step hour or day) from the rollups;
+// with a raw-only filter from raw rows (a range starting before the raw retention then returns
+// ErrOutsideRawRetention). More than 5000 buckets return ErrRangeTooLong.
+func (q *Query) ThreatCounts(ctx context.Context, f Filter, step string) (ThreatCounts, error) {
+	if err := f.validate(); err != nil {
+		return ThreatCounts{}, err
+	}
+	st, ok := steps[step]
+	if !ok || step == "minute" {
+		return ThreatCounts{}, &hosts.ValidationError{Field: "step", Reason: "must be hour or day"}
+	}
+	from, to := alignDown(f.From.UnixMilli(), st.size), f.To.UnixMilli()
+	n := (to - from + st.size - 1) / st.size
+	if n > maxBuckets {
+		return ThreatCounts{}, fmt.Errorf("%w: %d %s buckets, at most %d", ErrRangeTooLong, n, step, maxBuckets)
+	}
+	raw := f.NeedsRaw()
+	if raw && !q.inRaw(f.From) {
+		return ThreatCounts{}, errRawFilters
+	}
+	out := ThreatCounts{From: from, To: to, Step: step, Source: "rollup", Blocked: map[string]int64{}, Rules: map[string]int64{},
+		Points: make([]ThreatPoint, 0, n), Hosts: []ThreatCount{}, Countries: []ThreatCount{}}
+	// bucket, count and table of the two sources
+	bucket, count, table := "r.bucket", "r.requests", st.table+" r"
+	w := q.newWhere()
+	if raw {
+		out.Source = "raw"
+		bucket, count, table = "r.ts - r.ts % "+strconv.FormatInt(st.size, 10), "1", "an_requests r"
+		rawScope(&w, f, "r.", from, to)
+	} else {
+		scope(&w, f, "r.", "bucket", from, to)
+		dims(&w, f, "r.", "r.status_class")
+	}
+	byBucket := map[int64]*ThreatPoint{}
+	err := q.run(ctx, func(ctx context.Context) error {
+		err := q.each(ctx, `SELECT `+bucket+`, r.blocked, r.rule, SUM(`+count+`) FROM `+table+` WHERE `+w.String()+` GROUP BY 1, 2, 3`, w.args,
+			func(rs *sql.Rows) error {
+				var t, c int64
+				var blocked, rule int
+				if err := rs.Scan(&t, &blocked, &rule, &c); err != nil {
+					return err
+				}
+				p := byBucket[t]
+				if p == nil {
+					p = &ThreatPoint{T: t, Blocked: map[string]int64{}, Rules: map[string]int64{}}
+					byBucket[t] = p
+				}
+				p.Requests += c
+				out.Requests += c
+				if b := BlockName(blocked); b != "" {
+					p.Blocked[b] += c
+					out.Blocked[b] += c
+					out.Rejected += c
+				}
+				if r := RuleName(rule); r != "" {
+					p.Rules[r] += c
+					out.Rules[r] += c
+				}
+				return nil
+			})
+		if err != nil {
+			return fmt.Errorf("threat counts: %w", err)
+		}
+		top := func(key string, dst *[]ThreatCount) error {
+			rej := `SUM(CASE WHEN r.blocked > 0 THEN ` + count + ` ELSE 0 END)`
+			hits := `SUM(CASE WHEN r.rule > 0 THEN ` + count + ` ELSE 0 END)`
+			return q.each(ctx, `SELECT `+key+`, SUM(`+count+`), `+rej+`, `+hits+` FROM `+table+` WHERE `+w.String()+
+				` AND (r.blocked > 0 OR r.rule > 0) GROUP BY 1 ORDER BY `+rej+` + `+hits+` DESC, 1 LIMIT `+strconv.Itoa(threatTop), w.args,
+				func(rs *sql.Rows) error {
+					var c ThreatCount
+					if err := rs.Scan(&c.Key, &c.Requests, &c.Rejected, &c.RuleHits); err != nil {
+						return err
+					}
+					*dst = append(*dst, c)
+					return nil
+				})
+		}
+		if err := top("r.host_id", &out.Hosts); err != nil {
+			return fmt.Errorf("threat hosts: %w", err)
+		}
+		if err := top("r.country", &out.Countries); err != nil {
+			return fmt.Errorf("threat countries: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return ThreatCounts{}, err
+	}
+	for i := range out.Hosts {
+		out.Hosts[i].Key = apiHostID(out.Hosts[i].Key)
+	}
+	for t := from; t < to; t += st.size {
+		p := ThreatPoint{T: t, Blocked: map[string]int64{}, Rules: map[string]int64{}}
+		if b := byBucket[t]; b != nil {
+			p = *b
+		}
+		out.Points = append(out.Points, p)
+	}
+	return out, nil
+}
+
+// RawStart is the first moment inside the raw retention.
+func (q *Query) RawStart() time.Time { return time.UnixMilli(q.rawStart()).UTC() }

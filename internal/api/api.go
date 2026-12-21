@@ -209,6 +209,8 @@ func New(d Deps) (http.Handler, huma.API) {
 	registerScanner(h, d)
 	registerCrowdSec(h, d)
 	registerBlockCheck(h, d)
+	registerBlockChecks(h, d)
+	registerThreats(h, d)
 	registerSites(h, d)
 	registerSitesSettings(h, d)
 	registerDomains(h, d)

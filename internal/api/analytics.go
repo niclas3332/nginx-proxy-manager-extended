@@ -151,7 +151,7 @@ type AnalyticsFilterParams struct {
 
 	Traffic string `query:"traffic" example:"all" doc:"Traffic classes: empty (default) = every class the analytics settings do not hide (hide: own, special, checks), all, remote (requests from other addresses, also to honeypot hosts) or local (special addresses, own addresses and npme's checks). Every table holds the class, so it never needs raw rows. Answers say hidden: true when some class was left out."`
 
-	Filter []string `query:"filter,explode" maxItems:"20" example:"path:prefix:/api" doc:"Filter conditions field:op:values, repeat the parameter for more (at most 20, each at most 4096 characters). All conditions and the single filters above must match (AND); the values of one condition are alternatives (OR), separated by commas (\\, is a comma and \\\\ a backslash inside a value; at most 20 values). Fields and operators: domain, path, referrer_domain, browser, os, method, user_agent: is, not, contains, prefix (contains and prefix ignore case); status, asn: is, not, between (two values low,high); country, device, bot (true or false), status_class (1..5), ip (an address or a CIDR; a CIDR also matches truncated IPs inside it; not keeps rows without IP): is, not. not means none of the values. domain conditions and country, status_class and bot conditions also work on daily data; every other condition is raw-only and needs a range inside the raw retention."`
+	Filter []string `query:"filter,explode" maxItems:"20" example:"path:prefix:/api" doc:"Filter conditions field:op:values, repeat the parameter for more (at most 20, each at most 4096 characters). All conditions and the single filters above must match (AND); the values of one condition are alternatives (OR), separated by commas (\\, is a comma and \\\\ a backslash inside a value; at most 20 values). Fields and operators: domain, path, referrer_domain, browser, os, method, user_agent: is, not, contains, prefix (contains and prefix ignore case); status, asn: is, not, between (two values low,high); country, device, bot (true or false), status_class (1..5), ip (an address or a CIDR; a CIDR also matches truncated IPs inside it; not keeps rows without IP), blocked (the check that refused the request: none, scanner, crowdsec, ua, rate, conn, appsec, captcha, deny, misdirected, honeypot), rule (the blocking rule a request hit: none, attack_paths, default_server, no_user_agent, user_agents, honeypot): is, not. not means none of the values. domain conditions and country, status_class, bot, blocked and rule conditions also work on daily data; every other condition is raw-only and needs a range inside the raw retention."`
 }
 
 type AnalyticsTotalsBody struct {
@@ -549,7 +549,7 @@ func analyticsQueryError(ctx context.Context, d Deps, f analytics.Filter, err er
 		days := d.Analytics.Settings().RawRetentionDays
 		removeFilters := ""
 		if f.NeedsRaw() {
-			removeFilters = ", or remove the path, referrer_domain, browser, os, device, asn, ip and status filters and the filter conditions on other fields than domain, country, status_class and bot"
+			removeFilters = ", or remove the path, referrer_domain, browser, os, device, asn, ip and status filters and the filter conditions on other fields than domain, country, status_class, bot, blocked and rule"
 		}
 		return Err(http.StatusUnprocessableEntity, "range_outside_raw_retention", err.Error(),
 			fmt.Sprintf("Raw request rows are kept %d days (raw_retention_days). Choose a range that starts within the last %d days%s; "+
@@ -578,7 +578,7 @@ func registerAnalyticsQueries(h huma.API, d Deps) {
 		Summary: "Get analytics totals", Tags: []string{"analytics"},
 		Description: "Requests, traffic, visitors, error rate and average response time of a range, read from the minute, hour or day rollups (see the timeseries step). " +
 			"The range starts at the start of the bucket that contains from, so that bucket is counted whole. Tokens see only the hosts they have analytics:read for. " +
-			"With a raw-only filter (path, referrer_domain, browser, os, device, asn, ip, status, or a filter condition on another field than domain, country, status_class and bot) the totals come from raw rows: 422 range_outside_raw_retention when from is before the raw retention; with compare=previous, previous is left out when the previous range starts before it.",
+			"With a raw-only filter (path, referrer_domain, browser, os, device, asn, ip, status, or a filter condition on another field than domain, country, status_class, bot, blocked and rule) the totals come from raw rows: 422 range_outside_raw_retention when from is before the raw retention; with compare=previous, previous is left out when the previous range starts before it.",
 	}, OpMeta{Scope: authz.ScopeAnalyticsRead}, func(ctx context.Context, in *analyticsSummaryInput) (*analyticsSummaryOutput, error) {
 		q, f, err := analyticsQuery(ctx, d, in.AnalyticsFilterParams)
 		if err != nil {
@@ -604,7 +604,7 @@ func registerAnalyticsQueries(h huma.API, d Deps) {
 		OperationID: "get-analytics-timeseries", Method: http.MethodGet, Path: "/api/v1/analytics/timeseries",
 		Summary: "Get analytics over time", Tags: []string{"analytics"},
 		Description: "Requests, traffic, 5xx errors and average response time per bucket, optionally one series per host, domain, country or status class. " +
-			"With a raw-only filter (path, referrer_domain, browser, os, device, asn, ip, status, or a filter condition on another field than domain, country, status_class and bot) the buckets are built from raw rows (422 range_outside_raw_retention when from is before the raw retention).",
+			"With a raw-only filter (path, referrer_domain, browser, os, device, asn, ip, status, or a filter condition on another field than domain, country, status_class, bot, blocked and rule) the buckets are built from raw rows (422 range_outside_raw_retention when from is before the raw retention).",
 	}, OpMeta{Scope: authz.ScopeAnalyticsRead}, func(ctx context.Context, in *analyticsTimeseriesInput) (*analyticsTimeseriesOutput, error) {
 		q, f, err := analyticsQuery(ctx, d, in.AnalyticsFilterParams)
 		if err != nil {

@@ -165,6 +165,8 @@ var catalog = []catalogEntry{
 	{op: "block-ip"},
 	{op: "unblock-ip"},
 	{op: "check-ip-block"},
+	{op: "get-threats"},
+	{op: "get-threat-address"},
 	{op: "list-scanner-allow-list"},
 	{op: "add-scanner-allow-entry"},
 	{op: "remove-scanner-allow-entry"},

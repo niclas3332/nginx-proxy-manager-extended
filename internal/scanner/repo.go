@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
 	"strings"
 	"time"
 
@@ -297,4 +298,84 @@ func affected(res sql.Result, err error) error {
 		return hosts.ErrNotFound
 	}
 	return nil
+}
+
+// In returns the blocks created in [from, to), newest first, at most limit (1 or more); more reports that more exist.
+func (r *Repo) In(ctx context.Context, q hosts.DBTX, from, to time.Time, limit int) (list []Block, more bool, err error) {
+	limit = max(limit, 1)
+	list, err = r.query(ctx, q, "SELECT "+blockCols+" FROM scanner_blocks WHERE created_at >= ? AND created_at < ? ORDER BY created_at DESC, id DESC LIMIT ?",
+		from.UnixMilli(), to.UnixMilli(), limit+1)
+	if err != nil {
+		return nil, false, err
+	}
+	if len(list) > limit {
+		return list[:limit], true, nil
+	}
+	return list, false, nil
+}
+
+// For returns every stored block of the address a and every range block that contains it (released and expired ones
+// too), newest first.
+func (r *Repo) For(ctx context.Context, q hosts.DBTX, a netip.Addr) ([]Block, error) {
+	a = a.WithZone("").Unmap()
+	list, err := r.query(ctx, q, "SELECT "+blockCols+" FROM scanner_blocks WHERE ip = ? OR ip LIKE '%/%' ORDER BY created_at DESC, id DESC", a.String())
+	if err != nil {
+		return nil, err
+	}
+	out := []Block{}
+	for _, b := range list {
+		if !b.Net.IsValid() || b.Net.Contains(a) {
+			out = append(out, b)
+		}
+	}
+	return out, nil
+}
+
+// GetMany returns the blocks with these IDs (unknown IDs are left out), in chunks of 500 IDs.
+func (r *Repo) GetMany(ctx context.Context, q hosts.DBTX, ids []string) ([]Block, error) {
+	var out []Block
+	for chunk := range slices.Chunk(ids, 500) {
+		args := make([]any, len(chunk))
+		for i, id := range chunk {
+			args[i] = id
+		}
+		l, err := r.query(ctx, q, "SELECT "+blockCols+" FROM scanner_blocks WHERE id IN ("+strings.TrimSuffix(strings.Repeat("?,", len(args)), ",")+")", args...)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, l...)
+	}
+	return out, nil
+}
+
+// EndedSince returns the blocks of the exact targets (Block.Target texts) that ended in [since, now]: released then,
+// or not released but expired then. Range blocks are only found by their own target text.
+func (r *Repo) EndedSince(ctx context.Context, q hosts.DBTX, targets []string, since, now time.Time) ([]Block, error) {
+	var out []Block
+	s, n := since.UnixMilli(), now.UnixMilli()
+	for chunk := range slices.Chunk(targets, 500) {
+		args := make([]any, 0, len(chunk)+5)
+		for _, t := range chunk {
+			args = append(args, t)
+		}
+		args = append(args, s, n, s, n)
+		l, err := r.query(ctx, q, "SELECT "+blockCols+" FROM scanner_blocks WHERE ip IN ("+strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ",")+
+			") AND ((released_at >= ? AND released_at <= ?) OR (released_at = 0 AND expires_at >= ? AND expires_at <= ?)) ORDER BY created_at DESC, id DESC", args...)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, l...)
+	}
+	return out, nil
+}
+
+// EndedAt is when the block ended: its release, else its expiry when that passed at now; zero while it is active.
+func (b Block) EndedAt(now time.Time) time.Time {
+	switch {
+	case !b.ReleasedAt.IsZero():
+		return b.ReleasedAt
+	case !b.ExpiresAt.IsZero() && !now.Before(b.ExpiresAt):
+		return b.ExpiresAt
+	}
+	return time.Time{}
 }

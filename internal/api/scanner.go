@@ -4,14 +4,18 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/netip"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/analytics"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/audit"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/crowdsec"
@@ -1277,4 +1281,199 @@ func registerBlockCheck(h huma.API, d Deps) {
 		b.Blocked = b.Blocked || b.CrowdSecBlocked
 		return out, nil
 	})
+}
+
+// Batch block lookup (F6 goal 13): the analytics badges "Blocked", "Was blocked" and "Blocked UA".
+const (
+	maxCheckAddrs    = 500
+	maxCheckUALength = 1024
+	checkPerMinute   = 30
+)
+
+type checkIPBlocksInput struct {
+	Body struct {
+		IPs        []string `json:"ips" maxItems:"500" doc:"Addresses to check (at most 500); a value that is not an address is answered with state invalid"`
+		UserAgents []string `json:"user_agents,omitempty" maxItems:"500" doc:"User agents to check against the blocked user-agent list (at most 500, each at most 1024 characters)"`
+	}
+}
+
+type ipBlockSourceBody struct {
+	Kind    string `json:"kind" enum:"scanner,fleet,crowdsec" doc:"scanner (a block of this instance), fleet (a copy of a fleet block) or crowdsec (a decision)"`
+	Reason  string `json:"reason" doc:"The block reason (manual, rule:<rule>, honeypot:<domain>, fleet:<…>) or, for CrowdSec, the scenario"`
+	ID      string `json:"id" doc:"Block ID, or the CrowdSec decision ID (history row ID for an ended decision)"`
+	Until   int64  `json:"until" doc:"End of the block (unix ms); 0 = until unblocked"`
+	EndedAt int64  `json:"ended_at" doc:"When it ended (unix ms); 0 while active"`
+}
+
+type ipBlockStateBody struct {
+	IP      string              `json:"ip" doc:"The address as sent"`
+	State   string              `json:"state" enum:"blocked,was_blocked,none,invalid" doc:"blocked: an active scanner block (address or range) or an applied CrowdSec ban or captcha decision covers it; was_blocked: a block of exactly this address or a CrowdSec decision of this value ended in the last 30 days; invalid: not an address"`
+	Sources []ipBlockSourceBody `json:"sources" doc:"The active blocks (blocked) or the ended ones (was_blocked), newest first"`
+}
+
+type uaMatchBody struct {
+	UA      string `json:"ua" doc:"The user agent as sent"`
+	Pattern string `json:"pattern" doc:"The blocked pattern it contains"`
+	Ban     bool   `json:"ban" doc:"A hit blocks the address at once"`
+	Builtin bool   `json:"builtin" doc:"A built-in pattern"`
+}
+
+type checkIPBlocksOutput struct {
+	Body struct {
+		IPs        []ipBlockStateBody `json:"ips"`
+		UserAgents []uaMatchBody      `json:"user_agents" doc:"Only the user agents that match an active blocked pattern"`
+	}
+}
+
+// minuteLimiter allows n calls per key in any minute (sliding window).
+type minuteLimiter struct {
+	mu   sync.Mutex
+	n    int
+	hits map[string][]time.Time
+}
+
+func (l *minuteLimiter) allow(key string, now time.Time) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.hits == nil {
+		l.hits = map[string][]time.Time{}
+	}
+	cut := now.Add(-time.Minute)
+	if len(l.hits) > 1000 {
+		for k, v := range l.hits {
+			if len(v) == 0 || !v[len(v)-1].After(cut) {
+				delete(l.hits, k)
+			}
+		}
+	}
+	v := l.hits[key]
+	for len(v) > 0 && !v[0].After(cut) {
+		v = v[1:]
+	}
+	if len(v) >= l.n {
+		l.hits[key] = v
+		return false
+	}
+	l.hits[key] = append(v, now)
+	return true
+}
+
+// registerBlockChecks adds check-ip-blocks: the block state of up to 500 addresses and user agents at once.
+func registerBlockChecks(h huma.API, d Deps) {
+	read := authz.ScopeLogsRead
+	lim := &minuteLimiter{n: checkPerMinute}
+	Register(h, huma.Operation{
+		OperationID: "check-ip-blocks", Method: http.MethodPost, Path: "/api/v1/scanner/check",
+		Summary: "Check the block state of many addresses and user agents", Tags: []string{"scanner"},
+		Description: "Read-only (POST only for the body; nothing is changed or audited). For each address: blocked (an active scanner block of the address " +
+			"or a range containing it, a fleet copy, or an applied CrowdSec ban or captcha decision), was_blocked (a block of exactly this address released or " +
+			"expired in the last 30 days, or a CrowdSec history row of this value that ended then; ranges that ended are not checked) or none; a value that is " +
+			"not an address is invalid. For each user agent that the blocked user-agent list refuses: the matching pattern. At most 500 addresses and 500 user " +
+			"agents (422 invalid_input), at most 30 calls per minute per user or token (429 rate_limited). Needs logs:read on all resources.",
+	}, OpMeta{Scope: read}, func(ctx context.Context, in *checkIPBlocksInput) (*checkIPBlocksOutput, error) {
+		if err := requireGlobal(ctx, read); err != nil {
+			return nil, err
+		}
+		if len(in.Body.IPs) > maxCheckAddrs || len(in.Body.UserAgents) > maxCheckAddrs {
+			return nil, invalidAnalyticsInput("ips", "at most 500 addresses and 500 user agents")
+		}
+		for i, ua := range in.Body.UserAgents {
+			if len(ua) > maxCheckUALength {
+				return nil, invalidAnalyticsInput(fmt.Sprintf("user_agents[%d]", i), "at most 1024 characters")
+			}
+		}
+		p, _ := authz.FromContext(ctx)
+		if !lim.allow(streamKey(p), d.Now()) {
+			return nil, Err(http.StatusTooManyRequests, "rate_limited", "At most 30 block checks per minute.", "Wait a minute and try again.")
+		}
+		now := d.Now()
+		addrs := make([]netip.Addr, 0, len(in.Body.IPs))
+		parsed := make([]netip.Addr, len(in.Body.IPs))
+		for i, v := range in.Body.IPs {
+			if a, err := netip.ParseAddr(strings.TrimSpace(v)); err == nil && a.Zone() == "" {
+				parsed[i] = a.Unmap()
+				addrs = append(addrs, parsed[i])
+			}
+		}
+		blocks, err := d.Scanner.CheckBlocks(ctx, addrs)
+		if err != nil {
+			return nil, scannerError(ctx, d, err)
+		}
+		var cs map[netip.Addr][]crowdsec.DecisionView
+		if d.CrowdSec != nil {
+			cs = d.CrowdSec.ActiveFor(addrs)
+		}
+		// CrowdSec decisions of these values that ended in the last 30 days (only with analytics storage)
+		csEnded := map[string][]analytics.CSItem{}
+		if d.Analytics != nil && d.Analytics.CSHistory() != nil && len(addrs) > 0 {
+			vals := make([]string, len(addrs))
+			for i, a := range addrs {
+				vals[i] = a.String()
+			}
+			rows, err := d.Analytics.CSHistory().ForValues(ctx, vals)
+			if err != nil {
+				d.Log.Error("check-ip-blocks: crowdsec history", "error", err)
+			}
+			since := now.Add(-30 * 24 * time.Hour).UnixMilli()
+			for _, r := range rows {
+				if !r.Active && r.EndedAt >= since {
+					csEnded[r.Value] = append(csEnded[r.Value], r)
+				}
+			}
+		}
+		out := &checkIPBlocksOutput{}
+		out.Body.IPs = make([]ipBlockStateBody, len(in.Body.IPs))
+		for i, v := range in.Body.IPs {
+			e := ipBlockStateBody{IP: v, State: "invalid", Sources: []ipBlockSourceBody{}}
+			a := parsed[i]
+			if a.IsValid() {
+				e.State = "none"
+				ab := blocks[a]
+				for _, b := range ab.Active {
+					e.Sources = append(e.Sources, scannerSource(b, now))
+				}
+				for _, x := range cs[a] {
+					e.Sources = append(e.Sources, ipBlockSourceBody{Kind: "crowdsec", Reason: x.Scenario, ID: strconv.FormatInt(x.ID, 10), Until: x.Until})
+				}
+				if len(e.Sources) > 0 {
+					e.State = "blocked"
+				} else {
+					for _, b := range ab.Ended {
+						e.Sources = append(e.Sources, scannerSource(b, now))
+					}
+					hist := csEnded[a.String()]
+					for j := len(hist) - 1; j >= 0; j-- { // newest first
+						r := hist[j]
+						e.Sources = append(e.Sources, ipBlockSourceBody{Kind: "crowdsec", Reason: r.Scenario, ID: strconv.FormatInt(r.ID, 10),
+							Until: r.Until, EndedAt: r.EndedAt})
+					}
+					if len(e.Sources) > 0 {
+						e.State = "was_blocked"
+					}
+				}
+			}
+			out.Body.IPs[i] = e
+		}
+		out.Body.UserAgents = []uaMatchBody{}
+		seen := map[string]bool{}
+		for _, ua := range in.Body.UserAgents {
+			if seen[ua] {
+				continue
+			}
+			seen[ua] = true
+			if m, ok := d.Scanner.MatchUserAgent(ua); ok {
+				out.Body.UserAgents = append(out.Body.UserAgents, uaMatchBody{UA: ua, Pattern: m.Pattern, Ban: m.Ban, Builtin: m.Builtin})
+			}
+		}
+		return out, nil
+	})
+}
+
+// scannerSource is the source of a scanner block: kind fleet for a fleet copy.
+func scannerSource(b scanner.Block, now time.Time) ipBlockSourceBody {
+	s := ipBlockSourceBody{Kind: "scanner", Reason: b.Reason, ID: b.ID, Until: unixMS(b.ExpiresAt), EndedAt: unixMS(b.EndedAt(now))}
+	if scanner.IsFleetReason(b.Reason) {
+		s.Kind = "fleet"
+	}
+	return s
 }

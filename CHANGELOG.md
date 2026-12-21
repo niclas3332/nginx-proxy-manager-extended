@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Threats
+
+- New `get-threats` (`GET /api/v1/threats`): refused requests by class (scanner, CrowdSec, user agent, rate and connection limits, AppSec, captcha, access list, misdirected, honeypot) per hour or day from the rollups, refused and detected addresses, detection rate, addresses per rule, the block funnel to CrowdSec (detected, watched, blocked, pushed, banned, came back, known before, median time to block, repeat offenders) and top hosts, countries, autonomous systems, paths, user agents and rules. New `list-threat-addresses` and `get-threat-address` (address profile: timeline, blocks, CrowdSec history, returns after a block). MCP `get_threats`, `get_threat_address`.
+- Analytics filter conditions `blocked` and `rule` (also on the daily data).
+- New `check-ip-blocks` (`POST /api/v1/scanner/check`): block state of up to 500 addresses (blocked, was blocked in the last 30 days, none) and matching blocked user agents; in a fleet through the new `post-fleet-live`.
+- Requests refused by AppSec are now logged with `blk` `appsec`, captcha pages with `captcha`.
+
 ### Saved analytics filters
 
 - Any filter set can be saved under a name (`analytics.segments`, at most 100, shared by all admins): conditions, host, bots, traffic class, default range, dashboard pin, comparison and an optional alert. New operations `list-analytics-segments` (`analytics:read`), `create-analytics-segment`, `update-analytics-segment`, `delete-analytics-segment` (`settings:write`, audit `analytics_segment.created|updated|deleted`; 409 `segment_exists`). On a fleet controller `fleet: true` keeps a saved filter for every instance (else 409 `fleet_wrong_role`).

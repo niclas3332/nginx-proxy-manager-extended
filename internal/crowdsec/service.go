@@ -1410,3 +1410,46 @@ func (s *Service) logError(msg string, err error) {
 
 // SetBlocker sets the Blocker (the scanner, created after this service). Call it before Load and Run.
 func (s *Service) SetBlocker(b Blocker) { s.o.Blocker = b }
+
+// ActiveFor returns the applied ban and captcha decisions that cover each address of addrs (canonical form), newest
+// (highest ID) first: decisions of the ip scope by their address, range decisions (also those of the range file) when
+// the range contains it. A protected address (never blocked) gets none.
+func (s *Service) ActiveFor(addrs []netip.Addr) map[netip.Addr][]DecisionView {
+	want := make(map[netip.Addr]struct{}, len(addrs))
+	for _, a := range addrs {
+		want[a.WithZone("").Unmap()] = struct{}{}
+	}
+	out := map[netip.Addr][]DecisionView{}
+	now := s.o.Now()
+	s.mu.Lock()
+	for id, x := range s.tab.byID {
+		if _, gone := s.removed[id]; gone || x.skip != "" || x.static != "" || !x.prefix.IsValid() || !now.Before(x.until) {
+			continue
+		}
+		if t := typeClass(x.d.Type); t != TypeBan && t != TypeCaptcha {
+			continue
+		}
+		v := DecisionView{ID: id, Type: x.d.Type, Origin: x.d.Origin, Scenario: x.d.Scenario, Scope: x.d.Scope, Value: x.d.Value,
+			Until: x.until.UnixMilli(), Applied: true}
+		if x.prefix.IsSingleIP() {
+			if _, ok := want[x.prefix.Addr()]; ok {
+				out[x.prefix.Addr()] = append(out[x.prefix.Addr()], v)
+			}
+			continue
+		}
+		for a := range want {
+			if x.prefix.Contains(a) {
+				out[a] = append(out[a], v)
+			}
+		}
+	}
+	s.mu.Unlock()
+	for a, l := range out {
+		if builtinProtected(a) || !s.blockable(a) {
+			delete(out, a)
+			continue
+		}
+		slices.SortFunc(l, func(x, y DecisionView) int { return cmp.Compare(y.ID, x.ID) })
+	}
+	return out
+}

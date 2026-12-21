@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -159,10 +160,22 @@ func localName(ctx context.Context, d Deps) string {
 // localCall runs a GET of this API in process as the caller (with the outer request's address and user agent) and
 // returns its JSON answer or the problem code.
 func localCall(ctx context.Context, root *rootHandler, outer *http.Request, p authz.Principal, target string) (json.RawMessage, string) {
+	return localCallBody(ctx, root, outer, p, target, nil)
+}
+
+// localCallBody is localCall with a JSON body: body nil = GET, else POST with body.
+func localCallBody(ctx context.Context, root *rootHandler, outer *http.Request, p authz.Principal, target string, body []byte) (json.RawMessage, string) {
 	ctx = WithBaseURL(WithInProcessPrincipal(ctx, p), BaseURL(ctx))
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, http.NoBody)
+	method, rd := http.MethodGet, io.Reader(http.NoBody)
+	if body != nil {
+		method, rd = http.MethodPost, bytes.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, target, rd)
 	if err != nil {
 		return nil, "internal_error"
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
 	}
 	if outer != nil {
 		req.RemoteAddr = outer.RemoteAddr
@@ -277,9 +290,9 @@ func registerFleetLists(h huma.API, d Deps, root *rootHandler) {
 			"list-audit, list-errors, list-error-groups, get-error-timeseries, list-notification-events, list-security-findings, " +
 			"list-uptime-incidents, get-uptime-overview, get-scanner-status, get-scanner-rules, list-scanner-blocks, check-ip-block, list-crowdsec-decisions, get-crowdsec-status, get-crowdsec-analytics, list-crowdsec-history, " +
 			"list-scanner-allow-list, list-tokens, list-builds, list-error-incidents, get-apps-system, list-runtimes, get-sites-settings, " +
-			"get-uptime-settings, list-backups, list-proxy-profile-suggestions, get-system-status, get-system-history) on this instance and, on a controller, on every selected online instance in parallel " +
+			"get-uptime-settings, list-backups, list-proxy-profile-suggestions, get-system-status, get-system-history, get-threats, list-threat-addresses, get-threat-address) on this instance and, on a controller, on every selected online instance in parallel " +
 			"(5 s per instance, analytics 15 s; errors instance_offline, instance_timeout, response_too_large). Every query parameter " +
-			"except instance, cursors and dimension is passed to the operation. Remote instances run it with the caller's scopes on all resources. " +
+			"except instance, cursors and dimension (and ip for get-threat-address, its {ip} path parameter) is passed to the operation. Remote instances run it with the caller's scopes on all resources. " +
 			"An instance of another npme version is not asked when the query has filter conditions (filter) or a traffic class (traffic): its entry has error instance_outdated.",
 	}, OpMeta{}, func(ctx context.Context, in *fleetLiveInput) (*fleetEntriesOutput, error) {
 		p, err := fleetCaller(ctx)
@@ -298,6 +311,22 @@ func registerFleetLists(h huma.API, d Deps, root *rootHandler) {
 			}
 		}
 		path := op.Path
+		query := in.query
+		if strings.Contains(path, "{ip}") {
+			// the {ip} path parameter of get-threat-address comes as the query parameter ip
+			ip := query.Get("ip")
+			if ip == "" {
+				return nil, Err(http.StatusUnprocessableEntity, "invalid_input", "ip is required for "+op.ID+".",
+					"Add the query parameter ip, for example ip=203.0.113.9.")
+			}
+			query = url.Values{}
+			for k, v := range in.query {
+				if k != "ip" {
+					query[k] = v
+				}
+			}
+			path = strings.ReplaceAll(path, "{ip}", url.PathEscape(ip))
+		}
 		if strings.Contains(path, "{dimension}") {
 			if in.Dimension == "" {
 				return nil, Err(http.StatusUnprocessableEntity, "invalid_input", "dimension is required for "+op.ID+".",
@@ -320,7 +349,7 @@ func registerFleetLists(h huma.API, d Deps, root *rootHandler) {
 		var wg sync.WaitGroup
 		if (sel == "all" || sel == localInstance) && (cursors == nil || localPage) {
 			q := url.Values{}
-			for k, v := range in.query {
+			for k, v := range query {
 				q[k] = v
 			}
 			if c := cursors[localInstance]; c != "" {
@@ -340,7 +369,7 @@ func registerFleetLists(h huma.API, d Deps, root *rootHandler) {
 		}
 		var entries []fleet.LiveEntry
 		if remote && sel != localInstance {
-			entries = d.Fleet.Live(ctx, op, sel, path, in.query, cursors,
+			entries = d.Fleet.Live(ctx, op, sel, path, query, cursors,
 				fleet.Caller{Actor: p.Label, Scopes: authz.GlobalScopes(p)})
 		}
 		wg.Wait()
@@ -353,4 +382,76 @@ func registerFleetLists(h huma.API, d Deps, root *rootHandler) {
 		}
 		return out, nil
 	})
+
+	Register(h, huma.Operation{
+		OperationID: "post-fleet-live", Method: http.MethodPost, Path: "/api/v1/fleet/live/{operation}",
+		Summary: "Ask every instance now (with a body)", Tags: []string{"fleet"},
+		Description: "Runs a live read operation that takes a JSON body (check-ip-blocks) on this instance and, on a controller, on every selected " +
+			"online instance of the same npme version in parallel (5 s per instance). The body (at most 64 KiB) goes to every instance as it is. " +
+			"An instance of another version is not asked: its entry has error instance_outdated. Remote instances run it with the caller's " +
+			"scopes on all resources; every instance checks them itself. The answer is the same as get-fleet-live.",
+	}, OpMeta{}, func(ctx context.Context, in *fleetLivePostInput) (*fleetEntriesOutput, error) {
+		p, err := fleetCaller(ctx)
+		if err != nil {
+			return nil, err
+		}
+		op, ok := fleet.LivePostOpByID(in.Operation)
+		if !ok {
+			return nil, unknownFleetOp()
+		}
+		if len(in.Body) > fleet.MaxLiveBody {
+			return nil, Err(http.StatusRequestEntityTooLarge, "body_too_large", "The body is larger than 64 KiB.", "Send a smaller body.")
+		}
+		body := []byte(in.Body)
+		if len(bytes.TrimSpace(body)) == 0 || !json.Valid(body) {
+			return nil, Err(http.StatusUnprocessableEntity, "invalid_input", "The body must be JSON.", "Send the operation's JSON body.")
+		}
+		remote, err := fleetRemote(ctx, d, p)
+		if err != nil {
+			return nil, err
+		}
+		sel := in.Instance
+		if sel == "" {
+			sel = "all"
+		}
+		out := &fleetEntriesOutput{}
+		out.Body.Instances = []fleetEntryBody{}
+		var local *fleetEntryBody
+		var wg sync.WaitGroup
+		if sel == "all" || sel == localInstance {
+			local = &fleetEntryBody{ID: localInstance, Name: localName(ctx, d), State: fleet.ListOnline}
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				b, code := localCallBody(ctx, root, in.r, p, op.Path, body)
+				local.Body, local.Error = fleetJSON(b), code
+			}()
+		}
+		var entries []fleet.LiveEntry
+		if remote && sel != localInstance {
+			entries = d.Fleet.LivePost(ctx, op, sel, op.Path, body, fleet.Caller{Actor: p.Label, Scopes: authz.GlobalScopes(p)})
+		}
+		wg.Wait()
+		if local != nil {
+			out.Body.Instances = append(out.Body.Instances, *local)
+		}
+		for _, e := range entries {
+			out.Body.Instances = append(out.Body.Instances, fleetEntryBody{ID: e.ID, Name: e.Name, State: e.State,
+				Error: e.Error, Body: fleetJSON(e.Body)})
+		}
+		return out, nil
+	})
+}
+
+type fleetLivePostInput struct {
+	r         *http.Request
+	Operation string          `path:"operation" maxLength:"64" doc:"A live operation with a body: check-ip-blocks"`
+	Instance  string          `query:"instance" maxLength:"100" doc:"all (default), local or an instance ID"`
+	Body      json.RawMessage `doc:"The JSON body of the operation, sent to every instance as it is (at most 64 KiB)"`
+}
+
+// Resolve keeps the request: the local entry is an in-process call with its address.
+func (in *fleetLivePostInput) Resolve(ctx huma.Context) []error {
+	in.r, _ = humago.Unwrap(ctx)
+	return nil
 }
