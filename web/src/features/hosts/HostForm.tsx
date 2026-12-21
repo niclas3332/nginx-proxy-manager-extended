@@ -18,6 +18,7 @@ import { StaleNote, useStaleGuard } from "../../lib/useStaleGuard";
 import { useApps } from "../apps/api";
 import { useCan, useMe } from "../auth/useMe";
 import { useInstance, useListPath } from "../fleet/instance";
+import { HostStatusPageButton } from "../uptime/StatusPageDialog";
 import { fleetIdOf, onlyUnknownCredential, pickKindText, type PickKind } from "../fleet/fleetPick";
 import { SharingProgress } from "../fleet/FleetPickNotes";
 import { useFleetResolve } from "../fleet/useFleetPick";
@@ -465,16 +466,14 @@ export function HostForm({
         </p>
       )}
       {k === "status" && (
-        <p className="rounded-lg border border-line bg-raised/50 px-3.5 py-2.5 text-[13px] text-muted">
-          Choose the monitors under{" "}
-          <Link
-            to={listPath("/uptime/status-pages")}
-            className="font-medium text-accent hover:underline"
-          >
-            Uptime → Status pages
-          </Link>
-          .
-        </p>
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line bg-raised/50 px-3.5 py-2.5 text-[13px] text-muted">
+          <span>
+            {host
+              ? "The status page of this host chooses the monitors it shows."
+              : "Save the host first; then choose the monitors of its status page right here."}
+          </span>
+          {host && <HostStatusPageButton hostId={host.id} />}
+        </div>
       )}
       {/* A disabled fieldset disables every input, switch, select and button inside it. */}
       <fieldset disabled={!canWrite} className="min-w-0 space-y-5">

@@ -19,13 +19,13 @@ import { cn } from "../../lib/cn";
 import { formatDateTime } from "../../lib/format";
 import { fieldErrors, toProblem } from "../../lib/problem";
 import { StaleNote, useStaleGuard } from "../../lib/useStaleGuard";
-import type { Host } from "../hosts/api";
+import { useHosts, type Host } from "../hosts/api";
 import { NewHostDialog } from "../hosts/HostDialog";
 import { useCan } from "../auth/useMe";
 import { useInstance, type InstanceRef } from "../fleet/instance";
 import { useFleetInstances, useMergedList, type ListInstance, type Tagged } from "../fleet/lists";
 import { RunsOnBody } from "../fleet/listUtil";
-import { monitorsQuery, saveStatusPage, useDeleteStatusPage, useStatusPage, type PublicPage, type StatusPage, type StatusPageInput } from "./api";
+import { monitorsQuery, saveStatusPage, useDeleteStatusPage, useStatusPage, useStatusPages, type PublicPage, type StatusPage, type StatusPageInput } from "./api";
 import { entryInstance, entryMonitorInstance, formatDuration, formatUptime, isPaused, remoteEntryNote, type Monitor } from "./model";
 
 /**
@@ -410,6 +410,7 @@ function StatusPageForm({
   allPages,
   allHosts,
   readOnlyInstance,
+  presetHost,
   onDone,
 }: {
   page?: StatusPage;
@@ -417,6 +418,8 @@ function StatusPageForm({
   allHosts: Tagged<Host>[] | null;
   /** The instance is offline or runs another version. */
   readOnlyInstance: boolean;
+  /** A new page for this status host (opened from the host form). */
+  presetHost?: string;
   onDone: () => void;
 }) {
   const id = page?.id;
@@ -427,7 +430,7 @@ function StatusPageForm({
   // Only the pages and hosts of the instance the form works on.
   const pages = useMemo(() => allPages.filter((p) => p._instance === inst), [allPages, inst]);
   const hosts = useMemo(() => (allHosts ? allHosts.filter((h) => h._instance === inst) : null), [allHosts, inst]);
-  const form = useForm<Values>({ defaultValues: toValues(page) });
+  const form = useForm<Values>({ defaultValues: page ? toValues(page) : { ...toValues(), hostId: presetHost ?? "" } });
   const [problem, setProblem] = useState<Problem | null>(null);
   const [pending, setPending] = useState(false);
   const [addingHost, setAddingHost] = useState(false);
@@ -592,9 +595,12 @@ export function StatusPageDialog({
   pages,
   hosts,
   readOnlyInstance = false,
+  presetHost,
 }: {
   open: boolean;
   onOpenChange: (o: boolean) => void;
+  /** A new page for this status host on the surrounding instance (no "Runs on"). */
+  presetHost?: string;
   /** The page to edit; its instance is the surrounding InstanceProvider. */
   page?: Tagged<StatusPage>;
   /** All pages of every instance, to mark status hosts that already have one. */
@@ -613,11 +619,52 @@ export function StatusPageDialog({
       >
         {/* Remount per opened object; a background refetch of the same object does not reset the form. */}
         {open && (
-          <RunsOnBody key={page ? `${page._instance ?? "local"}:${page.id}` : "new"} create={!page}>
-            <StatusPageForm page={page} allPages={pages} allHosts={hosts} readOnlyInstance={readOnlyInstance} onDone={() => onOpenChange(false)} />
+          <RunsOnBody key={page ? `${page._instance ?? "local"}:${page.id}` : "new"} create={!page && !presetHost}>
+            <StatusPageForm
+              page={page}
+              allPages={pages}
+              allHosts={hosts}
+              readOnlyInstance={readOnlyInstance}
+              presetHost={presetHost}
+              onDone={() => onOpenChange(false)}
+            />
           </RunsOnBody>
         )}
       </DialogContent>
     </Dialog>
+  );
+}
+
+/**
+ * The status page of a status host, from the host form: opens the page that uses the host, or a new page for it, in
+ * place (on the host's instance). Needs uptime:read on all resources (and uptime:write to change the page).
+ */
+export function HostStatusPageButton({ hostId }: { hostId: string }) {
+  const inst = useInstance();
+  const can = useCan();
+  const readable = can("uptime:read", "*");
+  const { nameOf } = useFleetInstances();
+  const pages = useStatusPages(readable);
+  const hosts = useHosts(readable);
+  const [open, setOpen] = useState(false);
+  if (!readable) return null;
+  const tag = <T,>(x: T): Tagged<T> => ({ ...x, _instance: inst, _instanceName: nameOf(inst) });
+  const all = (pages.data ?? []).map(tag);
+  const page = all.find((p) => p.host_id === hostId);
+  if (!page && !can("uptime:write", "*")) return null;
+  return (
+    <>
+      <Button variant="secondary" size="sm" disabled={!pages.data} onClick={() => setOpen(true)}>
+        {page ? `Edit status page “${page.name}”` : "Set up the status page"}
+      </Button>
+      <StatusPageDialog
+        open={open}
+        onOpenChange={setOpen}
+        page={page}
+        pages={all}
+        hosts={hosts.data ? hosts.data.map(tag) : null}
+        presetHost={page ? undefined : hostId}
+      />
+    </>
   );
 }
