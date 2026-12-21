@@ -81,6 +81,12 @@ func copyAnswerHeaders(dst, src http.Header) (sse bool) {
 // every 15 s: when the caller's session or token is gone it ends. A 2xx answer to a write first refreshes the
 // cached lists of the instance it changed (at most 3 s). Headers and bodies are never logged.
 //
+// A one-time upload URL of an instance (create-site-upload-url or create-app-upload-url run through this proxy)
+// works through the proxy like on the instance: POST <proxy>/api/v1/site-uploads or app-uploads with its token
+// query needs no other credentials, only X-NPME-Request: 1. It is forwarded without scopes; the instance runs the
+// upload as the URL's creator (the controller's fleet token cut down to the creator's scopes) after it checked the
+// URL, before it reads the body.
+//
 // The request body is streamed into the tunnel, never buffered: an upload (proxyBodyLimit) gets the body limit and
 // the read/write deadlines of its local handler (archives 256 MiB and 10 min, backups 8 GiB and 60 min, the config
 // import 5 MiB and 10 min), every other request 1 MiB; over the limit is 413 body_too_large with the local texts.
@@ -100,9 +106,16 @@ func fleetProxy(d Deps) http.Handler {
 			WriteProblem(w, internalError())
 			return
 		}
-		if p.Kind == "" {
+		// a one-time upload URL needs no other credentials; with credentials it still runs as the URL's creator
+		uploadURL := proxyUploadURL(r)
+		if p.Kind == "" && !uploadURL {
 			WriteProblem(w, Err(http.StatusUnauthorized, "unauthenticated", "Authentication required.",
 				"Send an API token as \"Authorization: Bearer <token>\" or log in to get a session cookie."))
+			return
+		}
+		if uploadURL && r.Header.Get(csrfHeader) != "1" {
+			WriteProblem(w, Err(http.StatusForbidden, "csrf_header_missing", "This request must carry the "+csrfHeader+" header.",
+				"Add the header \""+csrfHeader+": 1\"."))
 			return
 		}
 		if sessionID != "" && r.Method != http.MethodGet && r.Method != http.MethodHead && r.Header.Get(csrfHeader) != "1" {
@@ -127,7 +140,7 @@ func fleetProxy(d Deps) http.Handler {
 			return
 		}
 		scopes := authz.GlobalScopes(p)
-		if len(scopes) == 0 {
+		if len(scopes) == 0 && !uploadURL {
 			// resource-limited grants give no rights on other instances
 			WriteProblem(w, Err(http.StatusForbidden, "missing_scope",
 				"Other instances of the fleet need scopes on all resources.",
@@ -177,7 +190,11 @@ func fleetProxy(d Deps) http.Handler {
 			out.ContentLength = r.ContentLength
 		}
 		out.Header = r.Header.Clone()
-		resp, err := d.Fleet.Forward(ctx, id, fleet.Caller{Actor: p.Label, Scopes: scopes}, out)
+		caller := fleet.Caller{Actor: p.Label, Scopes: scopes}
+		if uploadURL {
+			caller = fleet.Caller{Actor: "one-time upload URL", UploadURL: true}
+		}
+		resp, err := d.Fleet.Forward(ctx, id, caller, out)
 		if err != nil {
 			if limited != nil && limited.tooBig.Load() { // a body without Content-Length went over the limit
 				WriteProblem(w, Err(http.StatusRequestEntityTooLarge, "body_too_large", lim.detail, lim.hint))
@@ -218,6 +235,20 @@ func fleetProxy(d Deps) http.Handler {
 		}
 		copyFlushing(w, resp)
 	})
+}
+
+// proxyUploadURL reports whether r is an upload through a one-time upload URL of an instance: POST of exactly
+// <proxy>/api/v1/site-uploads or <proxy>/api/v1/app-uploads (the escaped path literally) with a token query.
+func proxyUploadURL(r *http.Request) bool {
+	if r.Method != http.MethodPost || r.URL.Query().Get("token") == "" {
+		return false
+	}
+	rest, ok := proxyRest(r.URL.EscapedPath())
+	if !ok {
+		return false
+	}
+	p := "/api/v1/" + rest
+	return p == SiteUploadsPath || p == AppUploadsPath
 }
 
 // proxyMaxBody is the body limit of a proxied request that is not an upload (the admin server's limit).

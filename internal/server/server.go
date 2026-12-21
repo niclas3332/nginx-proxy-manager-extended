@@ -1013,7 +1013,12 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	// OAuth access tokens count only on admin requests, for the resource <admin origin>/mcp (P16b Ruling 21).
 	adminOrigin := func(r *http.Request) (string, bool) { return api.AdminOrigin(r.Context()) }
 	mcpHandler := mcpserver.NewHandler(mcpserver.Options{API: apiHandler, Tools: tools, Tokens: deps.Tokens, Metrics: m, Log: log,
-		OAuth: oauthSvc, Origin: adminOrigin, CORSOrigins: oauthSvc.CORSOrigins})
+		OAuth: oauthSvc, Origin: adminOrigin, CORSOrigins: oauthSvc.CORSOrigins,
+		// on a controller every tool except the fleet ones takes instance (through the fleet proxy)
+		FleetController: func(ctx context.Context) bool {
+			role, err := fleetSvc.Role(ctx)
+			return err == nil && role == fleet.RoleController
+		}})
 	log.Info("MCP server ready", "path", "/mcp", "tools", len(tools))
 
 	healthz := func(w http.ResponseWriter, r *http.Request) {

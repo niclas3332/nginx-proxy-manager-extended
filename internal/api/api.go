@@ -429,9 +429,10 @@ func sessionIDFrom(ctx context.Context) string {
 }
 
 // viaOAuth reports whether the request runs as the principal of an OAuth grant (an MCP tool call through OAuth).
+// A fleet principal (a request of the controller, set the same way by the fleet member) is none.
 func viaOAuth(ctx context.Context) bool {
 	p, ok := ctx.Value(inProcessPrincipalKey{}).(authz.Principal)
-	return ok && p.Kind != ""
+	return ok && p.Kind != "" && p.Kind != authz.PrincipalFleet
 }
 
 // WithInProcessPrincipal marks an in-process request (an MCP tool call) as authenticated as p: the /mcp handler

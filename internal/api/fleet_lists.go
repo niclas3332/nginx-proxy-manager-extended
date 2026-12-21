@@ -389,7 +389,7 @@ func registerFleetLists(h huma.API, d Deps, root *rootHandler) {
 		Description: "Runs a live read operation that takes a JSON body (check-ip-blocks) on this instance and, on a controller, on every selected " +
 			"online instance of the same npme version in parallel (5 s per instance). The body (at most 64 KiB) goes to every instance as it is. " +
 			"An instance of another version is not asked: its entry has error instance_outdated. Remote instances run it with the caller's " +
-			"scopes on all resources; every instance checks them itself. The answer is the same as get-fleet-live.",
+			"scopes on all resources; every instance checks them itself. The answer is the same as get-fleet-live. dry_run=true checks the operation and the body and asks no instance.",
 	}, OpMeta{}, func(ctx context.Context, in *fleetLivePostInput) (*fleetEntriesOutput, error) {
 		p, err := fleetCaller(ctx)
 		if err != nil {
@@ -405,6 +405,11 @@ func registerFleetLists(h huma.API, d Deps, root *rootHandler) {
 		body := []byte(in.Body)
 		if len(bytes.TrimSpace(body)) == 0 || !json.Valid(body) {
 			return nil, Err(http.StatusUnprocessableEntity, "invalid_input", "The body must be JSON.", "Send the operation's JSON body.")
+		}
+		if in.DryRun {
+			out := &fleetEntriesOutput{}
+			out.Body.Instances = []fleetEntryBody{}
+			return out, nil
 		}
 		remote, err := fleetRemote(ctx, d, p)
 		if err != nil {
@@ -447,6 +452,7 @@ type fleetLivePostInput struct {
 	r         *http.Request
 	Operation string          `path:"operation" maxLength:"64" doc:"A live operation with a body: check-ip-blocks"`
 	Instance  string          `query:"instance" maxLength:"100" doc:"all (default), local or an instance ID"`
+	DryRun    bool            `query:"dry_run" doc:"Check the operation and the body without asking any instance (instances stays empty)"`
 	Body      json.RawMessage `doc:"The JSON body of the operation, sent to every instance as it is (at most 64 KiB)"`
 }
 

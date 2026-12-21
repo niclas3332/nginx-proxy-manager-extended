@@ -65,6 +65,9 @@ func majorMinorInts(v string) (int, int, bool) {
 type Caller struct {
 	Actor  string
 	Scopes []authz.Scope
+	// UploadURL marks the upload of a one-time upload URL, which needs no other credentials: the controller checked
+	// its X-NPME-Request header, so the instance gets X-NPME-Request: 1 (its public write needs it). Scopes is empty.
+	UploadURL bool
 }
 
 // hopHeaders are the hop-by-hop headers (RFC 9110 §7.6.1) a proxy never forwards.
@@ -124,6 +127,9 @@ func (s *Service) Forward(ctx context.Context, instanceID string, caller Caller,
 	scopes := make([]string, len(caller.Scopes))
 	for i, sc := range caller.Scopes {
 		scopes[i] = string(sc)
+	}
+	if caller.UploadURL {
+		h.Set(headerRequest, "1")
 	}
 	h.Set(headerActor, cleanActor(caller.Actor))
 	h.Set(headerScopes, strings.Join(scopes, ","))

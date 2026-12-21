@@ -2183,7 +2183,7 @@ The page loads the provider's script (the page's Content Security Policy allows 
 
 npme serves the Model Context Protocol at `/mcp` (Streamable HTTP, stateless, JSON responses, POST only), on the admin port and through the admin host. Every tool runs one REST operation in process, so permissions, validation, errors and the audit log are the same as for the REST API.
 
-npme has 210 tools. Tools by group (an agent only sees the tools its token allows):
+npme has 217 tools. Tools by group (an agent only sees the tools its token allows):
 
 | Group | Tools |
 |---|---|
@@ -2210,8 +2210,24 @@ npme has 210 tools. Tools by group (an agent only sees the tools its token allow
 | MCP clients (OAuth) | `get_oauth_settings`, `update_oauth_settings`, `list_oauth_clients`, `delete_oauth_client` |
 | CrowdSec | `get_crowdsec_status`, `get_crowdsec_settings`, `update_crowdsec_settings`, `sync_crowdsec`, `list_crowdsec_decisions`, `delete_crowdsec_decision`, `get_crowdsec_analytics`, `list_crowdsec_history` |
 | System | `list_audit`, `nginx_status`, `nginx_config`, `get_me`, `list_token_scopes`, `get_system_status`, `get_system_history` |
+| Fleet | `get_fleet`, `list_fleet_instances`, `get_fleet_list`, `get_fleet_live`, `post_fleet_live`, `list_fleet_shares`, `get_fleet_share` |
 
 Not available through MCP: tokens, login and sessions, the OIDC sign-in and linking, the OAuth consent, creating OAuth clients with a secret, the live view, CSV export, backup download, upload and restore (also remote backups, the remote connection test and the moved app folders), the NPM importer, the accesslog-collector import and Web Push subscriptions (they need a browser or a file). Archive uploads (use `create_site_upload_url` or `create_app_upload_url` and let the agent upload with `curl`), the live app log and the live build log are not tools. Trusting an SSH host key needs the web UI (a logged-in user); a new webhook secret needs the web UI or REST.
+
+### One MCP for the whole fleet
+
+On a [fleet](#fleet-multiple-instances) controller, one MCP connection controls every instance. Every tool except the fleet tools then has the argument `instance`: the ID or name of an instance (`list_fleet_instances` lists them); absent or `local` means the controller. The tool runs on that instance through the controller's fleet proxy, exactly like the web UI with that instance selected: reads, writes and deletes, `dry_run` included. Rights are the same as in the web UI: the token (or OAuth grant) needs the scope on all resources, the instance applies only the scopes that are in both the token and the instance's preset for this controller, read-only copies stay read-only (409 `fleet_managed`), and an instance with another npme version refuses writes (409 `fleet_version_mismatch`). The fleet tools themselves always run on the controller. On an instance that is no controller, the tools have no `instance` argument.
+
+Deploys work the same way: `create_site_upload_url` and `create_app_upload_url` with `instance` return a one-time URL and a curl command on the controller's address (`https://<controller>/api/v1/fleet/instances/<id>/api/v1/site-uploads?token=…`); the agent's curl uploads the archive through the controller to that instance, without a token. Git sources, builds, apps and runtimes work with `instance` like every other tool.
+
+`get_fleet_list` (cached lists) and `get_fleet_live` (asks every instance now; the operation's own query parameters go into `query`, for example `{"operation": "get-analytics-summary", "query": {"from": "2026-12-20T00:00:00Z"}}`) answer for all instances at once.
+
+Example: "Deploy ./dist as the site blog on server web-2" becomes
+
+1. `list_fleet_instances` → finds the instance `web-2`,
+2. `create_site` with `{"instance": "web-2", "name": "blog"}` (when the site does not exist yet),
+3. `create_site_upload_url` with `{"instance": "web-2", "id": "blog"}`,
+4. the returned curl command with the zipped folder.
 
 ### Token
 

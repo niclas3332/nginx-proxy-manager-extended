@@ -335,13 +335,14 @@ func takeUploadURL(ctx context.Context, d Deps, token string, dryRun bool) func(
 }
 
 // uploadGrantAlive reports whether the creator of g can still use it: an OAuth grant needs OAuth on, a token
-// principal an active token (an OAuth grant is one), a session principal its session that created the URL.
+// principal an active token (an OAuth grant is one), a fleet principal (a URL created through the controller's
+// fleet proxy) its active fleet token, a session principal its session that created the URL.
 func uploadGrantAlive(ctx context.Context, d Deps, g sites.UploadGrant) (bool, error) {
 	if g.OAuth && (d.OAuth == nil || !d.OAuth.Enabled(ctx)) {
 		return false, nil
 	}
 	switch g.Principal.Kind {
-	case authz.PrincipalToken:
+	case authz.PrincipalToken, authz.PrincipalFleet:
 		if d.Tokens == nil {
 			return false, nil
 		}

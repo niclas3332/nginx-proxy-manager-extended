@@ -26,6 +26,19 @@ type Tool struct {
 	QueryParams []string
 	HasBody     bool
 	Require     []string // extra required arguments that Call checks: ["privacy"] for update_host
+	// FleetDef is Def with the argument instance and a note about it: the handler lists it instead of Def while this
+	// instance is a fleet controller. nil for the fleet operations, which the fleet proxy never forwards.
+	FleetDef *mcp.Tool
+	// Instance makes Call accept the argument instance (the handler sets it with FleetDef): the request then goes
+	// through the fleet proxy /api/v1/fleet/instances/{id}/api/v1/... of this instance.
+	Instance bool
+	// QueryArg: the argument query (an object) holds extra query parameters the operation passes on (get_fleet_live).
+	QueryArg bool
+	// BodyArg: the argument body is the whole request body (the operation takes any JSON object, post_fleet_live).
+	BodyArg bool
+	// UploadURL: the answer is a one-time upload URL; run on another instance, Call points it at this controller's
+	// fleet proxy.
+	UploadURL bool
 }
 
 // Notes appended to tool descriptions as a last paragraph.
@@ -41,6 +54,9 @@ const (
 	noteResults   = "Returns up to limit rows (default 500): use a small limit such as 20, and page back by setting to to the time of the oldest row."
 	noteDecisions = "Returns up to limit decisions (default 200, at most 1000), newest first; filter with ip, scope and type. truncated = more decisions exist: pass next_cursor as cursor for the next page."
 	noteStartCmd  = "apply_start_command=true writes the start command into the app's config (it changes the app); without start_command npme reads the repository to detect it."
+	noteFleetOnly = "This tool always runs on this instance: the fleet proxy never forwards fleet operations, so it has no instance argument."
+	noteLive      = "Pass the operation's own query parameters (for example from, to, host, limit) in query; instance, dimension and cursors are arguments of this tool."
+	noteInstance  = "Fleet: on this controller, instance runs the tool on another instance of the fleet (its ID or name from list_fleet_instances; absent or \"local\" = this instance). The request goes through the fleet proxy: it needs the scope on all resources, and the instance applies only what it allows this controller and the token's scopes on all resources. An upload URL from another instance goes through this controller and deploys to that instance."
 	noteImport    = "The import merges: it never deletes, and every matched object with status update is replaced as a whole like an update tool would do it, so send complete objects (export_config gives them). Call it with dry_run=true first and read the items and the diff. Through MCP the request body is at most 1 MiB (the REST upload takes 4 MiB)."
 
 	dryRunLine = "\nSet dry_run=true to validate the change and preview it without saving it (hosts, access lists, networks and proxy profiles return the nginx config diff)."
@@ -53,6 +69,9 @@ type catalogEntry struct {
 	op      string
 	notes   []string
 	require []string
+	query   bool // the argument query (Tool.QueryArg)
+	body    bool // the argument body (Tool.BodyArg)
+	upload  bool // the answer is a one-time upload URL (Tool.UploadURL)
 }
 
 // catalog lists the exposed operations in tool order.
@@ -184,7 +203,7 @@ var catalog = []catalogEntry{
 	{op: "activate-site-version"},
 	{op: "rollback-site"},
 	{op: "delete-site-version", notes: []string{noteDelete}},
-	{op: "create-site-upload-url", notes: []string{noteUpload}},
+	{op: "create-site-upload-url", notes: []string{noteUpload}, upload: true},
 	{op: "get-site-release-source"},
 	{op: "put-site-release-source", notes: []string{noteReplace}},
 	{op: "delete-site-release-source", notes: []string{noteDelete}},
@@ -210,7 +229,7 @@ var catalog = []catalogEntry{
 	{op: "get-app-logs"},
 	{op: "put-app-env", notes: []string{noteReplace}},
 	{op: "list-app-versions"},
-	{op: "create-app-upload-url", notes: []string{noteAppUpload}},
+	{op: "create-app-upload-url", notes: []string{noteAppUpload}, upload: true},
 	{op: "build-app-version"},
 	{op: "get-app-build-log"},
 	{op: "activate-app-version"},
@@ -277,6 +296,14 @@ var catalog = []catalogEntry{
 	{op: "get-crowdsec-analytics"},
 	{op: "list-crowdsec-history"},
 
+	{op: "get-fleet", notes: []string{noteFleetOnly}},
+	{op: "list-fleet-instances", notes: []string{noteFleetOnly}},
+	{op: "get-fleet-list", notes: []string{noteFleetOnly}},
+	{op: "get-fleet-live", notes: []string{noteLive, noteFleetOnly}, query: true},
+	{op: "post-fleet-live", notes: []string{noteFleetOnly}, body: true},
+	{op: "list-fleet-shares", notes: []string{noteFleetOnly}},
+	{op: "get-fleet-share", notes: []string{noteFleetOnly}},
+
 	{op: "list-audit"},
 	{op: "nginx-status"},
 	{op: "nginx-config"},
@@ -310,6 +337,17 @@ var openWorld = map[string]bool{
 	"unblock-ip":                true, // deletes the CrowdSec decisions of the address while CrowdSec is on
 	"add-scanner-allow-entry":   true, // deletes the CrowdSec decisions of the entry while CrowdSec is on
 	"import-config":             true, // crowdsec and oidc settings, git sources with apply_start_command
+}
+
+// readOnlyPost are POST operations that change nothing (POST only for the body).
+var readOnlyPost = map[string]bool{
+	"post-fleet-live": true,
+}
+
+// fleetPath reports whether path is a fleet operation of this instance (/api/v1/fleet or below): the fleet proxy
+// refuses these, so their tools have no instance argument.
+func fleetPath(path string) bool {
+	return path == "/api/v1/fleet" || strings.HasPrefix(path, "/api/v1/fleet/")
 }
 
 type goOp struct {
@@ -385,6 +423,7 @@ func buildTool(e catalogEntry, g goOp, meta api.OpMeta, jop map[string]any, r re
 		Method:      g.method,
 		Path:        g.path,
 		Require:     slices.Clone(e.require),
+		UploadURL:   e.upload,
 	}
 	props := map[string]any{}
 	required := []string{}
@@ -443,6 +482,20 @@ func buildTool(e catalogEntry, g goOp, meta api.OpMeta, jop map[string]any, r re
 			return Tool{}, err
 		}
 		body, _ := bv.(map[string]any)
+		if e.body {
+			// any JSON: the tool takes it as one object argument body
+			if body == nil {
+				body = map[string]any{}
+			}
+			body["type"] = "object"
+			if _, dup := props["body"]; dup {
+				return Tool{}, fmt.Errorf("body argument collides with a parameter")
+			}
+			props["body"] = body
+			required = append(required, "body")
+			t.HasBody, t.BodyArg = true, true
+			body = map[string]any{"type": "object"} // no properties to add below
+		}
 		if body == nil || body["type"] != "object" {
 			return Tool{}, fmt.Errorf("request body is not an object")
 		}
@@ -461,6 +514,20 @@ func buildTool(e catalogEntry, g goOp, meta api.OpMeta, jop map[string]any, r re
 			}
 		}
 		t.HasBody = true
+	}
+	if e.query {
+		if _, dup := props["query"]; dup {
+			return Tool{}, fmt.Errorf("query argument collides with a parameter")
+		}
+		props["query"] = map[string]any{
+			"type":        "object",
+			"description": "Query parameters of the operation: name to a string, number, boolean or a list of strings",
+			"additionalProperties": map[string]any{"anyOf": []any{
+				map[string]any{"type": []any{"string", "number", "boolean"}},
+				map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+			}},
+		}
+		t.QueryArg = true
 	}
 	for _, n := range e.require {
 		if _, ok := props[n]; !ok {
@@ -491,6 +558,28 @@ func buildTool(e catalogEntry, g goOp, meta api.OpMeta, jop map[string]any, r re
 		},
 		OutputSchema: output,
 		Annotations:  annotations(e.op, g.method),
+	}
+	if !fleetPath(g.path) {
+		if _, dup := props["instance"]; dup {
+			return Tool{}, fmt.Errorf("property %q collides with the fleet argument instance", "instance")
+		}
+		fp := make(map[string]any, len(props)+1)
+		for k, v := range props {
+			fp[k] = v
+		}
+		fp["instance"] = map[string]any{
+			"type": "string", "maxLength": maxInstanceRef,
+			"description": "Run on this instance of the fleet: its ID or name (list_fleet_instances); absent or local = this instance",
+		}
+		fd := *t.Def
+		fd.Description = t.Def.Description + "\n\n" + noteInstance
+		fd.InputSchema = map[string]any{
+			"type":                 "object",
+			"properties":           fp,
+			"required":             dedupe(required),
+			"additionalProperties": false,
+		}
+		t.FleetDef = &fd
 	}
 	return t, nil
 }
@@ -562,6 +651,12 @@ func annotations(op, method string) *mcp.ToolAnnotations {
 		a.IdempotentHint = true
 	case http.MethodDelete:
 		a.DestructiveHint = new(true)
+	case http.MethodPost:
+		if readOnlyPost[op] {
+			a.ReadOnlyHint = true
+			break
+		}
+		a.DestructiveHint = new(op == "disable-host")
 	default:
 		a.DestructiveHint = new(op == "disable-host")
 	}

@@ -32,7 +32,7 @@ import (
 const MaxBodyBytes = 1 << 20
 
 // Instructions are the server instructions every MCP client receives at initialize.
-const Instructions = "npme manages an nginx reverse proxy: hosts, access lists, networks, proxy profiles, certificates, DNS credentials and request analytics. 1) Tools that change something accept dry_run: call them with dry_run=true first and show the user the result (for hosts the nginx config diff) before the real call. 2) update tools replace the whole object: read it with the matching get tool, change the fields, send every field back. 3) Errors are JSON with a machine-readable code and a hint that says what to do next; missing_scope means the API token lacks a permission that only a human can grant. 4) IDs come from the list tools."
+const Instructions = "npme manages an nginx reverse proxy: hosts, access lists, networks, proxy profiles, certificates, DNS credentials and request analytics. 1) Tools that change something accept dry_run: call them with dry_run=true first and show the user the result (for hosts the nginx config diff) before the real call. 2) update tools replace the whole object: read it with the matching get tool, change the fields, send every field back. 3) Errors are JSON with a machine-readable code and a hint that says what to do next; missing_scope means the API token lacks a permission that only a human can grant. 4) IDs come from the list tools. 5) On a fleet controller the tools take instance (an ID or name from list_fleet_instances) to run on another instance; get_fleet_list and get_fleet_live ask every instance at once."
 
 const (
 	defaultRate  rate.Limit = 5
@@ -80,6 +80,9 @@ type Options struct {
 	// CORSOrigins returns the browser origins that may call /mcp cross-origin (setting mcp_cors_origins); nil or an
 	// empty list: browser mode is off and the Origin check refuses every cross-origin request.
 	CORSOrigins func(context.Context) []string
+	// FleetController reports whether this instance is a fleet controller; then the tools with a FleetDef are listed
+	// with the argument instance. nil: never.
+	FleetController func(context.Context) bool
 }
 
 // corsAllowHeaders are the request headers a listed browser origin may send to /mcp.
@@ -343,18 +346,25 @@ func skipValue(dec *json.Decoder, first json.Token) error {
 	return nil
 }
 
-// checkTools adds every tool to a throw-away server, so a tool the SDK rejects panics at startup with a clear
+// checkTools adds every tool (both definitions of a tool with a FleetDef) to a throw-away server, so a tool the SDK rejects panics at startup with a clear
 // message instead of on the first request.
 func checkTools(tools []Tool) {
 	s := mcp.NewServer(&mcp.Implementation{Name: "npme", Version: version.Version}, nil)
+	defs := make([]*mcp.Tool, 0, 2*len(tools))
 	for _, t := range tools {
+		defs = append(defs, t.Def)
+		if t.FleetDef != nil { // the definition with the argument instance (controller)
+			defs = append(defs, t.FleetDef)
+		}
+	}
+	for _, d := range defs {
 		func() {
 			defer func() {
 				if v := recover(); v != nil {
-					panic(fmt.Sprintf("mcpserver: tool %q is not valid for the MCP SDK: %v", t.Def.Name, v))
+					panic(fmt.Sprintf("mcpserver: tool %q is not valid for the MCP SDK: %v", d.Name, v))
 				}
 			}()
-			s.AddTool(t.Def, func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) { return nil, nil })
+			s.AddTool(d, func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) { return nil, nil })
 		}()
 	}
 }
@@ -522,9 +532,13 @@ func (h *handler) server(r *http.Request) *mcp.Server {
 	s := mcp.NewServer(&mcp.Implementation{Name: "npme", Title: "nginx-proxy-manager-extended", Version: version.Version},
 		// Only tools, without listChanged and logging: a stateless server cannot deliver notifications.
 		&mcp.ServerOptions{Instructions: Instructions, Capabilities: &mcp.ServerCapabilities{Tools: &mcp.ToolCapabilities{}}})
+	controller := h.o.FleetController != nil && h.o.FleetController(r.Context())
 	for _, t := range h.o.Tools {
 		if t.Scope != "" && !p.CanAny(t.Scope) {
 			continue
+		}
+		if controller && t.FleetDef != nil {
+			t.Def, t.Instance = t.FleetDef, true
 		}
 		s.AddTool(t.Def, h.toolHandler(r, p, t))
 	}

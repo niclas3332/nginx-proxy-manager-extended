@@ -13,8 +13,9 @@ import (
 )
 
 const (
-	headerActor  = "X-NPME-Fleet-Actor"
-	headerScopes = "X-NPME-Fleet-Scopes"
+	headerRequest = "X-NPME-Request"
+	headerActor   = "X-NPME-Fleet-Actor"
+	headerScopes  = "X-NPME-Fleet-Scopes"
 	// headerCache marks a cache fetch of the controller: the answer gets an ETag and If-None-Match is honoured.
 	headerCache = "X-NPME-Fleet-Cache"
 	maxActorLen = 100

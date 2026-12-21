@@ -1991,7 +1991,7 @@ export interface paths {
         put?: never;
         /**
          * Ask every instance now (with a body)
-         * @description Runs a live read operation that takes a JSON body (check-ip-blocks) on this instance and, on a controller, on every selected online instance of the same npme version in parallel (5 s per instance). The body (at most 64 KiB) goes to every instance as it is. An instance of another version is not asked: its entry has error instance_outdated. Remote instances run it with the caller's scopes on all resources; every instance checks them itself. The answer is the same as get-fleet-live.
+         * @description Runs a live read operation that takes a JSON body (check-ip-blocks) on this instance and, on a controller, on every selected online instance of the same npme version in parallel (5 s per instance). The body (at most 64 KiB) goes to every instance as it is. An instance of another version is not asked: its entry has error instance_outdated. Remote instances run it with the caller's scopes on all resources; every instance checks them itself. The answer is the same as get-fleet-live. dry_run=true checks the operation and the body and asks no instance.
          */
         post: operations["post-fleet-live"];
         delete?: never;
@@ -18738,6 +18738,8 @@ export interface operations {
             query?: {
                 /** @description all (default), local or an instance ID */
                 instance?: string;
+                /** @description Check the operation and the body without asking any instance (instances stays empty) */
+                dry_run?: boolean;
             };
             header?: never;
             path: {

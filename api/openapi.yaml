@@ -23174,7 +23174,7 @@ paths:
       tags:
         - fleet
     post:
-      description: "Runs a live read operation that takes a JSON body (check-ip-blocks) on this instance and, on a controller, on every selected online instance of the same npme version in parallel (5 s per instance). The body (at most 64 KiB) goes to every instance as it is. An instance of another version is not asked: its entry has error instance_outdated. Remote instances run it with the caller's scopes on all resources; every instance checks them itself. The answer is the same as get-fleet-live."
+      description: "Runs a live read operation that takes a JSON body (check-ip-blocks) on this instance and, on a controller, on every selected online instance of the same npme version in parallel (5 s per instance). The body (at most 64 KiB) goes to every instance as it is. An instance of another version is not asked: its entry has error instance_outdated. Remote instances run it with the caller's scopes on all resources; every instance checks them itself. The answer is the same as get-fleet-live. dry_run=true checks the operation and the body and asks no instance."
       operationId: post-fleet-live
       parameters:
         - description: "A live operation with a body: check-ip-blocks"
@@ -23193,6 +23193,13 @@ paths:
             description: all (default), local or an instance ID
             maxLength: 100
             type: string
+        - description: Check the operation and the body without asking any instance (instances stays empty)
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Check the operation and the body without asking any instance (instances stays empty)
+            type: boolean
       requestBody:
         content:
           application/json:
