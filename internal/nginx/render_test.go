@@ -2,6 +2,7 @@ package nginx
 
 import (
 	"errors"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -393,7 +394,7 @@ func TestRenderAccessLog(t *testing.T) {
 	f := mustRender(t, st, o)
 	conf := string(f["nginx.conf"])
 	mustContain(t, "nginx.conf", conf, "log_format npme_json escape=json",
-		`"fwd":"$npme_fwd","fwd_ip":"$npme_fwd_ip"}';`, `map $npme_fwd $npme_fwd_ip { cf $http_cf_connecting_ip; xff $npme_xff_last; default ""; }`,
+		`"fwd":"$npme_fwd","fwd_ip":"$npme_fwd_ip","blk":"$npme_blk","uab":"$npme_ua_hit"}';`, `map $npme_fwd $npme_fwd_ip { cf $http_cf_connecting_ip; xff $npme_xff_last; default ""; }`,
 		"access_log syslog:server=unix:/run/npme/log/access.sock,nohostname,tag=npme npme_json;",
 		"large_client_header_buffers 4 32k;", "server_names_hash_bucket_size 512;", `set $npme_host "";`)
 	if strings.Contains(conf, "access_log off") {
@@ -445,7 +446,7 @@ func TestRenderErrorLogAndBlocks(t *testing.T) {
 		"error_log syslog:server=unix:/run/npme/log/error.sock,nohostname,tag=npme_err error;",
 		"error_log syslog:server=unix:/run/npme/log/error.sock,nohostname,tag=npme_serr error;")
 
-	// blockFirst checks that the block check is the first "if" of text and is followed by return 444.
+	// blockFirst checks that the block check is the first "if" of text and is followed by the block source and return 444.
 	blockFirst := func(name, text string) {
 		t.Helper()
 		const check = "if (-f /run/npme/blocks/$remote_addr) {"
@@ -454,7 +455,7 @@ func TestRenderErrorLogAndBlocks(t *testing.T) {
 			t.Errorf("%s: block check is not the first if:\n%s", name, text)
 			return
 		}
-		if rest := strings.TrimLeft(text[i+len(check):], " \n"); !strings.HasPrefix(rest, "return 444;") {
+		if rest := strings.Join(strings.Fields(text[i+len(check):]), " "); !strings.HasPrefix(rest, "set $npme_blk scanner; return 444;") {
 			t.Errorf("%s: block check is not followed by return 444:\n%s", name, text)
 		}
 	}
@@ -469,7 +470,7 @@ func TestRenderErrorLogAndBlocks(t *testing.T) {
 	// crowdsec: the CrowdSec check comes right after the scanner check, in the same server blocks (P16b G5).
 	csAfter := func(name, text string) {
 		t.Helper()
-		const pair = "if (-f /run/npme/blocks/$remote_addr) { return 444; } if (-f /run/npme/blocks-cs/$remote_addr) { return 444; }"
+		const pair = "if (-f /run/npme/blocks/$remote_addr) { set $npme_blk scanner; return 444; } if (-f /run/npme/blocks-cs/$remote_addr) { set $npme_blk crowdsec; return 444; }"
 		if !strings.Contains(strings.Join(strings.Fields(text), " "), pair) {
 			t.Errorf("%s: the CrowdSec check does not follow the scanner check:\n%s", name, text)
 		}
@@ -805,4 +806,63 @@ func TestRenderSecurityHeaders(t *testing.T) {
 			}
 		}
 	}
+}
+
+// With the user-agent file every non-admin server answers 444 for a blocked user agent after the address checks and
+// names the block source; the admin host and the HTTPS default server have no user-agent check; every server starts
+// with an empty block source.
+func TestUABlockRender(t *testing.T) {
+	px := proxyHost(idA, "10.0.0.5")
+	admin := proxyHost(idB, "")
+	admin.Kind, admin.Proxy, admin.Domains, admin.CertificateID = hosts.KindAdmin, nil, []string{"npme.example.com"}, "cert-1"
+	st := hosts.State{Hosts: []hosts.Host{px, admin}, ReadyCerts: map[string]bool{"cert-1": true}}
+	o := opts()
+	o.AdminSocket, o.BlockDir, o.CrowdSecBlockDir = "/run/npme/admin.sock", "/run/npme/blocks", "/run/npme/blocks-cs"
+	o.BlockNetFile, o.UABlockFile, o.HTTP3 = "/run/npme/blocks-net.conf", "/run/npme/blocks-ua.conf", true
+	f := mustRender(t, st, o)
+	conf := string(f["nginx.conf"])
+	mustContain(t, "nginx.conf", conf, "include /run/npme/blocks-ua.conf;",
+		`map $uri $npme_ua_exempt { ~^/\.well-known/acme-challenge/ 1; ~^/api/deploy$ 1; ~^/api/hooks/git/ 1; ~^/api/fleet/ 1; default 0; }`,
+		`map "$npme_ua_exempt:$npme_ua_match" $npme_ua_hit { "~^0:(?<npme_uam>.+)$" $npme_uam; default ""; }`,
+		`"fwd_ip":"$npme_fwd_ip","blk":"$npme_blk","uab":"$npme_ua_hit"}';`)
+
+	flat := func(s string) string { return strings.Join(strings.Fields(s), " ") }
+	checks := "if (-f /run/npme/blocks/$remote_addr) { set $npme_blk scanner; return 444; } " +
+		"if (-f /run/npme/blocks-cs/$remote_addr) { set $npme_blk crowdsec; return 444; } " +
+		"if ($npme_block_net) { set $npme_blk $npme_block_net; return 444; } " +
+		"if ($npme_ua_hit) { set $npme_blk ua; return 444; }"
+	proxy := string(f["http/"+idA+".conf"])
+	if !strings.Contains(flat(proxy), checks) {
+		t.Errorf("proxy host lacks the block checks in order:\n%s", proxy)
+	}
+	if text := string(f["http/"+idB+".conf"]); strings.Contains(text, "npme_ua_hit") || strings.Contains(text, "return 444") {
+		t.Errorf("admin host has a block check:\n%s", text)
+	}
+	i := strings.Index(conf, "listen 8443 ssl default_server;")
+	if i < 0 || !strings.Contains(flat(conf[:i]), checks) {
+		t.Errorf("HTTP default server lacks the block checks:\n%s", conf)
+	}
+	if strings.Count(conf, "npme_blk ua;") != 1 || strings.Count(conf, "return 444;") != 4 {
+		t.Errorf("the HTTPS default server or the HTTP/3 guard has a block check:\n%s", conf)
+	}
+
+	// every HTTP server block starts with the empty block source
+	starts := regexp.MustCompile(`server \{\n\s*set \$npme_blk "";\n`)
+	for name, content := range f {
+		text := string(content)
+		if n, m := strings.Count(text, "server {"), len(starts.FindAllString(text, -1)); n != m {
+			t.Errorf("%s: %d server blocks, %d start with set $npme_blk:\n%s", name, n, m, text)
+		}
+	}
+	if n := len(starts.FindAllString(conf, -1)); n != 3 { // both default servers and the HTTP/3 guard
+		t.Errorf("nginx.conf: %d server blocks start with set $npme_blk, want 3", n)
+	}
+
+	// without the user-agent file: no map, no check, the log field stays empty
+	o.UABlockFile = ""
+	f = mustRender(t, st, o)
+	if text := all(f); strings.Contains(text, "npme_ua_match") || strings.Contains(text, "if ($npme_ua_hit)") {
+		t.Errorf("user-agent check without UABlockFile:\n%s", text)
+	}
+	mustContain(t, "nginx.conf", string(f["nginx.conf"]), `map "" $npme_ua_hit { default ""; }`)
 }

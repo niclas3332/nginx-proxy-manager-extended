@@ -1,6 +1,7 @@
 # host {{.ID}} (site)
 {{- template "previewmaps" .}}
 server {
+    set $npme_blk "";
 {{- range .Listens}}
     listen {{.}};
 {{- end}}

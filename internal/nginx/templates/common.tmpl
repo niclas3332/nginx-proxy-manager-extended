@@ -98,16 +98,25 @@ map ${{.Var}} ${{.RootVar}} {
 {{define "guards"}}
 {{- if .BlockDir}}
     if (-f {{.BlockDir}}/$remote_addr) {
+        set $npme_blk scanner;
         return 444;
     }
 {{- end}}
 {{- with .CrowdSecBlockDir}}
     if (-f {{.}}/$remote_addr) {
+        set $npme_blk crowdsec;
         return 444;
     }
 {{- end}}
 {{- if .BlockNet}}
     if ($npme_block_net) {
+        set $npme_blk $npme_block_net;
+        return 444;
+    }
+{{- end}}
+{{- if .UABlock}}
+    if ($npme_ua_hit) {
+        set $npme_blk ua;
         return 444;
     }
 {{- end}}

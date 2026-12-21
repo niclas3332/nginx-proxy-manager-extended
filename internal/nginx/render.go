@@ -59,6 +59,11 @@ type Options struct {
 	// BlockNetFile is the absolute path of the range file (geo $npme_block_net, written by npme before nginx starts),
 	// included in http{}; a request from a blocked range is closed with 444 like a marker file. "" = no range check.
 	BlockNetFile string
+	// UABlockFile is the absolute path of the user-agent file (map $http_user_agent $npme_ua_match, written by npme
+	// before nginx starts), included in http{}: every server except the admin host and the HTTPS default server closes a
+	// request of a blocked user agent with 444 (not on the ACME, deploy, git webhook and fleet paths). "" = no
+	// user-agent check.
+	UABlockFile string
 	// CaptchaDir is the absolute directory of the CrowdSec captcha marker files: a request from an address with a file
 	// <CaptchaDir>/<$remote_addr> is answered by the captcha page from CaptchaSocket (proxy, site and app hosts).
 	// "" = no captcha check. CaptchaSocket is required with CaptchaDir.
@@ -98,7 +103,7 @@ var (
 
 // Validate checks the options as Render does. GenDir must be set (any absolute path of a generation).
 func (o Options) Validate() error {
-	for name, p := range map[string]string{"GenDir": o.GenDir, "RunDir": o.RunDir, "CertsDir": o.CertsDir, "ACMEWebroot": o.ACMEWebroot, "StreamModule": o.StreamModule, "MimeTypes": o.MimeTypes, "AdminSocket": o.AdminSocket, "StatusSocket": o.StatusSocket, "SitesDir": o.SitesDir, "DeploySocket": o.DeploySocket, "FleetSocket": o.FleetSocket, "AppsDir": o.AppsDir, "AppMarkerDir": o.AppMarkerDir, "AccessLogSocket": o.AccessLogSocket, "ErrorLogSocket": o.ErrorLogSocket, "BlockDir": o.BlockDir, "CrowdSecBlockDir": o.CrowdSecBlockDir, "BlockNetFile": o.BlockNetFile, "CaptchaDir": o.CaptchaDir, "CaptchaSocket": o.CaptchaSocket, "AppSecSocket": o.AppSecSocket} {
+	for name, p := range map[string]string{"GenDir": o.GenDir, "RunDir": o.RunDir, "CertsDir": o.CertsDir, "ACMEWebroot": o.ACMEWebroot, "StreamModule": o.StreamModule, "MimeTypes": o.MimeTypes, "AdminSocket": o.AdminSocket, "StatusSocket": o.StatusSocket, "SitesDir": o.SitesDir, "DeploySocket": o.DeploySocket, "FleetSocket": o.FleetSocket, "AppsDir": o.AppsDir, "AppMarkerDir": o.AppMarkerDir, "AccessLogSocket": o.AccessLogSocket, "ErrorLogSocket": o.ErrorLogSocket, "BlockDir": o.BlockDir, "CrowdSecBlockDir": o.CrowdSecBlockDir, "BlockNetFile": o.BlockNetFile, "UABlockFile": o.UABlockFile, "CaptchaDir": o.CaptchaDir, "CaptchaSocket": o.CaptchaSocket, "AppSecSocket": o.AppSecSocket} {
 		if p != "" && !pathOptRe.MatchString(p) {
 			return fmt.Errorf("nginx options: %s contains characters that are not allowed in a config path", name)
 		}
@@ -139,7 +144,7 @@ func (o Options) Validate() error {
 	if o.CrowdSecBlockDir != "" && !filepath.IsAbs(o.CrowdSecBlockDir) {
 		return errors.New("nginx options: CrowdSecBlockDir must be an absolute path")
 	}
-	for name, p := range map[string]string{"BlockNetFile": o.BlockNetFile, "CaptchaDir": o.CaptchaDir, "CaptchaSocket": o.CaptchaSocket, "AppSecSocket": o.AppSecSocket} {
+	for name, p := range map[string]string{"BlockNetFile": o.BlockNetFile, "UABlockFile": o.UABlockFile, "CaptchaDir": o.CaptchaDir, "CaptchaSocket": o.CaptchaSocket, "AppSecSocket": o.AppSecSocket} {
 		if p != "" && !filepath.IsAbs(p) {
 			return fmt.Errorf("nginx options: %s must be an absolute path", name)
 		}
@@ -243,6 +248,7 @@ type serverView struct {
 	BlockDir         string // "" = no block check (admin host)
 	CrowdSecBlockDir string // "" = no CrowdSec check (admin host)
 	BlockNet         bool   // check $npme_block_net (not on the admin host)
+	UABlock          bool   // check $npme_ua_hit (not on the admin host)
 	// CaptchaDir and CaptchaSocket: the CrowdSec captcha check and its location (proxy, site and app hosts).
 	CaptchaDir, CaptchaSocket string
 	// AppSec is the AppSec socket for a host with CrowdSecAppSec: auth_request to location = /.npme-appsec.
@@ -492,6 +498,7 @@ func (r *renderer) renderHost(h hosts.Host) error {
 	}
 	if h.Kind != hosts.KindAdmin { // a blocked owner must still reach the admin host to unblock
 		v.BlockDir, v.CrowdSecBlockDir, v.BlockNet = r.o.BlockDir, r.o.CrowdSecBlockDir, r.o.BlockNetFile != ""
+		v.UABlock = r.o.UABlockFile != ""
 	}
 	if h.Kind == hosts.KindProxy || h.Kind == hosts.KindSite || h.Kind == hosts.KindApp {
 		v.CaptchaDir, v.CaptchaSocket = r.o.CaptchaDir, r.o.CaptchaSocket

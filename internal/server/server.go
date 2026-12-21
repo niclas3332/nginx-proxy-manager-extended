@@ -64,6 +64,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/sso"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/tlsself"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/uablock"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/uptime"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/version"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/webui"
@@ -202,6 +203,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	csBlockDir := filepath.Join(runDir, "blocks-cs") // CrowdSec marker files; the scanner removes files it does not own
 	// P18 g3a: range blocks (geo file, an nginx reload), CrowdSec captcha markers and the captcha and AppSec sockets
 	blockNetFile := filepath.Join(runDir, "blocks-net.conf")
+	uaBlockFile := filepath.Join(runDir, "blocks-ua.conf") // F6: blocked user agents (map file, an nginx reload)
 	captchaDir := filepath.Join(runDir, "blocks-captcha")
 	captchaSocket := filepath.Join(runDir, "captcha", "captcha.sock")
 	appsecSocket := filepath.Join(runDir, "appsec", "appsec.sock")
@@ -271,7 +273,28 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	var (
 		ctl     *nginx.Controller // nil with NPME_NGINX=off
 		applier proxy.Applier
+		uaFile  *uablock.File // nil with NPME_NGINX=off or when the file cannot be written (no user-agent check)
 	)
+	// Blocked user agents (F6): the scanner hands the effective patterns to the file; it is written (empty) here, again
+	// with the patterns before nginx starts, then with a reload at most every 2 s after a change. A file that cannot be
+	// written leaves the user-agent check out of the config, so nginx still starts.
+	if cfg.Nginx {
+		uaFile = uablock.New(uaBlockFile, func() error {
+			if ctl == nil || ctl.Supervisor == nil {
+				return nil
+			}
+			if err := ctl.Supervisor.Reload(); err != nil && !errors.Is(err, nginx.ErrNotRunning) {
+				return err
+			}
+			return nil
+		}, log)
+		if err := uaFile.Load(); err != nil {
+			log.Error("blocked user agents: the user-agent file cannot be written (check NPME_RUN_DIR); user agents are not refused", "file", uaBlockFile, "error", err)
+			uaFile = nil
+		} else {
+			opts.UABlockFile = uaBlockFile
+		}
+	}
 	if cfg.Nginx {
 		mgr := nginx.NewManager(nginxDir, &nginx.ExecTester{Bin: cfg.NginxBin, RunDir: runDir})
 		ctl = &nginx.Controller{Manager: mgr, Supervisor: nginx.NewSupervisor(cfg.NginxBin, runDir, mgr.CurrentConf, log), Options: opts}
@@ -409,6 +432,9 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	} else if len(list) > 0 {
 		scan.SetSharedAllow(list)
 	}
+	if uaFile != nil {
+		scan.SetOnUserAgents(uaFile.Set) // Load and every later change hand the effective patterns to the file
+	}
 	if err := scan.Load(ctx); errors.Is(err, scanner.ErrBlockDir) {
 		log.Error("scanner: blocks are not applied (check NPME_RUN_DIR)", "dir", blockDir, "error", err)
 	} else if err != nil {
@@ -426,6 +452,12 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		// the scanner's and CrowdSec's ranges of this start, before nginx reads the file
 		if err := blockNets.Flush(); err != nil {
 			log.Error("range blocks: the range file cannot be written (check NPME_RUN_DIR)", "file", blockNetFile, "error", err)
+		}
+	}
+	if uaFile != nil {
+		// the patterns of this start, before nginx reads the file
+		if err := uaFile.Flush(); err != nil {
+			log.Error("blocked user agents: the user-agent file cannot be written (check NPME_RUN_DIR)", "file", uaBlockFile, "error", err)
 		}
 	}
 	scan.SetOnSettingsSaved(csSvc.Nudge) // an allow-list change lifts CrowdSec blocks at once (non-blocking send)
@@ -662,6 +694,9 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	if blockNets != nil {
 		bg.Go(func() { blockNets.Run(bgCtx) }) // range file writes and reloads, every 10 s at most
 	}
+	if uaFile != nil {
+		bg.Go(func() { uaFile.Run(bgCtx) }) // user-agent file writes and reloads, every 2 s at most
+	}
 	storeWG.Go(func() { accessLogFile.Run(storeCtx) }) // after the access log reader: the queued lines are written out
 	anWG.Go(func() { an.Run(anCtx) })
 	storeWG.Go(func() { errs.RunStore(storeCtx) })
@@ -705,7 +740,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 			})
 		}
 		prepareNginxUser(runDir, nginxDir, certsDir, acmeDir, []string{accessLogSocket, errorLogSocket},
-			[]string{blockDir, csBlockDir, captchaDir, appMarkerDir}, []string{blockNetFile}, log)
+			[]string{blockDir, csBlockDir, captchaDir, appMarkerDir}, []string{blockNetFile, uaBlockFile}, log)
 		applyErr := startNginx(ctx, bgCtx, &bg, svc, ctl, log)
 		if ctx.Err() == nil {
 			// the first apply after a restore tells the Backups page whether nginx took the restored config (Ruling I-1)

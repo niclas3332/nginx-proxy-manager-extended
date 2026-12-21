@@ -39,6 +39,7 @@
 {{- end -}}
 # host {{.ID}} (proxy)
 server {
+    set $npme_blk "";
 {{- range .Listens}}
     listen {{.}};
 {{- end}}

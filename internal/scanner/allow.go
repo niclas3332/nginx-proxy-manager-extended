@@ -103,7 +103,7 @@ func (s *Service) SetSharedAllow(cidrs []string) {
 	}
 	s.shared = slices.Clone(cidrs)
 	c := s.cfg.Load()
-	s.cfg.Store(s.buildLocked(c.set, c.invalid))
+	s.storeLocked(s.buildLocked(c.set, c.invalid))
 	s.cfgMu.Unlock()
 	s.signalRecheck()
 	s.settingsSaved() // CrowdSec re-applies the never-block set
@@ -175,7 +175,7 @@ func (s *Service) AddAllowWith(ctx context.Context, actor authz.Principal, ip, c
 			s.cfgMu.Unlock()
 			return "", false, 0, err
 		}
-		s.cfg.Store(s.buildLocked(set, false))
+		s.storeLocked(s.buildLocked(set, false))
 	}
 	s.cfgMu.Unlock()
 	if added {
@@ -237,7 +237,7 @@ func (s *Service) RemoveAllow(ctx context.Context, actor authz.Principal, ip, ci
 		s.cfgMu.Unlock()
 		return err
 	}
-	s.cfg.Store(s.buildLocked(set, false))
+	s.storeLocked(s.buildLocked(set, false))
 	s.cfgMu.Unlock()
 	s.settingsSaved()
 	s.record(ctx, actor, ip, "scanner.allow_removed", "scanner_settings", "", map[string]any{"cidr": canonical, "fleet": false})
@@ -288,7 +288,7 @@ func (s *Service) MergeAllow(ctx context.Context, actor authz.Principal, ip stri
 		s.cfgMu.Unlock()
 		return nil, err
 	}
-	s.cfg.Store(s.buildLocked(set, false))
+	s.storeLocked(s.buildLocked(set, false))
 	s.cfgMu.Unlock()
 	s.signalRecheck()
 	s.settingsSaved()

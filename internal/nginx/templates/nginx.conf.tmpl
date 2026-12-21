@@ -50,7 +50,7 @@ http {
     variables_hash_max_size 4096;
     server_names_hash_bucket_size 512;
     large_client_header_buffers 4 32k;
-    log_format npme_json escape=json '{"msec":"$msec","host_id":"$npme_host","host":"$host","method":"$request_method","uri":"$request_uri","status":"$status","proto":"$server_protocol","bytes_sent":"$bytes_sent","request_length":"$request_length","request_time":"$request_time","upstream_time":"$upstream_response_time","upstream_addr":"$upstream_addr","upstream_status":"$upstream_status","remote_addr":"$remote_addr","realip_remote_addr":"$realip_remote_addr","ua":"$http_user_agent","referer":"$http_referer","tls":"$ssl_protocol","cache":"$upstream_cache_status","request_id":"$request_id","pid":"$pid","connection":"$connection","cf_ray":"$http_cf_ray","cf_country":"$http_cf_ipcountry","trusted_proxy":"$npme_trusted_proxy","ctype":"$sent_http_content_type","fwd":"$npme_fwd","fwd_ip":"$npme_fwd_ip"}';
+    log_format npme_json escape=json '{"msec":"$msec","host_id":"$npme_host","host":"$host","method":"$request_method","uri":"$request_uri","status":"$status","proto":"$server_protocol","bytes_sent":"$bytes_sent","request_length":"$request_length","request_time":"$request_time","upstream_time":"$upstream_response_time","upstream_addr":"$upstream_addr","upstream_status":"$upstream_status","remote_addr":"$remote_addr","realip_remote_addr":"$realip_remote_addr","ua":"$http_user_agent","referer":"$http_referer","tls":"$ssl_protocol","cache":"$upstream_cache_status","request_id":"$request_id","pid":"$pid","connection":"$connection","cf_ray":"$http_cf_ray","cf_country":"$http_cf_ipcountry","trusted_proxy":"$npme_trusted_proxy","ctype":"$sent_http_content_type","fwd":"$npme_fwd","fwd_ip":"$npme_fwd_ip","blk":"$npme_blk","uab":"$npme_ua_hit"}';
 {{- if .AccessLogSocket}}
     access_log syslog:server=unix:{{.AccessLogSocket}},nohostname,tag=npme npme_json;
 {{- else}}
@@ -135,11 +135,24 @@ http {
 {{- end}}
 {{- if .BlockNetFile}}
 
-    # blocked address ranges (scanner and CrowdSec): $npme_block_net is 1 for a blocked client
+    # blocked address ranges: $npme_block_net is the source (scanner or crowdsec) of the range of a blocked client
     include {{.BlockNetFile}};
+{{- end}}
+{{- if .UABlockFile}}
+
+    # blocked user agents: $npme_ua_match is the first blocked pattern the User-Agent contains; $npme_ua_hit is that
+    # pattern except on the paths that must always answer (ACME challenges, deploy endpoint, git webhooks, fleet)
+    include {{.UABlockFile}};
+    map $uri $npme_ua_exempt { ~^/\.well-known/acme-challenge/ 1; ~^/api/deploy$ 1; ~^/api/hooks/git/ 1; ~^/api/fleet/ 1; default 0; }
+    map "$npme_ua_exempt:$npme_ua_match" $npme_ua_hit { "~^0:(?<npme_uam>.+)$" $npme_uam; default ""; }
+{{- else}}
+
+    # no user-agent check: the access log field uab stays empty
+    map "" $npme_ua_hit { default ""; }
 {{- end}}
 
     server {
+        set $npme_blk "";
         listen {{.HTTPPort}} default_server;
 {{- if .IPv6}}
         listen [::]:{{.HTTPPort}} default_server;
@@ -148,16 +161,25 @@ http {
         set $npme_host "";
 {{- if .BlockDir}}
         if (-f {{.BlockDir}}/$remote_addr) {
+            set $npme_blk scanner;
             return 444;
         }
 {{- end}}
 {{- with .CrowdSecBlockDir}}
         if (-f {{.}}/$remote_addr) {
+            set $npme_blk crowdsec;
             return 444;
         }
 {{- end}}
 {{- if .BlockNetFile}}
         if ($npme_block_net) {
+            set $npme_blk $npme_block_net;
+            return 444;
+        }
+{{- end}}
+{{- if .UABlockFile}}
+        if ($npme_ua_hit) {
+            set $npme_blk ua;
             return 444;
         }
 {{- end}}
@@ -169,6 +191,7 @@ http {
     }
 
     server {
+        set $npme_blk "";
         listen {{.HTTPSPort}} ssl default_server;
 {{- if .IPv6}}
         listen [::]:{{.HTTPSPort}} ssl default_server;
@@ -193,6 +216,7 @@ http {
     # nginx would pick a wildcard QUIC host or the default server; 421 makes the browser retry over its own TCP
     # connection. A QUIC handshake for these names is rejected, so the browser uses TCP.
     server {
+        set $npme_blk "";
         listen {{.HTTPSPort}} quic;
 {{- if .IPv6}}
         listen [::]:{{.HTTPSPort}} quic;

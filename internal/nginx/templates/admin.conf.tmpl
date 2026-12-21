@@ -1,5 +1,6 @@
 # host {{.ID}} (admin)
 server {
+    set $npme_blk "";
 {{- range .Listens}}
     listen {{.}};
 {{- end}}

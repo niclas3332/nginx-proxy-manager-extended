@@ -388,7 +388,7 @@ func (s *Service) SetFleetRulesFrom(r *Rules, controller string) {
 		s.fleetController = ""
 	}
 	c := s.cfg.Load()
-	s.cfg.Store(s.buildLocked(c.set, c.invalid))
+	s.storeLocked(s.buildLocked(c.set, c.invalid))
 	s.cfgMu.Unlock()
 	s.signalRecheck()
 	s.settingsSaved()
@@ -476,7 +476,7 @@ func (s *Service) SetRuleOverrides(ctx context.Context, actor authz.Principal, i
 	}
 	s.off = list
 	c := s.cfg.Load()
-	s.cfg.Store(s.buildLocked(c.set, c.invalid))
+	s.storeLocked(s.buildLocked(c.set, c.invalid))
 	s.cfgMu.Unlock()
 	s.record(ctx, actor, ip, "scanner.rule_overrides_updated", "scanner_settings", "", map[string]any{"off": list})
 	return nil
@@ -494,7 +494,7 @@ func (s *Service) ClearRuleOverrides(ctx context.Context) error {
 	}
 	s.off = []string{}
 	c := s.cfg.Load()
-	s.cfg.Store(s.buildLocked(c.set, c.invalid))
+	s.storeLocked(s.buildLocked(c.set, c.invalid))
 	return nil
 }
 

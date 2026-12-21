@@ -125,6 +125,10 @@ type Service struct {
 	fleet           *Rules
 	fleetController string
 	off             []string
+	// onUA gets the effective user-agent patterns (SetOnUserAgents); uaSent is the list it got last (nil = none yet).
+	// Guarded by cfgMu.
+	onUA   func(patterns []string)
+	uaSent []string
 
 	// opMu serializes every change of a block (database row, in-memory entry and marker files) and the file sync.
 	opMu sync.Mutex
@@ -234,7 +238,7 @@ func (s *Service) Load(ctx context.Context) error {
 	s.cfgMu.Lock()
 	s.off = off
 	c := s.buildLocked(set, invalid)
-	s.cfg.Store(c)
+	s.storeLocked(c)
 	s.cfgMu.Unlock()
 
 	s.opMu.Lock()
@@ -323,7 +327,7 @@ func (s *Service) SetHosts(st hosts.State) {
 	s.cfgMu.Lock()
 	s.state = st
 	c := s.cfg.Load()
-	s.cfg.Store(s.buildLocked(c.set, c.invalid))
+	s.storeLocked(s.buildLocked(c.set, c.invalid))
 	s.cfgMu.Unlock()
 	s.signalRecheck()
 }
@@ -927,7 +931,7 @@ func (s *Service) UpdateSettings(ctx context.Context, actor authz.Principal, ip 
 		s.cfgMu.Unlock()
 		return Settings{}, err
 	}
-	s.cfg.Store(s.buildLocked(in, false))
+	s.storeLocked(s.buildLocked(in, false))
 	s.cfgMu.Unlock()
 	s.signalRecheck()
 	s.settingsSaved()
