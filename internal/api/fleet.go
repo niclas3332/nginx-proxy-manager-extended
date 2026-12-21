@@ -53,6 +53,7 @@ type fleetManagedBody struct {
 	Duty              bool            `json:"duty" doc:"This instance sends the controller-offline alert"`
 	OnlySelfCut       bool            `json:"only_self_cut"`
 	Peers             []fleetPeerBody `json:"peers"`
+	ControllerAddr    string          `json:"controller_addr" doc:"The controller's address as this instance saw it at the last connection; never blocked here. Empty when unknown"`
 }
 
 type fleetOutput struct {
@@ -66,7 +67,13 @@ type fleetOutput struct {
 }
 
 type fleetController struct {
-	Instances []fleetInstanceBody `json:"instances"`
+	Instances           []fleetInstanceBody       `json:"instances"`
+	ControllerAddresses []fleetControllerAddrBody `json:"controller_addresses" doc:"The addresses the instances see this controller connect from, with how many instances report each"`
+}
+
+type fleetControllerAddrBody struct {
+	Addr      string `json:"addr"`
+	Instances int    `json:"instances" doc:"How many instances report this address"`
 }
 
 type updateFleetSettingsInput struct {
@@ -297,9 +304,13 @@ func registerFleet(h huma.API, d Deps) {
 		out := &fleetOutput{}
 		out.Body.Role, out.Body.Name, out.Body.Settings = ov.Role, s.Name(ctx), fleetSettingsOut(ov.Settings)
 		if ov.Controller != nil {
-			c := &fleetController{Instances: make([]fleetInstanceBody, 0, len(ov.Controller.Instances))}
+			c := &fleetController{Instances: make([]fleetInstanceBody, 0, len(ov.Controller.Instances)),
+				ControllerAddresses: make([]fleetControllerAddrBody, 0, len(ov.Controller.ControllerAddresses))}
 			for _, st := range ov.Controller.Instances {
 				c.Instances = append(c.Instances, fleetInstance(st))
+			}
+			for _, a := range ov.Controller.ControllerAddresses {
+				c.ControllerAddresses = append(c.ControllerAddresses, fleetControllerAddrBody{Addr: a.Addr, Instances: a.Instances})
 			}
 			out.Body.Controller = c
 		}
@@ -307,7 +318,7 @@ func registerFleet(h huma.API, d Deps) {
 			mb := &fleetManagedBody{
 				ControllerName: m.ControllerName, ControllerFP: m.ControllerFP, Connected: m.Connected, Since: m.Since,
 				LastSeen: timePtr(m.LastSeen), Preset: m.Preset, ControllerOffline: m.Offline, Duty: m.Duty,
-				OnlySelfCut: m.OnlySelfCut, Peers: []fleetPeerBody{},
+				OnlySelfCut: m.OnlySelfCut, Peers: []fleetPeerBody{}, ControllerAddr: m.ControllerAddr,
 			}
 			for _, p := range m.Peers {
 				mb.Peers = append(mb.Peers, fleetPeerBody{Name: p.Name, Alive: p.Alive, Priority: p.Priority, LastSeen: timePtr(p.LastHeard)})

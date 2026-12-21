@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/netip"
 	"slices"
+	"sync"
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
 	fleetstore "github.com/niclas3332/nginx-proxy-manager-extended/internal/fleet/store"
@@ -25,42 +26,94 @@ const (
 
 	allowListKey = "fleet.allow_list"
 	allowCopyKey = "fleet.allow_list_copy"
+	// autoAddrsKey holds the controller's automatic fleet addresses ({"addrs":[…]}).
+	autoAddrsKey = "fleet.auto_addrs"
+	// controllerAddrKey holds the controller's address as a managed instance saw it at the last connect ({"addr":"…"}).
+	controllerAddrKey = "fleet.controller_addr"
+	// maxAutoAddrs bounds the automatic fleet addresses (instances × (peer + 16 URL addresses)).
+	maxAutoAddrs = 4096
 )
 
 // allowDoc is kv fleet.allow_list on the controller.
 type allowDoc struct {
 	CIDRs []string `json:"cidrs"`
+	Hosts []string `json:"hosts"`
 }
 
 // allowCopyDoc is kv fleet.allow_list_copy on a managed instance.
 type allowCopyDoc struct {
 	CIDRs      []string `json:"cidrs"`
+	Hosts      []string `json:"hosts"`
+	Auto       []string `json:"auto"`
 	Hash       string   `json:"hash"`
 	Controller string   `json:"controller"`
 }
 
-// SharedAllow is the fleet allow list of the controller (canonical entries, at most 100).
+// SharedAllow is the fleet allow list of the controller (canonical entries, at most 100; hostnames at most 20) with
+// the controller's automatic fleet addresses (Ruling R2: the instances never ban each other).
 type SharedAllow struct {
 	CIDRs []string `json:"cidrs"`
+	Hosts []string `json:"hosts"`
+	Auto  []string `json:"auto"`
 	Hash  string   `json:"hash"`
 }
 
 func (a SharedAllow) hash(key []byte) string { a.Hash = ""; return hashKeyed(key, a) }
 
-func readAllowList(ctx context.Context, repo *fleetstore.Repo) ([]string, error) {
+// AllowLists are the fleet entries of the scanner allow list that apply on this instance.
+type AllowLists struct {
+	CIDRs, Hosts, Auto []string
+}
+
+// empty reports whether the lists widen nothing.
+func (l AllowLists) empty() bool { return len(l.CIDRs)+len(l.Hosts)+len(l.Auto) == 0 }
+
+func readAllowDoc(ctx context.Context, repo *fleetstore.Repo) (allowDoc, error) {
 	var d allowDoc
 	if _, err := repo.GetJSON(ctx, allowListKey, &d); err != nil {
+		return allowDoc{}, err
+	}
+	return d, nil
+}
+
+func readAllowList(ctx context.Context, repo *fleetstore.Repo) ([]string, error) {
+	d, err := readAllowDoc(ctx, repo)
+	return d.CIDRs, err
+}
+
+// readAutoAddrs returns the controller's automatic fleet addresses (kv fleet.auto_addrs).
+func readAutoAddrs(ctx context.Context, repo *fleetstore.Repo) ([]string, error) {
+	var d struct {
+		Addrs []string `json:"addrs"`
+	}
+	if _, err := repo.GetJSON(ctx, autoAddrsKey, &d); err != nil {
 		return nil, err
 	}
-	return d.CIDRs, nil
+	return d.Addrs, nil
+}
+
+// ControllerAddr returns the controller's address as this managed instance saw it at the last connect (kv
+// fleet.controller_addr); empty when unknown or on a read error.
+func ControllerAddr(ctx context.Context, repo *fleetstore.Repo) string {
+	if repo == nil {
+		return ""
+	}
+	var d struct {
+		Addr string `json:"addr"`
+	}
+	if _, err := repo.GetJSON(ctx, controllerAddrKey, &d); err != nil {
+		return ""
+	}
+	return d.Addr
 }
 
 // errAllowUndecodable: the stored fleet allow list or its copy is not valid JSON.
 var errAllowUndecodable = errors.New("fleet: the stored allow list cannot be decoded")
 
-// allowFor returns the allow-list entries that apply in role: the fleet list on a controller, the copy on a managed
-// instance, none otherwise. A stored value that cannot be decoded is errAllowUndecodable.
-func allowFor(ctx context.Context, repo *fleetstore.Repo, role string) ([]string, error) {
+// allowFor returns the allow-list entries that apply in role: the fleet list (with the automatic addresses) on a
+// controller, the copy on a managed instance, none otherwise. A stored value that cannot be decoded is
+// errAllowUndecodable.
+func allowFor(ctx context.Context, repo *fleetstore.Repo, role string) (AllowLists, error) {
 	key := ""
 	switch role {
 	case RoleController:
@@ -68,27 +121,63 @@ func allowFor(ctx context.Context, repo *fleetstore.Repo, role string) ([]string
 	case RoleManaged:
 		key = allowCopyKey
 	default:
-		return nil, nil
+		return AllowLists{}, nil
 	}
 	var d allowCopyDoc // also decodes allowDoc
 	ok, err := repo.GetJSON(ctx, key, &d)
 	if ok && err != nil {
-		return nil, fmt.Errorf("%w: %w", errAllowUndecodable, err)
+		return AllowLists{}, fmt.Errorf("%w: %w", errAllowUndecodable, err)
 	}
 	if err != nil {
-		return nil, err
+		return AllowLists{}, err
 	}
-	return d.CIDRs, nil
+	l := AllowLists{CIDRs: d.CIDRs, Hosts: d.Hosts, Auto: d.Auto}
+	if role == RoleController {
+		if l.Auto, err = readAutoAddrs(ctx, repo); err != nil {
+			return AllowLists{}, err
+		}
+	}
+	return l, nil
 }
 
 // AllowAtStart returns the fleet entries of the scanner allow list for the start (before scanner.Load): the fleet list
-// on a controller, the copy on a managed instance, nil with role off.
-func AllowAtStart(ctx context.Context, repo *fleetstore.Repo) ([]string, error) {
+// and the automatic addresses on a controller, the copy on a managed instance, none with role off.
+func AllowAtStart(ctx context.Context, repo *fleetstore.Repo) (AllowLists, error) {
 	role, err := repo.Role(ctx)
 	if err != nil {
-		return nil, err
+		return AllowLists{}, err
 	}
 	return allowFor(ctx, repo, role)
+}
+
+// AutoAtStart returns the automatic fleet addresses for the start (before scanner.Load): the controller's own list on a
+// controller; on a managed instance the copy's list with the controller address this instance saw (kv
+// fleet.controller_addr), which applies whatever the controller's rights are. A read error gives what could be read.
+func AutoAtStart(ctx context.Context, repo *fleetstore.Repo) []string {
+	role, err := repo.Role(ctx)
+	if err != nil {
+		return nil
+	}
+	l, _ := allowFor(ctx, repo, role)
+	out := slices.Clone(l.Auto)
+	if role == RoleManaged {
+		out = UnionAddrs(out, []string{ControllerAddr(ctx, repo)})
+	}
+	return out
+}
+
+// UnionAddrs returns the distinct non-empty entries of the lists, sorted.
+func UnionAddrs(lists ...[]string) []string {
+	var out []string
+	for _, l := range lists {
+		for _, v := range l {
+			if v != "" && !slices.Contains(out, v) {
+				out = append(out, v)
+			}
+		}
+	}
+	slices.Sort(out)
+	return out
 }
 
 // KeepAllow moves the fleet entries of the allow list (the fleet list or the copy) into the local allow_cidrs with
@@ -134,6 +223,33 @@ func KeepAllow(ctx context.Context, list []string, merge func(ctx context.Contex
 	return dropped, nil
 }
 
+// KeepAllowHosts moves the hostname entries of the fleet allow list (the fleet list or the copy) into the local
+// allow_hosts (scanner.MergeAllowHosts) before the fleet state is reset: names up to 20 are kept, the rest is dropped,
+// logged and returned. The automatic fleet addresses are never kept.
+func KeepAllowHosts(ctx context.Context, names []string, merge func(ctx context.Context, names []string) ([]string, error), log *slog.Logger) ([]string, error) {
+	if log == nil {
+		log = slog.Default()
+	}
+	if len(names) == 0 {
+		return nil, nil
+	}
+	if merge == nil {
+		log.Warn("fleet: the fleet allow list hostnames are not kept (no scanner)", "count", len(names))
+		return nil, nil
+	}
+	dropped, err := merge(ctx, names)
+	if err != nil {
+		log.Error("fleet: the fleet allow list hostnames could not be moved into the local allow list; they no longer apply",
+			"count", len(names), "error", err)
+		return nil, err
+	}
+	if len(dropped) > 0 {
+		log.Warn("fleet: the local allow list holds at most 20 hostnames; these fleet hostnames were dropped",
+			"count", len(dropped), "hostnames", dropped)
+	}
+	return dropped, nil
+}
+
 // ---- controller ----
 
 // allow returns the fleet allow list when its share choice includes the instance (always with an empty list, so the
@@ -143,11 +259,15 @@ func (s *shareSource) allow(ctx context.Context, instanceID string, rows map[str
 	if repo == nil || !SharedWith(rows[AllowListObject], KindAllowList, instanceID) {
 		return nil, nil
 	}
-	list, err := readAllowList(ctx, repo)
+	d, err := readAllowDoc(ctx, repo)
 	if err != nil {
 		return nil, err
 	}
-	sa := &SharedAllow{CIDRs: orEmpty(list)}
+	auto, err := readAutoAddrs(ctx, repo)
+	if err != nil {
+		return nil, err
+	}
+	sa := &SharedAllow{CIDRs: orEmpty(d.CIDRs), Hosts: orEmpty(d.Hosts), Auto: orEmpty(auto)}
 	sa.Hash = sa.hash(s.notify.hashKey)
 	return sa, nil
 }
@@ -217,11 +337,15 @@ func (s *Service) addFleetAllowLocked(ctx context.Context, canonical string, dry
 	if dry {
 		return true, nil
 	}
-	list = append(slices.Clone(list), canonical)
-	if err := s.o.Repo.PutJSON(ctx, allowListKey, allowDoc{CIDRs: list}); err != nil {
+	d, err := readAllowDoc(ctx, s.o.Repo)
+	if err != nil {
 		return false, err
 	}
-	s.allowChanged(list)
+	d.CIDRs = append(slices.Clone(list), canonical)
+	if err := s.o.Repo.PutJSON(ctx, allowListKey, d); err != nil {
+		return false, err
+	}
+	s.allowChanged(d)
 	return true, nil
 }
 
@@ -249,12 +373,90 @@ func (s *Service) RemoveFleetAllow(ctx context.Context, actor authz.Principal, c
 	if dry {
 		return nil
 	}
-	list = slices.Delete(slices.Clone(list), i, i+1)
-	if err := s.o.Repo.PutJSON(ctx, allowListKey, allowDoc{CIDRs: list}); err != nil {
+	d, err := readAllowDoc(ctx, s.o.Repo)
+	if err != nil {
+		return err
+	}
+	d.CIDRs = slices.Delete(slices.Clone(list), i, i+1)
+	if err := s.o.Repo.PutJSON(ctx, allowListKey, d); err != nil {
 		return err
 	}
 	s.allowAudit(ctx, actor, "scanner.allow_removed", map[string]any{"cidr": canonical, "fleet": true})
-	s.allowChanged(list)
+	s.allowChanged(d)
+	return nil
+}
+
+// FleetAllowHosts returns the hostname entries of the fleet allow list of this controller (empty on other roles).
+func (s *Service) FleetAllowHosts(ctx context.Context) ([]string, error) {
+	d, err := readAllowDoc(ctx, s.o.Repo)
+	return d.Hosts, err
+}
+
+// AddFleetAllowHost adds a hostname to the fleet allow list (controller role only, else ErrWrongRole; at most 20
+// hostnames, more is a *hosts.ValidationError). added is false when it is already in the list. It applies here at once
+// (OnAllowHostsChanged; the scanner resolves it) and on the instances it is shared with at the next sync, where they
+// resolve it themselves. Audited as scanner.allow_added {hostname, fleet: true} when added.
+func (s *Service) AddFleetAllowHost(ctx context.Context, actor authz.Principal, name string, dry bool) (canonical string, added bool, err error) {
+	canonical, err = scanner.AllowHost(name)
+	if err != nil {
+		return "", false, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, err := s.needController(ctx); err != nil {
+		return "", false, err
+	}
+	d, err := readAllowDoc(ctx, s.o.Repo)
+	if err != nil {
+		return "", false, err
+	}
+	if slices.Contains(d.Hosts, canonical) {
+		return canonical, false, nil
+	}
+	if len(d.Hosts) >= scanner.MaxAllowHosts {
+		return "", false, &hosts.ValidationError{Field: "hostname", Reason: fmt.Sprintf("the fleet allow list holds at most %d hostnames", scanner.MaxAllowHosts)}
+	}
+	if dry {
+		return canonical, true, nil
+	}
+	d.Hosts = append(slices.Clone(d.Hosts), canonical)
+	if err := s.o.Repo.PutJSON(ctx, allowListKey, d); err != nil {
+		return "", false, err
+	}
+	s.allowAudit(ctx, actor, "scanner.allow_added", map[string]any{"hostname": canonical, "fleet": true})
+	s.allowChanged(d)
+	return canonical, true, nil
+}
+
+// RemoveFleetAllowHost removes a hostname from the fleet allow list (controller role only, else ErrWrongRole);
+// hosts.ErrNotFound when it is not in the list. Audited as scanner.allow_removed {hostname, fleet: true}.
+func (s *Service) RemoveFleetAllowHost(ctx context.Context, actor authz.Principal, name string, dry bool) error {
+	canonical, err := scanner.AllowHost(name)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, err := s.needController(ctx); err != nil {
+		return err
+	}
+	d, err := readAllowDoc(ctx, s.o.Repo)
+	if err != nil {
+		return err
+	}
+	i := slices.Index(d.Hosts, canonical)
+	if i < 0 {
+		return hosts.ErrNotFound
+	}
+	if dry {
+		return nil
+	}
+	d.Hosts = slices.Delete(slices.Clone(d.Hosts), i, i+1)
+	if err := s.o.Repo.PutJSON(ctx, allowListKey, d); err != nil {
+		return err
+	}
+	s.allowAudit(ctx, actor, "scanner.allow_removed", map[string]any{"hostname": canonical, "fleet": true})
+	s.allowChanged(d)
 	return nil
 }
 
@@ -268,9 +470,12 @@ func (s *Service) allowAudit(ctx context.Context, actor authz.Principal, action 
 }
 
 // allowChanged applies the fleet list on this controller and starts a sync of the instances.
-func (s *Service) allowChanged(list []string) {
+func (s *Service) allowChanged(d allowDoc) {
 	if s.o.OnAllowChanged != nil {
-		s.o.OnAllowChanged(list)
+		s.o.OnAllowChanged(d.CIDRs)
+	}
+	if s.o.OnAllowHostsChanged != nil {
+		s.o.OnAllowHostsChanged(d.Hosts)
 	}
 	s.SharesChanged()
 }
@@ -283,23 +488,35 @@ func (s *Service) keepAllowLocked(ctx context.Context, role string) (map[string]
 	if err != nil && !errors.Is(err, errAllowUndecodable) {
 		return nil, err
 	}
-	return keepDetails(ctx, list, err, s.o.MergeAllow, s.o.Log), nil
+	return keepDetails(ctx, list, err, s.o.MergeAllow, s.o.MergeAllowHosts, s.o.Log), nil
 }
 
-// keepDetails runs KeepAllow for list (readErr: the stored list could not be decoded) and returns the audit details
-// allow_entries, allow_dropped and allow_error (nil when there was nothing to keep).
-func keepDetails(ctx context.Context, list []string, readErr error, merge func(ctx context.Context, cidrs []string) ([]string, error), log *slog.Logger) map[string]any {
+// keepDetails runs KeepAllow and KeepAllowHosts for list (readErr: the stored list could not be decoded) and returns
+// the audit details allow_entries, allow_dropped, allow_hosts, allow_hosts_dropped and allow_error (nil when there was
+// nothing to keep). The automatic addresses are not kept.
+func keepDetails(ctx context.Context, list AllowLists, readErr error, merge func(ctx context.Context, cidrs []string) ([]string, error),
+	mergeHosts func(ctx context.Context, names []string) ([]string, error), log *slog.Logger) map[string]any {
 	if readErr != nil {
 		log.Error("fleet: the stored fleet allow list cannot be read; its entries no longer apply", "error", readErr)
 		return map[string]any{"allow_error": "the stored fleet allow list cannot be read"}
 	}
-	if len(list) == 0 {
+	if len(list.CIDRs)+len(list.Hosts) == 0 {
 		return nil
 	}
-	dropped, err := KeepAllow(ctx, list, merge, log)
-	d := map[string]any{"allow_entries": len(list), "allow_dropped": len(dropped)}
-	if err != nil {
-		d["allow_error"] = cut(err.Error(), 200)
+	d := map[string]any{}
+	if len(list.CIDRs) > 0 {
+		dropped, err := KeepAllow(ctx, list.CIDRs, merge, log)
+		d["allow_entries"], d["allow_dropped"] = len(list.CIDRs), len(dropped)
+		if err != nil {
+			d["allow_error"] = cut(err.Error(), 200)
+		}
+	}
+	if len(list.Hosts) > 0 {
+		dropped, err := KeepAllowHosts(ctx, list.Hosts, mergeHosts, log)
+		d["allow_hosts"], d["allow_hosts_dropped"] = len(list.Hosts), len(dropped)
+		if err != nil {
+			d["allow_hosts_error"] = cut(err.Error(), 200)
+		}
 	}
 	return d
 }
@@ -311,11 +528,40 @@ func (s *Service) allowReset(role string) {
 		if s.o.OnAllowChanged != nil {
 			s.o.OnAllowChanged(nil)
 		}
+		if s.o.OnAllowHostsChanged != nil {
+			s.o.OnAllowHostsChanged(nil)
+		}
+		if s.o.Controller != nil {
+			s.o.Controller.autoReset()
+		}
 	case RoleManaged:
 		if s.o.Shares != nil {
 			s.o.Shares.setAllowMem(nil)
 		}
 	}
+}
+
+// AllowHostSources is api.Deps.AllowHostSources: the hostname entries of the fleet list on a controller, of the copy on
+// a managed instance. A read error gives none.
+func (s *Service) AllowHostSources(ctx context.Context) (fleetHosts, sharedHosts []string) {
+	role, err := s.o.Repo.Role(ctx)
+	if err != nil {
+		return nil, nil
+	}
+	switch role {
+	case RoleController:
+		h, err := s.FleetAllowHosts(ctx)
+		if err != nil {
+			s.o.Log.Warn("fleet: read the fleet allow list", "error", err)
+		}
+		return h, nil
+	case RoleManaged:
+		if s.o.Shares != nil {
+			l := s.o.Shares.allowLists()
+			return nil, l.Hosts
+		}
+	}
+	return nil, nil
 }
 
 // AllowSources is api.Deps.AllowSources: the fleet list on a controller, the copy with its controller's name on a
@@ -400,12 +646,24 @@ func (a *ShareApplier) allowRight(ctx context.Context) (allowed, known bool) {
 // text for the Fleet page.
 func (a *ShareApplier) applyAllow(ctx context.Context, sa SharedAllow) (skip string, err error) {
 	cidrs, verr := scanner.NormalizeAllowList(sa.CIDRs)
+	var names, auto []string
+	if verr == nil {
+		names, verr = normalizeHosts(sa.Hosts)
+	}
+	if verr == nil {
+		auto, verr = normalizeAuto(sa.Auto)
+	}
 	if verr != nil {
 		return fmt.Sprintf("%s %q: the allow list is invalid: %s", skipLabel(KindAllowList), AllowListName, cut(verr.Error(), 200)), nil
 	}
 	allowed, known := true, true
-	if len(cidrs) > 0 {
+	widen := len(cidrs)+len(names) > 0
+	if widen || len(auto) > 0 {
 		allowed, known = a.allowRight(ctx)
+	}
+	if (!allowed || !known) && !widen {
+		// only automatic addresses (the owner shares no entries): they are dropped without a skip text
+		auto, allowed, known = nil, true, true
 	}
 	switch {
 	case !known:
@@ -423,7 +681,7 @@ func (a *ShareApplier) applyAllow(ctx context.Context, sa SharedAllow) (skip str
 	if nameFn != nil {
 		name = nameFn()
 	}
-	d := allowCopyDoc{CIDRs: cidrs, Hash: sa.Hash, Controller: name}
+	d := allowCopyDoc{CIDRs: cidrs, Hosts: names, Auto: auto, Hash: sa.Hash, Controller: name}
 	if err := a.o.Repo.PutJSON(ctx, allowCopyKey, d); err != nil {
 		return "", err
 	}
@@ -451,12 +709,26 @@ func (a *ShareApplier) dropAllowCopy(ctx context.Context) error {
 // again gets the list at the next reconcile of the controller. Callers hold the member's opMu.
 func (a *ShareApplier) recheckAllow(ctx context.Context) {
 	a.allowMu.Lock()
-	held := a.allowCopy != nil && len(a.allowCopy.CIDRs) > 0 // an empty copy widens nothing
+	held := a.allowCopy != nil && len(a.allowCopy.CIDRs)+len(a.allowCopy.Hosts)+len(a.allowCopy.Auto) > 0 // an empty copy widens nothing
+	widen := held && len(a.allowCopy.CIDRs)+len(a.allowCopy.Hosts) > 0
 	a.allowMu.Unlock()
 	if !held {
 		return
 	}
 	if ok, known := a.allowRight(ctx); ok || !known {
+		return
+	}
+	if !widen {
+		// only automatic addresses (the owner shares no entries): keep the copy without them, without a skip text
+		a.allowMu.Lock()
+		d := *a.allowCopy
+		a.allowMu.Unlock()
+		d.Auto = nil
+		if err := a.o.Repo.PutJSON(ctx, allowCopyKey, d); err != nil {
+			a.o.Log.Error("fleet: drop the automatic addresses after a rights change", "error", err)
+			return
+		}
+		a.setAllowMem(&d)
 		return
 	}
 	if err := a.dropAllowCopy(ctx); err != nil {
@@ -490,10 +762,56 @@ func (a *ShareApplier) setAllowMem(d *allowCopyDoc) {
 		return
 	}
 	if d == nil {
-		a.o.Allow(nil)
+		a.o.Allow(nil, nil, nil)
 		return
 	}
-	a.o.Allow(slices.Clone(d.CIDRs))
+	a.o.Allow(slices.Clone(d.CIDRs), slices.Clone(d.Hosts), slices.Clone(d.Auto))
+}
+
+// allowLists returns the lists of the copy in memory (none without a copy).
+func (a *ShareApplier) allowLists() AllowLists {
+	a.allowMu.Lock()
+	defer a.allowMu.Unlock()
+	if a.allowCopy == nil {
+		return AllowLists{}
+	}
+	return AllowLists{CIDRs: slices.Clone(a.allowCopy.CIDRs), Hosts: slices.Clone(a.allowCopy.Hosts), Auto: slices.Clone(a.allowCopy.Auto)}
+}
+
+// normalizeHosts canonicalizes the hostname entries of a shared list (at most 20, duplicates dropped).
+func normalizeHosts(in []string) ([]string, error) {
+	out := make([]string, 0, len(in))
+	for i, h := range in {
+		n, err := scanner.NormalizeHostname(h)
+		if err != nil {
+			return nil, &hosts.ValidationError{Field: fmt.Sprintf("hosts[%d]", i), Reason: err.Error()}
+		}
+		if !slices.Contains(out, n) {
+			out = append(out, n)
+		}
+	}
+	if len(out) > scanner.MaxAllowHosts {
+		return nil, &hosts.ValidationError{Field: "hosts", Reason: fmt.Sprintf("at most %d entries", scanner.MaxAllowHosts)}
+	}
+	return out, nil
+}
+
+// normalizeAuto canonicalizes the automatic addresses of a shared list (addresses only, at most 4096).
+func normalizeAuto(in []string) ([]string, error) {
+	out := make([]string, 0, len(in))
+	for i, v := range in {
+		ip, err := netip.ParseAddr(v)
+		if err != nil {
+			return nil, &hosts.ValidationError{Field: fmt.Sprintf("auto[%d]", i), Reason: "must be an IP address"}
+		}
+		if s := ip.WithZone("").Unmap().String(); !slices.Contains(out, s) {
+			out = append(out, s)
+		}
+	}
+	if len(out) > maxAutoAddrs {
+		return nil, &hosts.ValidationError{Field: "auto", Reason: fmt.Sprintf("at most %d entries", maxAutoAddrs)}
+	}
+	return out, nil
 }
 
 // loadAllow reads the copy into memory without calling the hook (the server applied it at start with AllowAtStart;
@@ -554,5 +872,66 @@ func (m *Member) keepAllow(ctx context.Context) (map[string]any, error) {
 	if err != nil && !errors.Is(err, errAllowUndecodable) {
 		return nil, err
 	}
-	return keepDetails(ctx, list, err, m.o.MergeAllow, m.o.Log), nil
+	return keepDetails(ctx, list, err, m.o.MergeAllow, m.o.MergeAllowHosts, m.o.Log), nil
+}
+
+// AutoSet merges the automatic fleet addresses of this instance and hands the union to apply (scanner.SetFleetAuto):
+// the controller's own list (SetOwn, OnAutoAddrs), the list in the allow-list copy (SetShared, the Allow hook) and, on
+// a managed instance, the controller address it saw at the last connect (kv fleet.controller_addr; Refresh after the
+// socket stored a new one). The controller address applies whatever the controller's rights are: it is the address of
+// the fleet's own controller, not a shared entry.
+type AutoSet struct {
+	repo  *fleetstore.Repo
+	apply func(addrs []string)
+
+	mu          sync.Mutex
+	own, shared []string
+}
+
+// NewAutoSet returns an AutoSet; Init reads the start state.
+func NewAutoSet(repo *fleetstore.Repo, apply func(addrs []string)) *AutoSet {
+	return &AutoSet{repo: repo, apply: apply}
+}
+
+// Init reads the stored lists of the role (the controller's list or the copy's) and applies the union.
+func (a *AutoSet) Init(ctx context.Context) {
+	role, err := a.repo.Role(ctx)
+	if err == nil {
+		l, _ := allowFor(ctx, a.repo, role)
+		a.mu.Lock()
+		switch role {
+		case RoleController:
+			a.own = l.Auto
+		case RoleManaged:
+			a.shared = l.Auto
+		}
+		a.mu.Unlock()
+	}
+	a.Refresh()
+}
+
+// SetOwn sets the controller's own list.
+func (a *AutoSet) SetOwn(addrs []string) {
+	a.mu.Lock()
+	a.own = slices.Clone(addrs)
+	a.mu.Unlock()
+	a.Refresh()
+}
+
+// SetShared sets the list of the allow-list copy.
+func (a *AutoSet) SetShared(addrs []string) {
+	a.mu.Lock()
+	a.shared = slices.Clone(addrs)
+	a.mu.Unlock()
+	a.Refresh()
+}
+
+// Refresh applies the union again with the stored controller address (gone after the fleet reset).
+func (a *AutoSet) Refresh() {
+	addr := ControllerAddr(context.Background(), a.repo)
+	a.mu.Lock()
+	defer a.mu.Unlock() // apply in order
+	if a.apply != nil {
+		a.apply(UnionAddrs(a.own, a.shared, []string{addr}))
+	}
 }

@@ -3028,18 +3028,18 @@ export interface paths {
         };
         /**
          * List the scanner allow list
-         * @description The addresses and CIDRs that are never blocked by the scanner blocker or CrowdSec: this instance's allow_cidrs (local) and, in a fleet, the fleet allow list (fleet, on the controller) or the entries the controller shares (shared). Loopback, trusted proxies and private addresses are never blocked anyway and are not listed. Needs logs:read on all resources.
+         * @description The addresses, CIDRs and host names that are never blocked by the scanner blocker or CrowdSec: this instance's allow_cidrs and allow_hosts (local) and, in a fleet, the fleet allow list (fleet, on the controller) or the entries the controller shares (shared), and the automatic fleet addresses (auto: the addresses of the fleet's instances and of the controller, read-only). A hostname entry carries its resolved addresses (the last good answer, kept when a lookup fails), resolved_at and resolve_error. Loopback, trusted proxies and private addresses are never blocked anyway and are not listed. Needs logs:read on all resources.
          */
         get: operations["list-scanner-allow-list"];
         put?: never;
         /**
          * Allow an address (never block it)
-         * @description Adds an address or CIDR to this instance's allow list (allow_cidrs, at most 100 entries; 422 invalid_input above). npme releases the scanner blocks inside it at once (released_blocks; a range block within about 10 seconds) and never blocks it again. While CrowdSec is on, npme also deletes the CrowdSec decisions whose value is exactly this address or range at the Local API with the machine login; the result is in crowdsec (also when the entry was already in the list; the entry is saved also when that fails). An entry already in the list changes nothing (added false). fleet=true adds it to the fleet allow list (fleet controller only, else 409 fleet_wrong_role; at most 100 entries): it applies on this controller at once and on the instances it is shared with (update-fleet-share kind allow_list) at their next sync. Recorded in the audit log as scanner.allow_added (with crowdsec_deleted and crowdsec_error; for an entry already in the list with added false, and only when CrowdSec deleted decisions or failed). Needs settings:write on all resources.
+         * @description Adds an address or CIDR to this instance's allow list (allow_cidrs, at most 100 entries; 422 invalid_input above). npme releases the scanner blocks inside it at once (released_blocks; a range block within about 10 seconds) and never blocks it again. While CrowdSec is on, npme also deletes the CrowdSec decisions whose value is exactly this address or range at the Local API with the machine login; the result is in crowdsec (also when the entry was already in the list; the entry is saved also when that fails). An entry already in the list changes nothing (added false). fleet=true adds it to the fleet allow list (fleet controller only, else 409 fleet_wrong_role; at most 100 entries): it applies on this controller at once and on the instances it is shared with (update-fleet-share kind allow_list) at their next sync. Recorded in the audit log as scanner.allow_added (with crowdsec_deleted and crowdsec_error; for an entry already in the list with added false, and only when CrowdSec deleted decisions or failed). Instead of cidr, hostname (at most 253 characters, at most 20 hostname entries per list) adds a host name whose addresses are never blocked: npme resolves it at once (resolved; then every 5 minutes, keeping the last good answer) and releases the blocks of its addresses. Both or neither of cidr and hostname: 422 invalid_input. Needs settings:write on all resources.
          */
         post: operations["add-scanner-allow-entry"];
         /**
          * Remove an entry from the scanner allow list
-         * @description Removes an address or CIDR from this instance's allow list; the address can be blocked again from its next scored request (released blocks are not restored). 404 not_found when the entry is not in the list; an entry shared by the fleet controller gives 409 fleet_managed. fleet=true removes it from the fleet allow list (fleet controller only, else 409 fleet_wrong_role). Recorded in the audit log as scanner.allow_removed. Needs settings:write on all resources.
+         * @description Removes an address or CIDR from this instance's allow list; the address can be blocked again from its next scored request (released blocks are not restored). 404 not_found when the entry is not in the list; an entry shared by the fleet controller gives 409 fleet_managed. fleet=true removes it from the fleet allow list (fleet controller only, else 409 fleet_wrong_role). hostname= instead of cidr= removes a hostname entry (exactly one of them, else 422 invalid_input). An automatic fleet address gives 409 fleet_managed. Recorded in the audit log as scanner.allow_removed. Needs settings:write on all resources.
          */
         delete: operations["remove-scanner-allow-entry"];
         options?: never;
@@ -4659,12 +4659,17 @@ export interface components {
              */
             readonly $schema?: string;
             /**
-             * @description IPv4 or IPv6 address or CIDR (no host bits)
+             * @description IPv4 or IPv6 address or CIDR (no host bits); exactly one of cidr and hostname
              * @example 203.0.113.9
              */
-            cidr: string;
+            cidr?: string;
             /** @description Add the entry to the fleet allow list (fleet controller only) */
             fleet?: boolean;
+            /**
+             * @description A host name whose addresses are never blocked (e.g. a dynamic-DNS name); exactly one of cidr and hostname
+             * @example home.example.org
+             */
+            hostname?: string;
         };
         AddScannerAllowEntryOutputBody: {
             /**
@@ -4685,6 +4690,8 @@ export interface components {
              * @description Scanner blocks released because the entry is now never blocked (dry run: active blocks inside the entry). Always 0 with fleet: the blocks are released in the background within seconds.
              */
             released_blocks: number;
+            /** @description Hostname entry: the addresses it resolved to (empty for an address entry or when the lookup failed without an earlier answer) */
+            resolved: string[] | null;
         };
         AdminPortSettingsBody: {
             /**
@@ -7507,6 +7514,17 @@ export interface components {
              */
             name: string;
         };
+        FleetAddrBody: {
+            /**
+             * Format: date-time
+             * @description Time of the last connection
+             */
+            at?: string;
+            /** @description The address the controller's last connection reached (empty before the first connection) */
+            peer: string;
+            /** @description The addresses of the host of the instance's URL: the IP address itself, or its A/AAAA answers (last good answer) */
+            url: string[] | null;
+        };
         FleetConnTextOutputBody: {
             /**
              * Format: uri
@@ -7521,7 +7539,17 @@ export interface components {
             text?: string;
         };
         FleetController: {
+            /** @description The addresses the instances see this controller connect from, with how many instances report each */
+            controller_addresses: components["schemas"]["FleetControllerAddrBody"][] | null;
             instances: components["schemas"]["FleetInstanceBody"][] | null;
+        };
+        FleetControllerAddrBody: {
+            addr: string;
+            /**
+             * Format: int64
+             * @description How many instances report this address
+             */
+            instances: number;
         };
         FleetEntriesOutputBody: {
             /**
@@ -7611,6 +7639,8 @@ export interface components {
         };
         FleetManagedBody: {
             connected: boolean;
+            /** @description The controller's address as this instance saw it at the last connection; never blocked here. Empty when unknown */
+            controller_addr: string;
             controller_fp: string;
             controller_name: string;
             controller_offline: boolean;
@@ -7670,6 +7700,8 @@ export interface components {
             role: string;
         };
         FleetSelectorInstance: {
+            /** @description The instance's public addresses as this controller sees them; they are never blocked in the fleet (automatic fleet addresses) */
+            addresses: components["schemas"]["FleetAddrBody"];
             /** @description Same major.minor version as this controller (writes allowed) */
             compatible: boolean;
             health?: components["schemas"]["Health"];
@@ -8259,6 +8291,7 @@ export interface components {
             apps_mode: boolean;
             /** Format: int64 */
             certs_expiring_14d: number;
+            controller_addr?: string;
             /** Format: int64 */
             data_free_bytes: number;
             last_reload_error: string;
@@ -8907,13 +8940,18 @@ export interface components {
              * @example https://example.com/api/v1/schemas/ListScannerAllowListOutputBody.json
              */
             readonly $schema?: string;
-            /** @description local entries first, then fleet and shared entries */
+            /** @description local entries first, then fleet, shared and automatic entries */
             entries: components["schemas"]["ScannerAllowEntryBody"][] | null;
             /**
              * Format: int64
-             * @description Most entries per list (local and fleet each)
+             * @description Most address entries per list (local and fleet each)
              */
             max: number;
+            /**
+             * Format: int64
+             * @description Most hostname entries per list (local and fleet each)
+             */
+            max_hostnames: number;
         };
         ListScannerBlocksOutputBody: {
             /**
@@ -10235,10 +10273,12 @@ export interface components {
              * @example https://example.com/api/v1/schemas/RemoveScannerAllowEntryOutputBody.json
              */
             readonly $schema?: string;
-            /** @description The removed entry (canonical form) */
+            /** @description The removed entry (canonical form); empty for a hostname entry */
             cidr: string;
             /** @description true when the entry was only checked and not removed */
             dry_run: boolean;
+            /** @description The removed hostname entry (canonical form) */
+            hostname?: string;
         };
         RenamePasskeyInputBody: {
             /**
@@ -10523,17 +10563,31 @@ export interface components {
         };
         ScannerAllowEntryBody: {
             /**
-             * @description Canonical form: an address is a /32 or /128
+             * @description Canonical form: an address is a /32 or /128. Empty for a hostname entry
              * @example 198.51.100.0/24
              */
             cidr: string;
+            /**
+             * @description A hostname entry: its addresses (resolved) are never blocked. Empty for an address entry
+             * @example home.example.org
+             */
+            hostname?: string;
+            /** @description Hostname entry: why the last lookup failed (the last good addresses still apply) */
+            resolve_error?: string;
+            /** @description Hostname entry: the addresses of the last good answer (at most 16; kept when a later lookup fails) */
+            resolved?: string[] | null;
+            /**
+             * Format: date-time
+             * @description Hostname entry: time of the last good answer
+             */
+            resolved_at?: string;
             /** @description Name of the controller that shares the entry (source shared) */
             shared_by?: string;
             /**
-             * @description local: this instance's allow list (allow_cidrs); fleet: the fleet allow list of this controller; shared: shared by the fleet controller (change it there)
+             * @description local: this instance's allow list (allow_cidrs, allow_hosts); fleet: the fleet allow list of this controller; shared: shared by the fleet controller (change it there); auto: Fleet (automatic), an address of a fleet instance or of the controller (read-only)
              * @enum {string}
              */
-            source: "local" | "fleet" | "shared";
+            source: "local" | "fleet" | "shared" | "auto";
         };
         ScannerBlockBody: {
             /** @description Not released and not expired */
@@ -10641,6 +10695,13 @@ export interface components {
              */
             allow_cidrs: string[] | null;
             /**
+             * @description Host names whose addresses are never blocked (at most 20; resolved every 5 minutes, the last good answer is kept). Absent on a change: the stored list stays.
+             * @example [
+             *       "home.example.org"
+             *     ]
+             */
+            allow_hosts?: string[] | null;
+            /**
              * Format: int64
              * @description Duration of an automatic block in minutes (1..43200)
              * @example 1440
@@ -10707,6 +10768,13 @@ export interface components {
              *     ]
              */
             allow_cidrs: string[] | null;
+            /**
+             * @description Host names whose addresses are never blocked (at most 20; resolved every 5 minutes, the last good answer is kept). Absent on a change: the stored list stays.
+             * @example [
+             *       "home.example.org"
+             *     ]
+             */
+            allow_hosts?: string[] | null;
             /**
              * Format: int64
              * @description Duration of an automatic block in minutes (1..43200)
@@ -12182,6 +12250,13 @@ export interface components {
              *     ]
              */
             allow_cidrs: string[] | null;
+            /**
+             * @description Host names whose addresses are never blocked (at most 20; resolved every 5 minutes, the last good answer is kept). Absent on a change: the stored list stays.
+             * @example [
+             *       "home.example.org"
+             *     ]
+             */
+            allow_hosts?: string[] | null;
             /**
              * Format: int64
              * @description Duration of an automatic block in minutes (1..43200)
@@ -19943,9 +20018,11 @@ export interface operations {
     };
     "remove-scanner-allow-entry": {
         parameters: {
-            query: {
-                /** @description The entry (address or CIDR) */
-                cidr: string;
+            query?: {
+                /** @description The entry (address or CIDR); exactly one of cidr and hostname */
+                cidr?: string;
+                /** @description The hostname entry; exactly one of cidr and hostname */
+                hostname?: string;
                 /** @description Remove the entry from the fleet allow list (fleet controller only) */
                 fleet?: boolean;
                 /** @description Check the entry without removing it */

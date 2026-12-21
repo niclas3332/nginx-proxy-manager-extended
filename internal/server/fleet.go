@@ -20,6 +20,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/errorlog"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/fleet"
 	fleetstore "github.com/niclas3332/nginx-proxy-manager-extended/internal/fleet/store"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hostwatch"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/notify"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/proxy"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/scanner"
@@ -40,6 +41,7 @@ type fleetDeps struct {
 	proxy     *proxy.Service
 	certs     *certs.Service
 	scanner   *scanner.Service
+	hostwatch *hostwatch.Watcher
 	uptime    *uptime.Service
 	adminHost func(ctx context.Context) (string, bool, error)
 	health    func(ctx context.Context) fleet.Health
@@ -63,6 +65,10 @@ func newFleet(ctx context.Context, d fleetDeps) *fleet.Service {
 		delay = time.Duration(st.OfflineDelayMinutes) * time.Minute
 	}
 
+	// The automatic fleet addresses (never banned): the controller's own list of its instances' addresses, the list in
+	// the allow-list copy and, on a managed instance, the controller address it saw at the last connect.
+	auto := fleet.NewAutoSet(repo, d.scanner.SetFleetAuto)
+	auto.Init(ctx)
 	var ctrl *fleet.Controller // set below, before the controller runs (only it calls Do)
 	cache := fleet.NewCache(fleet.CacheOptions{
 		Repo: repo, Now: d.now, Log: d.log,
@@ -88,7 +94,7 @@ func newFleet(ctx context.Context, d fleetDeps) *fleet.Service {
 	ctrl = fleet.NewController(fleet.ControllerOptions{
 		Repo: repo, Identity: d.identity, Events: d.notify, Audit: d.audit, Now: d.now, Log: d.log,
 		Version: version.Version, Name: name, OfflineDelay: delay, Cache: cache, Probes: probeSink,
-		StatusEntries: entries, StatusUptime: statusUptime,
+		StatusEntries: entries, StatusUptime: statusUptime, HostWatch: d.hostwatch, OnAutoAddrs: auto.SetOwn,
 		Shares: fleet.NewShareSource(fleet.ShareSourceOptions{
 			Notify: d.notify, Certs: d.certs, Proxy: d.proxy, Uptime: d.uptime, Repo: repo,
 			HostKeys: fleet.HostKeysFunc(d.proxy), Identity: d.identity, Log: d.log,
@@ -100,16 +106,24 @@ func newFleet(ctx context.Context, d fleetDeps) *fleet.Service {
 	mergeAllow := func(ctx context.Context, cidrs []string) ([]string, error) {
 		return d.scanner.MergeAllow(ctx, authz.Principal{Kind: authz.PrincipalSystem, Label: "fleet"}, "fleet", cidrs)
 	}
+	mergeAllowHosts := func(ctx context.Context, names []string) ([]string, error) {
+		return d.scanner.MergeAllowHosts(ctx, authz.Principal{Kind: authz.PrincipalSystem, Label: "fleet"}, "fleet", names)
+	}
 	applier := fleet.NewShareApplier(fleet.ShareApplierOptions{
 		Repo: repo, Notify: d.notify, Certs: d.certs, Proxy: d.proxy, HostIDs: fleet.HostIDsFunc(d.proxy),
-		Allow: d.scanner.SetSharedAllow, Probes: probeTarget, Log: d.log,
+		Allow: func(cidrs, names, addrs []string) {
+			d.scanner.SetSharedAllow(cidrs)
+			d.scanner.SetSharedHosts(names)
+			auto.SetShared(addrs)
+		},
+		Probes: probeTarget, Log: d.log,
 	})
 	notices := fleet.NewNotices(0)
 	member := fleet.NewMember(fleet.MemberOptions{
 		Repo: repo, Identity: d.identity, Tokens: d.tokens, WithPrincipal: api.WithInProcessPrincipal,
 		Events: d.notify, Audit: d.audit, Now: d.now, Log: d.log, Version: version.Version, Name: name,
 		AdminUserID: func(ctx context.Context) (string, error) { return adminUserID(ctx, d.store) },
-		Health:      d.health, Shares: applier, OfflineDelay: delay, Notices: notices, MergeAllow: mergeAllow,
+		Health:      d.health, Shares: applier, OfflineDelay: delay, Notices: notices, MergeAllow: mergeAllow, MergeAllowHosts: mergeAllowHosts,
 		Probes: probeRunner, StatusEntries: entries, StatusUptime: statusUptime,
 	})
 	// The fleet socket may get a connection before Run has loaded the membership.
@@ -118,12 +132,13 @@ func newFleet(ctx context.Context, d fleetDeps) *fleet.Service {
 	}
 	sock := fleet.NewSocket(fleet.SocketOptions{
 		Repo: repo, Identity: d.identity, Limiter: auth.NewLoginLimiter(d.now), Now: d.now, Log: d.log,
-		Pair: member.Pair, Member: member,
+		Pair: member.Pair, Member: member, OnControllerAddr: func(string) { auto.Refresh() },
 	})
 	svc = fleet.NewService(fleet.ServiceOptions{
 		Repo: repo, Identity: d.identity, Controller: ctrl, Member: member, Socket: sock, Shares: applier, Notices: notices,
 		Audit: d.audit, Now: d.now, AdminHost: d.adminHost,
-		OnAllowChanged: d.scanner.SetSharedAllow, MergeAllow: mergeAllow, Log: d.log,
+		OnAllowChanged: d.scanner.SetSharedAllow, MergeAllow: mergeAllow,
+		OnAllowHostsChanged: d.scanner.SetSharedHosts, MergeAllowHosts: mergeAllowHosts, Log: d.log,
 	})
 	d.notify.SetOnChange(svc.SharesChanged)
 	d.notify.SetManagedCheck(svc.IsManaged)

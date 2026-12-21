@@ -840,7 +840,7 @@ func TestFleetSharedAllowEndToEnd(t *testing.T) {
 	is := open(t)
 	in, _, irepo := notifyOn(t, is, nil)
 	isc := scannerOn(t, is)
-	applier := fleet.NewShareApplier(fleet.ShareApplierOptions{Repo: irepo, Notify: in, Allow: isc.SetSharedAllow, Log: quiet()})
+	applier := fleet.NewShareApplier(fleet.ShareApplierOptions{Repo: irepo, Notify: in, Allow: func(c, _, _ []string) { isc.SetSharedAllow(c) }, Log: quiet()})
 	apiHandler, _ := api.New(api.Deps{Store: is, Tokens: authz.NewTokens(is, time.Now), Scanner: isc, Log: quiet()})
 	edge := startInstance(t, ctx, is, irepo, fleet.MemberOptions{Shares: applier, API: apiHandler,
 		WithPrincipal: api.WithInProcessPrincipal,

@@ -46,6 +46,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/gitsrc"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/histimport"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hostwatch"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/mcpserver"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/metrics"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/nginx"
@@ -444,10 +445,26 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	// The fleet allow list (controller) or its copy (managed instance) is part of the never-block set from the start,
 	// so Load releases the blocks inside it. This runs on this goroutine before SetOnSettingsSaved below and before
 	// anything else uses the scanner (onSettings is still nil here); the fleet's own hooks are set in newFleet, after it.
-	if list, err := fleet.AllowAtStart(ctx, fleetstore.NewRepo(st, now)); err != nil {
+	// Hostname allow entries (F6): the host watcher resolves them every 5 minutes and keeps the last good answers
+	// (kv hostwatch.resolved), so a DNS outage after a restart still protects the owner's addresses.
+	hostWatch := hostwatch.New(st, nil, now, log)
+	if err := hostWatch.Load(ctx); err != nil {
+		log.Error("hostwatch: the stored answers cannot be read; the hostname allow entries apply after their first lookup", "error", err)
+	}
+	scan.SetWatcher(hostWatch)
+	if lists, err := fleet.AllowAtStart(ctx, fleetstore.NewRepo(st, now)); err != nil {
 		log.Error("fleet: the fleet scanner allow list cannot be read; it applies after its next change (controller) or the next sync (managed instance)", "error", err)
-	} else if len(list) > 0 {
-		scan.SetSharedAllow(list)
+	} else {
+		if len(lists.CIDRs) > 0 {
+			scan.SetSharedAllow(lists.CIDRs)
+		}
+		if len(lists.Hosts) > 0 {
+			scan.SetSharedHosts(lists.Hosts)
+		}
+	}
+	// the automatic fleet addresses (the instances never ban each other or their controller)
+	if auto := fleet.AutoAtStart(ctx, fleetstore.NewRepo(st, now)); len(auto) > 0 {
+		scan.SetFleetAuto(auto)
 	}
 	if uaFile != nil {
 		scan.SetOnUserAgents(uaFile.Set) // Load and every later change hand the effective patterns to the file
@@ -492,6 +509,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	fleetSvc := newFleet(ctx, fleetDeps{
 		store: st, identity: fleetIdentity, tokens: tokens, audit: auditLog, notify: notifySvc, proxy: svc, certs: certsSvc,
 		scanner:   scan,
+		hostwatch: hostWatch,
 		uptime:    up,
 		adminHost: api.Deps{Proxy: svc, Certs: certsSvc, Now: now}.AdminHostDomain,
 		health:    newFleetHealth(dataDir, cfg.Apps, ctl, certsSvc, up, now, log).Report,
@@ -751,6 +769,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	// controller and member: they publish events, so they stop before notify; the end of bgCtx closes the fleet
 	// WebSocket connections (the fleet socket server's Shutdown does not close hijacked connections)
 	bg.Go(func() { fleetSvc.Run(bgCtx) })
+	bg.Go(func() { hostWatch.Run(bgCtx) }) // hostname allow entries and instance URLs: at once, then every 5 minutes
 	if blockNets != nil {
 		bg.Go(func() { blockNets.Run(bgCtx) }) // range file writes and reloads, every 10 s at most
 	}
@@ -862,10 +881,11 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		History:  histSvc,
 		Fleet:    fleetSvc,
 		// the fleet entries of the scanner allow list (fleet list on a controller, the copy on a managed instance)
-		AllowSources: fleetSvc.AllowSources,
-		LoginIPs:     loginIPs,
-		Now:          now,
-		Log:          log,
+		AllowSources:     fleetSvc.AllowSources,
+		AllowHostSources: fleetSvc.AllowHostSources,
+		LoginIPs:         loginIPs,
+		Now:              now,
+		Log:              log,
 
 		ProxyHints:  proxyHints,
 		System:      sysSampler,

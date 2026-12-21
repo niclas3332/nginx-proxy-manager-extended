@@ -16,6 +16,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/crowdsec"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/fleet"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hostwatch"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/scanner"
 )
 
@@ -115,6 +116,7 @@ type ScannerSettingsBody struct {
 	NotFoundThreshold int      `json:"not_found_threshold" example:"0" doc:"404 responses of any path in the window that also block an address: 0 (off) or 20..10000"`
 	NeverBlockPrivate bool     `json:"never_block_private" doc:"Never block private, link-local and CGNAT (100.64.0.0/10) addresses"`
 	AllowCIDRs        []string `json:"allow_cidrs" example:"[\"198.51.100.0/24\"]" doc:"Addresses and CIDRs that are never blocked (at most 100). Loopback and the addresses of enabled proxy profiles are never blocked anyway."`
+	AllowHosts        []string `json:"allow_hosts" required:"false" maxItems:"20" example:"[\"home.example.org\"]" doc:"Host names whose addresses are never blocked (at most 20; resolved every 5 minutes, the last good answer is kept). Absent on a change: the stored list stays."`
 	BuiltinPatterns   bool     `json:"builtin_patterns" doc:"Use the built-in patterns (builtin)"`
 	CustomPatterns    []string `json:"custom_patterns" example:"[\"/backup.zip\"]" doc:"Own patterns (at most 100): lowercase, start with / or *, * only as the first and/or last character, 2..200 characters. /a exact, /a* prefix, *a suffix, *a* contains."`
 	IPv6PrefixBlock   string   `json:"ipv6_prefix_block,omitempty" enum:"off,64" doc:"off (default) or 64: an automatic block of an IPv6 address blocks its whole /64 (unless the /64 holds a never-blocked address). Absent: off."`
@@ -285,7 +287,7 @@ func scannerSettingsBody(s scanner.Settings) ScannerSettingsBody {
 	return ScannerSettingsBody{
 		Enabled: s.Enabled, Threshold: s.Threshold, WindowMinutes: s.WindowMinutes, BlockMinutes: s.BlockMinutes, Escalate: s.Escalate,
 		NotFoundThreshold: s.NotFoundThreshold, NeverBlockPrivate: s.NeverBlockPrivate, AllowCIDRs: orEmpty(s.AllowCIDRs),
-		BuiltinPatterns: s.BuiltinPatterns, CustomPatterns: orEmpty(s.CustomPatterns), IPv6PrefixBlock: s.IPv6PrefixBlock,
+		AllowHosts: orEmpty(s.AllowHosts), BuiltinPatterns: s.BuiltinPatterns, CustomPatterns: orEmpty(s.CustomPatterns), IPv6PrefixBlock: s.IPv6PrefixBlock,
 		HostSweep: &hs, DefaultServer: &ds, NoUserAgent: &nu, UserAgents: &ua,
 	}
 }
@@ -296,8 +298,11 @@ func scannerSettingsOf(b ScannerSettingsBody, cur scanner.Settings) scanner.Sett
 	s := scanner.Settings{
 		Enabled: b.Enabled, Threshold: b.Threshold, WindowMinutes: b.WindowMinutes, BlockMinutes: b.BlockMinutes, Escalate: b.Escalate,
 		NotFoundThreshold: b.NotFoundThreshold, NeverBlockPrivate: b.NeverBlockPrivate, AllowCIDRs: b.AllowCIDRs,
-		BuiltinPatterns: b.BuiltinPatterns, CustomPatterns: b.CustomPatterns, IPv6PrefixBlock: b.IPv6PrefixBlock,
+		AllowHosts: b.AllowHosts, BuiltinPatterns: b.BuiltinPatterns, CustomPatterns: b.CustomPatterns, IPv6PrefixBlock: b.IPv6PrefixBlock,
 		HostSweep: cur.HostSweep, DefaultServer: cur.DefaultServer, NoUserAgent: cur.NoUserAgent, UserAgents: cur.UserAgents,
+	}
+	if b.AllowHosts == nil {
+		s.AllowHosts = cur.AllowHosts
 	}
 	if b.HostSweep != nil {
 		s.HostSweep = scanner.HostSweepRule(*b.HostSweep)
@@ -583,15 +588,20 @@ func registerScannerRules(h huma.API, d Deps) {
 }
 
 type scannerAllowEntryBody struct {
-	CIDR     string `json:"cidr" example:"198.51.100.0/24" doc:"Canonical form: an address is a /32 or /128"`
-	Source   string `json:"source" enum:"local,fleet,shared" doc:"local: this instance's allow list (allow_cidrs); fleet: the fleet allow list of this controller; shared: shared by the fleet controller (change it there)"`
-	SharedBy string `json:"shared_by,omitempty" doc:"Name of the controller that shares the entry (source shared)"`
+	CIDR         string     `json:"cidr" example:"198.51.100.0/24" doc:"Canonical form: an address is a /32 or /128. Empty for a hostname entry"`
+	Hostname     string     `json:"hostname,omitempty" example:"home.example.org" doc:"A hostname entry: its addresses (resolved) are never blocked. Empty for an address entry"`
+	Resolved     []string   `json:"resolved,omitempty" doc:"Hostname entry: the addresses of the last good answer (at most 16; kept when a later lookup fails)"`
+	ResolvedAt   *time.Time `json:"resolved_at,omitempty" doc:"Hostname entry: time of the last good answer"`
+	ResolveError string     `json:"resolve_error,omitempty" doc:"Hostname entry: why the last lookup failed (the last good addresses still apply)"`
+	Source       string     `json:"source" enum:"local,fleet,shared,auto" doc:"local: this instance's allow list (allow_cidrs, allow_hosts); fleet: the fleet allow list of this controller; shared: shared by the fleet controller (change it there); auto: Fleet (automatic), an address of a fleet instance or of the controller (read-only)"`
+	SharedBy     string     `json:"shared_by,omitempty" doc:"Name of the controller that shares the entry (source shared)"`
 }
 
 type listScannerAllowListOutput struct {
 	Body struct {
-		Entries []scannerAllowEntryBody `json:"entries" doc:"local entries first, then fleet and shared entries"`
-		Max     int                     `json:"max" doc:"Most entries per list (local and fleet each)"`
+		Entries      []scannerAllowEntryBody `json:"entries" doc:"local entries first, then fleet, shared and automatic entries"`
+		Max          int                     `json:"max" doc:"Most address entries per list (local and fleet each)"`
+		MaxHostnames int                     `json:"max_hostnames" doc:"Most hostname entries per list (local and fleet each)"`
 	}
 }
 
@@ -599,14 +609,16 @@ type addScannerAllowEntryInput struct {
 	clientInfo
 	DryRun bool `query:"dry_run" doc:"Validate the entry without saving it"`
 	Body   struct {
-		CIDR  string `json:"cidr" maxLength:"64" example:"203.0.113.9" doc:"IPv4 or IPv6 address or CIDR (no host bits)"`
-		Fleet bool   `json:"fleet,omitempty" doc:"Add the entry to the fleet allow list (fleet controller only)"`
+		CIDR     string `json:"cidr,omitempty" required:"false" maxLength:"64" example:"203.0.113.9" doc:"IPv4 or IPv6 address or CIDR (no host bits); exactly one of cidr and hostname"`
+		Hostname string `json:"hostname,omitempty" required:"false" maxLength:"253" example:"home.example.org" doc:"A host name whose addresses are never blocked (e.g. a dynamic-DNS name); exactly one of cidr and hostname"`
+		Fleet    bool   `json:"fleet,omitempty" doc:"Add the entry to the fleet allow list (fleet controller only)"`
 	}
 }
 
 type addScannerAllowEntryOutput struct {
 	Body struct {
 		Entry          scannerAllowEntryBody `json:"entry"`
+		Resolved       []string              `json:"resolved" doc:"Hostname entry: the addresses it resolved to (empty for an address entry or when the lookup failed without an earlier answer)"`
 		Added          bool                  `json:"added" doc:"false when the entry was already in the list (nothing changed)"`
 		ReleasedBlocks int                   `json:"released_blocks" doc:"Scanner blocks released because the entry is now never blocked (dry run: active blocks inside the entry). Always 0 with fleet: the blocks are released in the background within seconds."`
 		CrowdSec       *unblockCrowdSecBody  `json:"crowdsec,omitempty" doc:"Present while CrowdSec is on (not on a dry run): the CrowdSec decisions of exactly this address or range that npme removed"`
@@ -616,16 +628,58 @@ type addScannerAllowEntryOutput struct {
 
 type removeScannerAllowEntryInput struct {
 	clientInfo
-	CIDR   string `query:"cidr" required:"true" maxLength:"64" example:"203.0.113.9" doc:"The entry (address or CIDR)"`
-	Fleet  bool   `query:"fleet" doc:"Remove the entry from the fleet allow list (fleet controller only)"`
-	DryRun bool   `query:"dry_run" doc:"Check the entry without removing it"`
+	CIDR     string `query:"cidr" maxLength:"64" example:"203.0.113.9" doc:"The entry (address or CIDR); exactly one of cidr and hostname"`
+	Hostname string `query:"hostname" maxLength:"253" example:"home.example.org" doc:"The hostname entry; exactly one of cidr and hostname"`
+	Fleet    bool   `query:"fleet" doc:"Remove the entry from the fleet allow list (fleet controller only)"`
+	DryRun   bool   `query:"dry_run" doc:"Check the entry without removing it"`
 }
 
 type removeScannerAllowEntryOutput struct {
 	Body struct {
-		CIDR   string `json:"cidr" doc:"The removed entry (canonical form)"`
-		DryRun bool   `json:"dry_run" doc:"true when the entry was only checked and not removed"`
+		CIDR     string `json:"cidr" doc:"The removed entry (canonical form); empty for a hostname entry"`
+		Hostname string `json:"hostname,omitempty" doc:"The removed hostname entry (canonical form)"`
+		DryRun   bool   `json:"dry_run" doc:"true when the entry was only checked and not removed"`
 	}
+}
+
+// hostEntry is the list row of a hostname entry with its resolved state.
+func hostEntry(d Deps, name, source, sharedBy string) scannerAllowEntryBody {
+	e := scannerAllowEntryBody{Hostname: name, Source: source, SharedBy: sharedBy}
+	r := d.Scanner.HostResult(name)
+	setResolved(&e, r)
+	return e
+}
+
+// setResolved fills the resolve fields of a hostname entry.
+func setResolved(e *scannerAllowEntryBody, r hostwatch.Result) {
+	e.Resolved = addrStrings(r.Addrs)
+	if !r.At.IsZero() {
+		t := r.At.UTC()
+		e.ResolvedAt = &t
+	}
+	e.ResolveError = r.Err
+}
+
+func addrStrings(l []netip.Addr) []string {
+	out := make([]string, len(l))
+	for i, a := range l {
+		out[i] = a.String()
+	}
+	return out
+}
+
+// autoEntryProblem is the answer to a change of an automatic fleet address.
+func autoEntryProblem() error {
+	return Err(http.StatusConflict, "fleet_managed", "Added by the fleet automatically.",
+		"The addresses of the fleet's instances and of the controller are never blocked; they go away when the instance leaves the fleet.")
+}
+
+// oneAllowTarget checks that exactly one of cidr and hostname is set.
+func oneAllowTarget(cidr, hostname string) error {
+	if (cidr == "") == (hostname == "") {
+		return invalidAnalyticsInput("cidr", "set exactly one of cidr and hostname")
+	}
+	return nil
 }
 
 type forgetScannerSuspectInput struct {
@@ -668,6 +722,40 @@ func addFleetAllow(ctx context.Context, d Deps, p authz.Principal, in *addScanne
 	out := &addScannerAllowEntryOutput{}
 	b := &out.Body
 	b.Entry, b.Added, b.CrowdSec, b.DryRun = scannerAllowEntryBody{CIDR: cidr, Source: "fleet"}, added, cs, in.DryRun
+	b.Resolved = []string{}
+	return out, nil
+}
+
+// addAllowHost is add-scanner-allow-entry with a hostname: into this instance's allow_hosts, or with fleet=true into
+// the fleet allow list of this controller. The name is resolved at once (5 s); the answer carries its addresses.
+func addAllowHost(ctx context.Context, d Deps, p authz.Principal, in *addScannerAllowEntryInput) (*addScannerAllowEntryOutput, error) {
+	out := &addScannerAllowEntryOutput{}
+	b := &out.Body
+	b.DryRun = in.DryRun
+	if in.Body.Fleet {
+		if d.Fleet == nil {
+			return nil, fleetAllowWrongRole()
+		}
+		name, added, err := d.Fleet.AddFleetAllowHost(fleet.WithAuditIP(ctx, in.ip), p, in.Body.Hostname, in.DryRun)
+		if errors.Is(err, fleet.ErrWrongRole) {
+			return nil, fleetAllowWrongRole()
+		}
+		if err != nil {
+			return nil, allowListError(ctx, d, err)
+		}
+		r := d.Scanner.ResolveHost(context.WithoutCancel(ctx), name)
+		b.Entry, b.Added = scannerAllowEntryBody{Hostname: name, Source: "fleet"}, added
+		setResolved(&b.Entry, r)
+		b.Resolved = addrStrings(r.Addrs)
+		return out, nil
+	}
+	name, added, r, released, err := d.Scanner.AddAllowHost(ctx, p, in.ip, in.Body.Hostname, in.DryRun)
+	if err != nil {
+		return nil, allowListError(ctx, d, err)
+	}
+	b.Entry, b.Added, b.ReleasedBlocks = scannerAllowEntryBody{Hostname: name, Source: "local"}, added, released
+	setResolved(&b.Entry, r)
+	b.Resolved = addrStrings(r.Addrs)
 	return out, nil
 }
 
@@ -700,6 +788,51 @@ func allowListError(ctx context.Context, d Deps, err error) error {
 	return internalError()
 }
 
+// isAutoEntry reports whether target is one of the automatic fleet addresses.
+func isAutoEntry(d Deps, target netip.Prefix) bool {
+	for _, a := range d.Scanner.FleetAuto() {
+		if p, err := scanner.AllowEntry(a); err == nil && p == target {
+			return true
+		}
+	}
+	return false
+}
+
+// removeAllowHost is remove-scanner-allow-entry with a hostname.
+func removeAllowHost(ctx context.Context, d Deps, p authz.Principal, in *removeScannerAllowEntryInput) (*removeScannerAllowEntryOutput, error) {
+	name, err := scanner.AllowHost(in.Hostname)
+	if err != nil {
+		return nil, allowListError(ctx, d, err)
+	}
+	if in.Fleet {
+		if d.Fleet == nil {
+			return nil, fleetAllowWrongRole()
+		}
+		err = d.Fleet.RemoveFleetAllowHost(fleet.WithAuditIP(ctx, in.ip), p, name, in.DryRun)
+	} else {
+		err = d.Scanner.RemoveAllowHost(ctx, p, in.ip, name, in.DryRun)
+	}
+	if errors.Is(err, fleet.ErrWrongRole) {
+		return nil, fleetAllowWrongRole()
+	}
+	if errors.Is(err, hosts.ErrNotFound) && !in.Fleet && d.AllowHostSources != nil {
+		fleetHosts, sharedHosts := d.AllowHostSources(ctx)
+		if slices.Contains(sharedHosts, name) {
+			return nil, fleetManagedProblem()
+		}
+		if slices.Contains(fleetHosts, name) {
+			return nil, Err(http.StatusNotFound, "not_found", "The allow list of this instance has no such entry; it is in the fleet allow list.",
+				"Remove it from the fleet allow list with fleet=true.")
+		}
+	}
+	if err != nil {
+		return nil, allowListError(ctx, d, err)
+	}
+	out := &removeScannerAllowEntryOutput{}
+	out.Body.Hostname, out.Body.DryRun = name, in.DryRun
+	return out, nil
+}
+
 // registerScannerAllow adds the allow-list operations and forget-scanner-suspect.
 func registerScannerAllow(h huma.API, d Deps) {
 	const tag = "scanner"
@@ -708,8 +841,10 @@ func registerScannerAllow(h huma.API, d Deps) {
 	Register(h, huma.Operation{
 		OperationID: "list-scanner-allow-list", Method: http.MethodGet, Path: "/api/v1/scanner/allow-list",
 		Summary: "List the scanner allow list", Tags: []string{tag},
-		Description: "The addresses and CIDRs that are never blocked by the scanner blocker or CrowdSec: this instance's allow_cidrs (local) " +
-			"and, in a fleet, the fleet allow list (fleet, on the controller) or the entries the controller shares (shared). " +
+		Description: "The addresses, CIDRs and host names that are never blocked by the scanner blocker or CrowdSec: this instance's allow_cidrs and allow_hosts (local) " +
+			"and, in a fleet, the fleet allow list (fleet, on the controller) or the entries the controller shares (shared), and the automatic fleet addresses " +
+			"(auto: the addresses of the fleet's instances and of the controller, read-only). A hostname entry carries its resolved addresses (the last good answer, " +
+			"kept when a lookup fails), resolved_at and resolve_error. " +
 			"Loopback, trusted proxies and private addresses are never blocked anyway and are not listed. Needs logs:read on all resources.",
 	}, OpMeta{Scope: read}, func(ctx context.Context, _ *struct{}) (*listScannerAllowListOutput, error) {
 		if err := requireGlobal(ctx, read); err != nil {
@@ -717,18 +852,37 @@ func registerScannerAllow(h huma.API, d Deps) {
 		}
 		set, _ := d.Scanner.Settings()
 		out := &listScannerAllowListOutput{}
-		out.Body.Max = scanner.MaxAllowCIDRs
-		out.Body.Entries = make([]scannerAllowEntryBody, 0, len(set.AllowCIDRs))
+		out.Body.Max, out.Body.MaxHostnames = scanner.MaxAllowCIDRs, scanner.MaxAllowHosts
+		out.Body.Entries = make([]scannerAllowEntryBody, 0, len(set.AllowCIDRs)+len(set.AllowHosts))
 		for _, c := range set.AllowCIDRs {
 			out.Body.Entries = append(out.Body.Entries, scannerAllowEntryBody{CIDR: c, Source: "local"})
 		}
+		for _, n := range set.AllowHosts {
+			out.Body.Entries = append(out.Body.Entries, hostEntry(d, n, "local", ""))
+		}
+		var controller string
 		if d.AllowSources != nil {
-			fleetList, shared, controller := d.AllowSources(ctx)
+			var fleetList, shared []string
+			fleetList, shared, controller = d.AllowSources(ctx)
 			for _, c := range fleetList {
 				out.Body.Entries = append(out.Body.Entries, scannerAllowEntryBody{CIDR: c, Source: "fleet"})
 			}
 			for _, c := range shared {
 				out.Body.Entries = append(out.Body.Entries, scannerAllowEntryBody{CIDR: c, Source: "shared", SharedBy: controller})
+			}
+		}
+		if d.AllowHostSources != nil {
+			fleetHosts, sharedHosts := d.AllowHostSources(ctx)
+			for _, n := range fleetHosts {
+				out.Body.Entries = append(out.Body.Entries, hostEntry(d, n, "fleet", ""))
+			}
+			for _, n := range sharedHosts {
+				out.Body.Entries = append(out.Body.Entries, hostEntry(d, n, "shared", controller))
+			}
+		}
+		for _, a := range d.Scanner.FleetAuto() {
+			if p, err := scanner.AllowEntry(a); err == nil {
+				out.Body.Entries = append(out.Body.Entries, scannerAllowEntryBody{CIDR: p.String(), Source: "auto"})
 			}
 		}
 		return out, nil
@@ -744,12 +898,21 @@ func registerScannerAllow(h huma.API, d Deps) {
 			"An entry already in the list changes nothing (added false). fleet=true adds it to the fleet allow list (fleet controller only, else 409 fleet_wrong_role; " +
 			"at most 100 entries): it applies on this controller at once and on the instances it is shared with (update-fleet-share kind allow_list) at their next sync. " +
 			"Recorded in the audit log as scanner.allow_added (with crowdsec_deleted and crowdsec_error; for an entry already in the list with added false, " +
-			"and only when CrowdSec deleted decisions or failed). Needs settings:write on all resources.",
+			"and only when CrowdSec deleted decisions or failed). " +
+			"Instead of cidr, hostname (at most 253 characters, at most 20 hostname entries per list) adds a host name whose addresses are never blocked: npme resolves it at once " +
+			"(resolved; then every 5 minutes, keeping the last good answer) and releases the blocks of its addresses. Both or neither of cidr and hostname: 422 invalid_input. " +
+			"Needs settings:write on all resources.",
 	}, OpMeta{Scope: settings}, func(ctx context.Context, in *addScannerAllowEntryInput) (*addScannerAllowEntryOutput, error) {
 		if err := requireGlobal(ctx, settings); err != nil {
 			return nil, err
 		}
+		if err := oneAllowTarget(in.Body.CIDR, in.Body.Hostname); err != nil {
+			return nil, err
+		}
 		p, _ := authz.FromContext(ctx)
+		if in.Body.Hostname != "" {
+			return addAllowHost(ctx, d, p, in)
+		}
 		if in.Body.Fleet {
 			return addFleetAllow(ctx, d, p, in)
 		}
@@ -764,6 +927,7 @@ func registerScannerAllow(h huma.API, d Deps) {
 		out := &addScannerAllowEntryOutput{}
 		b := &out.Body
 		b.Entry, b.Added, b.ReleasedBlocks, b.CrowdSec, b.DryRun = scannerAllowEntryBody{CIDR: cidr, Source: "local"}, added, released, cs, in.DryRun
+		b.Resolved = []string{}
 		return out, nil
 	})
 
@@ -773,16 +937,23 @@ func registerScannerAllow(h huma.API, d Deps) {
 		Description: "Removes an address or CIDR from this instance's allow list; the address can be blocked again from its next scored request " +
 			"(released blocks are not restored). 404 not_found when the entry is not in the list; an entry shared by the fleet controller " +
 			"gives 409 fleet_managed. fleet=true removes it from the fleet allow list (fleet controller only, else 409 fleet_wrong_role). " +
+			"hostname= instead of cidr= removes a hostname entry (exactly one of them, else 422 invalid_input). An automatic fleet address gives 409 fleet_managed. " +
 			"Recorded in the audit log as scanner.allow_removed. Needs settings:write on all resources.",
 	}, OpMeta{Scope: settings}, func(ctx context.Context, in *removeScannerAllowEntryInput) (*removeScannerAllowEntryOutput, error) {
 		if err := requireGlobal(ctx, settings); err != nil {
 			return nil, err
 		}
+		if err := oneAllowTarget(in.CIDR, in.Hostname); err != nil {
+			return nil, err
+		}
+		p, _ := authz.FromContext(ctx)
+		if in.Hostname != "" {
+			return removeAllowHost(ctx, d, p, in)
+		}
 		target, err := scanner.AllowEntry(in.CIDR)
 		if err != nil {
 			return nil, allowListError(ctx, d, err)
 		}
-		p, _ := authz.FromContext(ctx)
 		if in.Fleet {
 			if d.Fleet == nil {
 				return nil, fleetAllowWrongRole()
@@ -803,6 +974,9 @@ func registerScannerAllow(h huma.API, d Deps) {
 				return nil, Err(http.StatusNotFound, "not_found", "The allow list of this instance has no such entry; it is in the fleet allow list.",
 					"Remove it from the fleet allow list with fleet=true.")
 			}
+		}
+		if errors.Is(err, hosts.ErrNotFound) && isAutoEntry(d, target) {
+			return nil, autoEntryProblem()
 		}
 		if err != nil {
 			return nil, allowListError(ctx, d, err)

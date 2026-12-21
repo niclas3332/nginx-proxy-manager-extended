@@ -37,7 +37,7 @@ type allowHook struct {
 	sc    *scanner.Service
 }
 
-func (h *allowHook) set(c []string) {
+func (h *allowHook) set(c, _, _ []string) { // hostnames and automatic addresses: not used here
 	h.mu.Lock()
 	h.calls = append(h.calls, c)
 	h.mu.Unlock()

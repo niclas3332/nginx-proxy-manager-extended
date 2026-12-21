@@ -24,6 +24,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/blocknet"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/events"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hostwatch"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/metrics"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
 )
@@ -118,8 +119,13 @@ type Service struct {
 	cfg   atomic.Pointer[config]
 	cfgMu sync.Mutex // serializes SetHosts, SetSharedAllow and every settings change
 	state hosts.State
-	// shared are the extra never-block entries of the fleet (SetSharedAllow); guarded by cfgMu.
-	shared []string
+	// shared are the extra never-block entries of the fleet (SetSharedAllow), sharedHosts its hostname entries
+	// (SetSharedHosts) and auto the automatic fleet addresses (SetFleetAuto); watcher resolves the hostname entries
+	// (SetWatcher, nil = hostname entries protect nothing). Guarded by cfgMu.
+	shared      []string
+	sharedHosts []string
+	auto        []string
+	watcher     *hostwatch.Watcher
 	// fleet is the copy of the fleet's rules (nil = this instance's own rules), fleetController the name of the
 	// controller that shares them and off the rules turned off on this instance (SetRuleOverrides); guarded by cfgMu.
 	fleet           *Rules
@@ -190,13 +196,13 @@ func New(o Options) *Service {
 
 // buildConfig builds the config of this instance's own rules (no fleet rules).
 func buildConfig(set Settings, invalid bool, st hosts.State, shared []string) *config {
-	return buildConfigWith(set, invalid, st, shared, nil, nil)
+	return buildConfigWith(set, invalid, st, allowExtra{Shared: shared}, nil, nil)
 }
 
 // buildConfigWith builds the config: the effective settings (fleet rules and overrides applied; the blocker stays off
 // while the stored settings are invalid, so an unreadable allow list never starts blocking), their matcher and the
-// never-block set of set.
-func buildConfigWith(set Settings, invalid bool, st hosts.State, shared []string, fleet *Rules, off []string) *config {
+// never-block set of set and ex.
+func buildConfigWith(set Settings, invalid bool, st hosts.State, ex allowExtra, fleet *Rules, off []string) *config {
 	eff := effective(set, fleet, off)
 	if invalid {
 		eff.Enabled = false
@@ -206,13 +212,21 @@ func buildConfigWith(set Settings, invalid bool, st hosts.State, shared []string
 		patterns = append(patterns, Builtin...)
 	}
 	patterns = append(patterns, eff.CustomPatterns...)
-	return &config{set: set, eff: eff, invalid: invalid, match: compile(patterns), allow: newAllowSet(st, set, shared...), ident: hostIdent(st)}
+	return &config{set: set, eff: eff, invalid: invalid, match: compile(patterns), allow: newAllowSet(st, set, ex), ident: hostIdent(st)}
 }
 
-// buildLocked builds the config of set with the current hosts, shared entries, fleet rules and overrides. The caller
-// holds cfgMu.
+// buildLocked builds the config of set with the current hosts, shared entries, resolved hostname entries, automatic
+// fleet addresses, fleet rules and overrides. The caller holds cfgMu.
 func (s *Service) buildLocked(set Settings, invalid bool) *config {
-	return buildConfigWith(set, invalid, s.state, s.shared, s.fleet, s.off)
+	ex := allowExtra{Shared: s.shared, Auto: s.auto}
+	if s.watcher != nil {
+		for _, l := range [][]string{set.AllowHosts, s.sharedHosts} {
+			for _, n := range l {
+				ex.Resolved = append(ex.Resolved, s.watcher.Get(n).Addrs...)
+			}
+		}
+	}
+	return buildConfigWith(set, invalid, s.state, ex, s.fleet, s.off)
 }
 
 // Load reads the settings and the active blocks, releases expired blocks and blocks of addresses the never-block

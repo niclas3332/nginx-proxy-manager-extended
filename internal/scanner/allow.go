@@ -23,22 +23,40 @@ var privateCIDRs = append(append([]string{}, adminnet.DefaultCIDRs...), "169.254
 // allowSet holds the addresses that are never blocked (automatically or manually).
 type allowSet struct {
 	prefixes []netip.Prefix
+	// own are the entries that are the owner's or the fleet's own addresses (allow_cidrs, shared entries, resolved
+	// hostnames, automatic fleet addresses): no loopback, proxy profiles or private ranges (OwnPrefixes).
+	own []netip.Prefix
+}
+
+// allowExtra are the never-block entries that do not come from the stored settings: the fleet's shared entries, the
+// automatic fleet addresses and the resolved addresses of the local and shared hostname entries.
+type allowExtra struct {
+	Shared, Auto []string
+	Resolved     []netip.Addr
 }
 
 // newAllowSet builds the never-block set: loopback, the CIDRs of every enabled proxy profile (a
 // blocked proxy address would block everyone behind it), allow_cidrs, the shared entries of the fleet
-// (SetSharedAllow) and, while never_block_private is on, the private ranges. Entries that do not parse are skipped.
-func newAllowSet(st hosts.State, set Settings, shared ...string) *allowSet {
+// (SetSharedAllow), the resolved addresses of the hostname entries (local and shared), the automatic fleet addresses
+// (SetFleetAuto) and, while never_block_private is on, the private ranges. Entries that do not parse are skipped.
+func newAllowSet(st hosts.State, set Settings, extra ...allowExtra) *allowSet {
 	a := &allowSet{}
-	add := func(cidrs []string) {
+	parse := func(cidrs []string) []netip.Prefix {
+		var out []netip.Prefix
 		for _, c := range cidrs {
 			if p, err := netip.ParsePrefix(c); err == nil {
 				c = p.Masked().String() // host bits widen the range instead of dropping it
 			}
 			if p, err := canonicalPrefix(c); err == nil {
-				a.prefixes = append(a.prefixes, p)
+				out = append(out, p)
 			}
 		}
+		return out
+	}
+	add := func(cidrs []string) { a.prefixes = append(a.prefixes, parse(cidrs)...) }
+	own := func(l []netip.Prefix) {
+		a.prefixes = append(a.prefixes, l...)
+		a.own = append(a.own, l...)
 	}
 	add(loopbackCIDRs)
 	for _, p := range st.Profiles {
@@ -46,8 +64,17 @@ func newAllowSet(st hosts.State, set Settings, shared ...string) *allowSet {
 			add(p.CIDRs)
 		}
 	}
-	add(set.AllowCIDRs)
-	add(shared)
+	own(parse(set.AllowCIDRs))
+	for _, ex := range extra {
+		own(parse(ex.Shared))
+		own(parse(ex.Auto))
+		for _, ip := range ex.Resolved {
+			if ip.IsValid() {
+				ip = ip.WithZone("").Unmap()
+				own([]netip.Prefix{netip.PrefixFrom(ip, ip.BitLen())})
+			}
+		}
+	}
 	if set.NeverBlockPrivate {
 		add(privateCIDRs)
 	}

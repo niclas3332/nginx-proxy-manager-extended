@@ -13,6 +13,8 @@ import (
 	"math/rand/v2"
 	"net"
 	"net/http"
+	"net/http/httptrace"
+	"net/netip"
 	"net/url"
 	"slices"
 	"sort"
@@ -32,6 +34,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/events"
 	fleetstore "github.com/niclas3332/nginx-proxy-manager-extended/internal/fleet/store"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/fleet/transport"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hostwatch"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/uptime"
 )
@@ -115,6 +118,12 @@ type ControllerOptions struct {
 	// StatusUptime is the controller's uptime service for the feed: its monitor list and public snapshots. nil = its
 	// monitors cannot be listed on other instances' pages.
 	StatusUptime StatusUptime
+	// HostWatch resolves the host names of the instance URLs (owner fleet.urls) for the automatic fleet addresses; nil =
+	// only IP literals and the peer addresses count.
+	HostWatch *hostwatch.Watcher
+	// OnAutoAddrs gets the automatic fleet addresses after every change (nil after the fleet reset); the server sets
+	// scanner.SetFleetAuto. nil = none.
+	OnAutoAddrs func(addrs []string)
 
 	OfflineDelay time.Duration // before fleet.instance_offline; default 3 min
 	BackoffMin   time.Duration // first reconnect delay; default 1 s
@@ -139,6 +148,8 @@ type InstanceStatus struct {
 	Skipped []string
 	// ProbeSkips names, per monitor ID, why the instance does not run a check it was sent (last reconcile).
 	ProbeSkips map[string]string
+	// Addrs are the instance's public addresses: the peer address of the last dial and the addresses of its URL host.
+	Addrs PublicAddrs
 }
 
 // Controller keeps one connection per paired instance, tracks online/offline, reads health reports and
@@ -162,6 +173,12 @@ type Controller struct {
 
 	probeDrops  atomic.Int64 // result batches dropped since the last warning
 	probeDropAt atomic.Int64 // unix ms of the last warning
+
+	// autoMu serializes refreshAuto; autoList is the automatic address list handed out last (guarded by autoMu).
+	// savedAddrs are the instances' addresses of kv fleet.auto_addrs read at Run (guarded by mu).
+	autoMu     sync.Mutex
+	autoList   []string
+	savedAddrs map[string]PublicAddrs
 }
 
 type worker struct {
@@ -186,6 +203,7 @@ type worker struct {
 	probeSkips  map[string]string // monitor ID → why the instance does not run the check (last reconcile)
 	syncedAt    time.Time         // start of the last after-connect sync
 	syncFailed  bool              // the last sync failed (reconcile error or first peers push)
+	addrs       PublicAddrs       // public addresses (automatic fleet addresses, Fleet page)
 }
 
 // NewController returns a Controller; Run starts it.
@@ -225,7 +243,11 @@ func NewController(o ControllerOptions) *Controller {
 	}
 	pc.Timeout = pairTimeout
 	pc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	return &Controller{o: o, pairClient: pc, workers: map[string]*worker{}, delay: o.OfflineDelay}
+	c := &Controller{o: o, pairClient: pc, workers: map[string]*worker{}, delay: o.OfflineDelay}
+	if o.HostWatch != nil {
+		o.HostWatch.OnChange(c.refreshAuto)
+	}
+	return c
 }
 
 // SetOfflineDelay changes the delay before fleet.instance_offline.
@@ -269,8 +291,16 @@ func (c *Controller) Run(ctx context.Context) {
 			c.o.Log.Error("fleet: load the cached lists", "error", err)
 		}
 	}
+	var saved autoDoc
+	if _, err := c.o.Repo.GetJSON(ctx, autoAddrsKey, &saved); err != nil {
+		c.o.Log.Error("fleet: read the automatic fleet addresses", "error", err)
+	}
+	c.autoMu.Lock()
+	c.autoList = saved.Addrs
+	c.autoMu.Unlock()
 	c.mu.Lock()
 	c.running, c.runCtx = true, ctx
+	c.savedAddrs = saved.Instances
 	c.mu.Unlock()
 
 	list, err := c.o.Repo.ListInstances(ctx)
@@ -282,6 +312,7 @@ func (c *Controller) Run(ctx context.Context) {
 		c.startLocked(inst)
 	}
 	c.mu.Unlock()
+	c.refreshAuto()
 
 	tracker := &outageTracker{window: ownOutageWindow}
 	t := time.NewTicker(c.o.TickEvery)
@@ -330,7 +361,7 @@ func (c *Controller) startLocked(inst fleetstore.Instance) {
 	wctx, cancel := context.WithCancel(c.runCtx)
 	w := &worker{
 		cancel: cancel, done: make(chan struct{}), kick: make(chan struct{}, 1),
-		inst: inst, state: StateConnecting, since: c.o.Now(),
+		inst: inst, state: StateConnecting, since: c.o.Now(), addrs: clonePublic(c.savedAddrs[inst.ID]),
 	}
 	c.workers[inst.ID] = w
 	c.wg.Add(1)
@@ -355,8 +386,21 @@ func (c *Controller) loop(ctx context.Context, w *worker) {
 	for ctx.Err() == nil {
 		inst := c.instance(w)
 		dctx, cancel := context.WithTimeout(ctx, dialTimeout)
+		var peer atomic.Pointer[string] // the address the dial reached (automatic fleet addresses)
+		dctx = httptrace.WithClientTrace(dctx, &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) {
+			if info.Conn != nil {
+				if a := peerAddr(info.Conn.RemoteAddr()); a != "" {
+					peer.Store(&a)
+				}
+			}
+		}})
 		conn, err := transport.Dial(dctx, dialURL(inst.URL), c.o.Identity, inst.HostKey, c.o.HTTPClient)
 		cancel()
+		if err == nil {
+			if p := peer.Load(); p != nil {
+				c.setPeer(w, *p)
+			}
+		}
 		if err != nil {
 			if ctx.Err() != nil {
 				return
@@ -763,6 +807,7 @@ func statusLocked(w *worker) InstanceStatus {
 	}
 	st.Skipped = slices.Clone(w.skipped)
 	st.ProbeSkips = maps.Clone(w.probeSkips)
+	st.Addrs = clonePublic(w.addrs)
 	return st
 }
 
@@ -1055,6 +1100,7 @@ func (c *Controller) Add(ctx context.Context, actor authz.Principal, text, name 
 	c.mu.Lock()
 	c.startLocked(inst)
 	c.mu.Unlock()
+	c.refreshAuto()
 	c.pushPeersAll()
 	return inst, nil
 }
@@ -1176,6 +1222,7 @@ func (c *Controller) Remove(ctx context.Context, actor authz.Principal, id strin
 		c.o.Events.Resolve(events.FleetInstanceUnhealthy, id+":"+check)
 	}
 	c.audit(ctx, actor, "fleet.instance_removed", id, map[string]any{"name": inst.Name, "left": left})
+	c.refreshAuto()
 	c.pushPeersAll()
 	return nil
 }
@@ -1252,4 +1299,182 @@ func majorMinor(v string) (string, bool) {
 		return "", false
 	}
 	return parts[0] + "." + minor, true
+}
+
+// ---- automatic fleet addresses (F6 Task 4, Ruling R2, goal 11) ----
+
+// WatchURLs is the host watcher owner of the instance URL host names.
+const WatchURLs = "fleet.urls"
+
+// PublicAddrs are the public addresses of an instance as the controller sees them.
+type PublicAddrs struct {
+	// Peer is the address the controller's last dial reached (empty before the first dial).
+	Peer string `json:"peer"`
+	// URL are the addresses of the instance URL's host: the IP literal, or its A/AAAA answers (last good answer).
+	URL []string `json:"url"`
+	// At is the time of the last dial (unix ms; 0 = none).
+	At int64 `json:"at"`
+}
+
+func clonePublic(p PublicAddrs) PublicAddrs {
+	p.URL = slices.Clone(p.URL)
+	return p
+}
+
+// autoDoc is kv fleet.auto_addrs on the controller: the union handed to the scanners and, per instance, its addresses
+// (so a restart keeps the list until the instances were dialed and their names resolved again).
+type autoDoc struct {
+	Addrs     []string               `json:"addrs"`
+	Instances map[string]PublicAddrs `json:"instances,omitempty"`
+}
+
+// peerAddr returns the canonical address of a remote address ("" when it has none).
+func peerAddr(a net.Addr) string {
+	if a == nil {
+		return ""
+	}
+	ap, err := netip.ParseAddrPort(a.String())
+	if err != nil {
+		return ""
+	}
+	return ap.Addr().WithZone("").Unmap().String()
+}
+
+// urlHost returns the IP literal of the URL's host, or its lowercased host name.
+func urlHost(u string) (netip.Addr, string) {
+	pu, err := url.Parse(u)
+	if err != nil {
+		return netip.Addr{}, ""
+	}
+	h := pu.Hostname()
+	if a, err := netip.ParseAddr(h); err == nil {
+		return a.WithZone("").Unmap(), ""
+	}
+	return netip.Addr{}, strings.TrimSuffix(strings.ToLower(h), ".")
+}
+
+// autoAddrs returns the automatic fleet addresses: for every instance the addresses of its URL host and the peer
+// address of its last dial, distinct, sorted, at most maxAutoAddrs.
+func autoAddrs(list map[string]PublicAddrs) []string {
+	var out []string
+	for _, p := range list {
+		out = append(out, p.URL...)
+		out = append(out, p.Peer)
+	}
+	out = UnionAddrs(out)
+	if len(out) > maxAutoAddrs {
+		out = out[:maxAutoAddrs]
+	}
+	return orEmpty(out)
+}
+
+// setPeer records the peer address of a successful dial.
+func (c *Controller) setPeer(w *worker, peer string) {
+	c.mu.Lock()
+	w.addrs.Peer, w.addrs.At = peer, c.o.Now().UnixMilli()
+	c.mu.Unlock()
+	c.refreshAuto()
+}
+
+// refreshAuto updates the URL addresses of every instance (IP literal or the host watcher's answer; a name without an
+// answer keeps its last list), hands the URL names to the host watcher, stores kv fleet.auto_addrs when something
+// changed and, when the union changed, hands it to OnAutoAddrs and starts a share sync (SharedAllow.Auto).
+func (c *Controller) refreshAuto() {
+	c.autoMu.Lock()
+	defer c.autoMu.Unlock()
+	c.mu.Lock()
+	if !c.running {
+		c.mu.Unlock()
+		return
+	}
+	var names []string
+	inst := make(map[string]PublicAddrs, len(c.workers))
+	for id, w := range c.workers {
+		ip, name := urlHost(w.inst.URL)
+		switch {
+		case ip.IsValid():
+			w.addrs.URL = []string{ip.String()}
+		case name != "":
+			names = append(names, name)
+			if c.o.HostWatch != nil {
+				if r := c.o.HostWatch.Get(name); len(r.Addrs) > 0 {
+					l := make([]string, len(r.Addrs))
+					for i, a := range r.Addrs {
+						l[i] = a.String()
+					}
+					w.addrs.URL = l
+				}
+			}
+		}
+		inst[id] = clonePublic(w.addrs)
+	}
+	c.mu.Unlock()
+	if c.o.HostWatch != nil {
+		c.o.HostWatch.Set(WatchURLs, UnionAddrs(names))
+	}
+	addrs := autoAddrs(inst)
+	doc := autoDoc{Addrs: addrs, Instances: inst}
+	var cur autoDoc
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := c.o.Repo.GetJSON(ctx, autoAddrsKey, &cur); err != nil || !sameAutoDoc(cur, doc) {
+		if err := c.o.Repo.PutJSON(ctx, autoAddrsKey, doc); err != nil {
+			c.o.Log.Error("fleet: store the automatic fleet addresses", "error", err)
+		}
+	}
+	if slices.Equal(addrs, c.autoList) {
+		return
+	}
+	c.autoList = addrs
+	if c.o.OnAutoAddrs != nil {
+		c.o.OnAutoAddrs(slices.Clone(addrs))
+	}
+	c.SharesChanged()
+}
+
+func sameAutoDoc(a, b autoDoc) bool {
+	ja, _ := json.Marshal(a)
+	jb, _ := json.Marshal(b)
+	return bytes.Equal(ja, jb)
+}
+
+// autoReset drops the automatic fleet addresses after the fleet reset (the kv key is gone with it).
+func (c *Controller) autoReset() {
+	c.autoMu.Lock()
+	c.autoList = nil
+	c.autoMu.Unlock()
+	c.mu.Lock()
+	c.savedAddrs = nil
+	c.mu.Unlock()
+	if c.o.OnAutoAddrs != nil {
+		c.o.OnAutoAddrs(nil)
+	}
+}
+
+// ControllerAddress is one address the instances report for this controller, with how many instances report it.
+type ControllerAddress struct {
+	Addr      string
+	Instances int
+}
+
+// ControllerAddresses returns the distinct controller addresses the instances saw at their last connect (Health
+// controller_addr), with the number of instances that report each, most reported first.
+func (c *Controller) ControllerAddresses() []ControllerAddress {
+	n := map[string]int{}
+	for _, st := range c.Status() {
+		if st.Health != nil && st.Health.ControllerAddr != "" {
+			n[st.Health.ControllerAddr]++
+		}
+	}
+	out := make([]ControllerAddress, 0, len(n))
+	for a, k := range n {
+		out = append(out, ControllerAddress{Addr: a, Instances: k})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Instances != out[j].Instances {
+			return out[i].Instances > out[j].Instances
+		}
+		return out[i].Addr < out[j].Addr
+	})
+	return out
 }

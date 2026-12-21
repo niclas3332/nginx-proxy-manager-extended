@@ -9,6 +9,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"sync"
 	"time"
@@ -55,6 +56,9 @@ type SocketOptions struct {
 	// the client address (WithAuditIP).
 	Pair   func(ctx context.Context, req PairRequest) (PairResponse, error)
 	Member MemberHooks
+	// OnControllerAddr is called after a controller connection stored a new controller address (kv
+	// fleet.controller_addr); the server adds it to the automatic fleet addresses. nil = none. It must not block.
+	OnControllerAddr func(addr string)
 }
 
 // Socket serves /api/fleet/pair and /api/fleet/connect.
@@ -263,9 +267,30 @@ func (s *Socket) connect(w http.ResponseWriter, r *http.Request) {
 	s.conn.reset(keyKey(ip, Fingerprint(conn.RemoteKey())))
 	defer conn.Close()
 	if role == "controller" {
+		s.storeControllerAddr(ctx, ip)
 		s.o.Member.ServeController(conn)
 	} else {
 		s.o.Member.ServePeer(conn)
+	}
+}
+
+// storeControllerAddr keeps the controller's address as this instance sees it (kv fleet.controller_addr, canonical):
+// it is never banned here (automatic fleet addresses) and reported in Health. Only a change is written.
+func (s *Socket) storeControllerAddr(ctx context.Context, ip string) {
+	a, err := netip.ParseAddr(ip)
+	if err != nil {
+		return
+	}
+	addr := a.WithZone("").Unmap().String()
+	if ControllerAddr(ctx, s.o.Repo) == addr {
+		return
+	}
+	if err := s.o.Repo.PutJSON(ctx, controllerAddrKey, map[string]string{"addr": addr}); err != nil {
+		s.o.Log.Error("fleet socket: store the controller address", "error", err)
+		return
+	}
+	if s.o.OnControllerAddr != nil {
+		s.o.OnControllerAddr(addr)
 	}
 }
 

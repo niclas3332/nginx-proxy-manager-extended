@@ -65,11 +65,15 @@ func fleetReset(ctx context.Context, getenv func(string) string, args []string, 
 		return fmt.Errorf("revoke the fleet tokens: %w", err)
 	}
 	// fleet-reset is the way out: a fleet allow list that cannot be read is reported and the reset goes on
-	var dropped []string
+	var dropped, droppedHosts []string
 	var res mergeResult
-	allow, allowErr := fleet.AllowAtStart(ctx, repo)
+	lists, allowErr := fleet.AllowAtStart(ctx, repo)
+	allow := lists.CIDRs
 	if allowErr == nil {
 		dropped, allowErr = fleet.KeepAllow(ctx, allow, mergeAllowDirect(st, &res), slog.New(slog.DiscardHandler))
+	}
+	if allowErr == nil {
+		droppedHosts, allowErr = fleet.KeepAllowHosts(ctx, lists.Hosts, mergeHostsDirect(st), slog.New(slog.DiscardHandler))
 	}
 	if err := repo.Reset(ctx, running); err != nil {
 		return fmt.Errorf("reset the fleet (%d fleet token(s) were revoked): %w", revoked, err)
@@ -91,12 +95,16 @@ func fleetReset(ctx context.Context, getenv func(string) string, args []string, 
 	case allowErr != nil:
 		lines = append(lines, fmt.Sprintf("The fleet allow list could not be moved into this instance's scanner allow list (%v); its entries no longer apply.",
 			allowErr))
-	case len(allow) > 0:
+	case len(allow)+len(lists.Hosts) > 0:
 		lines = append(lines, fmt.Sprintf("Kept %d entries of the fleet allow list in this instance's scanner allow list (%d new, %d were there already).",
 			res.added+res.present, res.added, res.present))
 		if len(dropped) > 0 {
 			lines = append(lines, fmt.Sprintf("Dropped %d entries (the allow list holds at most %d): %s.", len(dropped), scanner.MaxAllowCIDRs,
 				strings.Join(dropped, ", ")))
+		}
+		if len(droppedHosts) > 0 {
+			lines = append(lines, fmt.Sprintf("Dropped %d hostname entries (the allow list holds at most %d): %s.", len(droppedHosts),
+				scanner.MaxAllowHosts, strings.Join(droppedHosts, ", ")))
 		}
 		if running && res.added > 0 {
 			lines = append(lines, "Do not change the scanner allow list or settings before the restart: the running npme would overwrite the kept entries.")
@@ -126,6 +134,28 @@ func fleetReset(ctx context.Context, getenv func(string) string, args []string, 
 
 // mergeResult counts what mergeAllowDirect did: entries added and entries that were already in allow_cidrs.
 type mergeResult struct{ added, present int }
+
+// mergeHostsDirect is fleet.KeepAllowHosts's merge without a running scanner: it adds the hostnames to the stored
+// allow_hosts up to 20 and returns the rest.
+func mergeHostsDirect(st *store.Store) func(ctx context.Context, names []string) ([]string, error) {
+	return func(ctx context.Context, names []string) ([]string, error) {
+		set, invalid, err := scanner.LoadSettings(ctx, st)
+		if err != nil {
+			return nil, err
+		}
+		if invalid {
+			return nil, errors.New("the stored scanner settings cannot be read")
+		}
+		out, dropped := scanner.MergeHostsInto(set.AllowHosts, names)
+		if len(out) != len(set.AllowHosts) {
+			set.AllowHosts = out
+			if err := scanner.SaveSettings(ctx, st, set); err != nil {
+				return nil, err
+			}
+		}
+		return dropped, nil
+	}
+}
 
 // mergeAllowDirect is fleet.KeepAllow's merge without a running scanner: it adds the entries to the stored allow_cidrs
 // (scanner.LoadSettings/SaveSettings) up to 100 and returns the rest; *res counts them. Unreadable stored settings are

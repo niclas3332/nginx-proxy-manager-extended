@@ -12,6 +12,9 @@ type Health struct {
 	CertsExpiring14d int    `json:"certs_expiring_14d"`
 	OpenIncidents    int    `json:"open_incidents"`
 	AppsMode         bool   `json:"apps_mode"`
+	// ControllerAddr is the controller's address as this instance saw it at the last connect (kv
+	// fleet.controller_addr); empty when unknown.
+	ControllerAddr string `json:"controller_addr,omitempty"`
 }
 
 // Types of the lines on the notice channel.

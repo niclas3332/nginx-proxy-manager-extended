@@ -856,9 +856,10 @@ type ShareApplierOptions struct {
 	Proxy  *proxy.Service // nil: access list copies are not handled (and no host uses a copy)
 	// HostIDs maps host keys (HostKeyOf) to the IDs of the local hosts (see HostIDsFunc); nil = no hosts.
 	HostIDs func(ctx context.Context) (map[string]string, error)
-	// Allow gets the entries of the allow list copy after every change (nil when the copy is gone); the server sets
-	// scanner.SetSharedAllow. nil = none.
-	Allow func(cidrs []string)
+	// Allow gets the entries, hostnames and automatic addresses of the allow list copy after every change (all nil when
+	// the copy is gone); the server sets scanner.SetSharedAllow, SetSharedHosts and SetFleetAuto (with the controller
+	// address). nil = none.
+	Allow func(cidrs, hosts, auto []string)
 	// Probes gets the monitor definitions the instance checks for the controller (the uptime remote runner); nil = the
 	// instance checks nothing for the controller.
 	Probes ProbeTarget

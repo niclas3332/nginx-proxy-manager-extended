@@ -65,6 +65,23 @@ type fleetSelectorInstance struct {
 	LastSeenAt *time.Time    `json:"last_seen_at,omitempty"`
 	UIURL      string        `json:"ui_url" doc:"The instance's own UI"`
 	Health     *fleet.Health `json:"health,omitempty"`
+	Addresses  fleetAddrBody `json:"addresses" doc:"The instance's public addresses as this controller sees them; they are never blocked in the fleet (automatic fleet addresses)"`
+}
+
+// fleetAddrBody are the public addresses of an instance.
+type fleetAddrBody struct {
+	Peer string     `json:"peer" doc:"The address the controller's last connection reached (empty before the first connection)"`
+	URL  []string   `json:"url" doc:"The addresses of the host of the instance's URL: the IP address itself, or its A/AAAA answers (last good answer)"`
+	At   *time.Time `json:"at,omitempty" doc:"Time of the last connection"`
+}
+
+func fleetAddrs(p fleet.PublicAddrs) fleetAddrBody {
+	b := fleetAddrBody{Peer: p.Peer, URL: orEmpty(p.URL)}
+	if p.At > 0 {
+		t := time.UnixMilli(p.At).UTC()
+		b.At = &t
+	}
+	return b
 }
 
 type fleetInstancesOutput struct {
@@ -201,6 +218,7 @@ func registerFleetLists(h huma.API, d Deps, root *rootHandler) {
 			out.Body.Instances = append(out.Body.Instances, fleetSelectorInstance{
 				ID: i.ID, Name: i.Name, State: i.State, Version: i.Version, Compatible: i.Compatible,
 				Since: timePtr(i.Since), LastSeenAt: timePtr(i.LastSeenAt), UIURL: i.UIURL, Health: i.Health,
+				Addresses: fleetAddrs(i.Addrs),
 			})
 		}
 		return out, nil

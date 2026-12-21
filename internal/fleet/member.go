@@ -80,6 +80,9 @@ type MemberOptions struct {
 	// MergeAllow adds entries to the local allow list and returns those that did not fit (scanner.MergeAllow); the
 	// controller removal keeps the allow list copy with it. nil = the copy's entries are dropped.
 	MergeAllow func(ctx context.Context, cidrs []string) (dropped []string, err error)
+	// MergeAllowHosts adds hostnames to the local allow_hosts and returns those that did not fit
+	// (scanner.MergeAllowHosts); the removal of the controller keeps the copy's hostnames with it. nil = dropped.
+	MergeAllowHosts func(ctx context.Context, names []string) (dropped []string, err error)
 	// Probes runs the checks of the controller's monitors (the uptime remote runner, also Shares' ProbeTarget): it runs
 	// while a controller connection is up, its results go out on the notice channel. nil = none.
 	Probes ProbeRunner
@@ -709,6 +712,7 @@ func (m *Member) health(ctx context.Context) Health {
 	if h.Version == "" {
 		h.Version = m.o.Version
 	}
+	h.ControllerAddr = ControllerAddr(ctx, m.o.Repo)
 	return h
 }
 

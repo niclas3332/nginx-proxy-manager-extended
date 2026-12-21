@@ -78,10 +78,15 @@ func (s *Service) SetOnUserAgents(fn func(patterns []string)) {
 	s.pushUALocked()
 }
 
-// storeLocked makes c the config in use and hands a changed user-agent list to the hook. The caller holds cfgMu.
+// storeLocked makes c the config in use, hands a changed user-agent list to the hook and the hostname entries to the
+// host watcher. The caller holds cfgMu.
 func (s *Service) storeLocked(c *config) {
 	s.cfg.Store(c)
 	s.pushUALocked()
+	if s.watcher != nil { // Set never blocks; a new name is resolved within a second and rebuilds the config then
+		s.watcher.Set(WatchLocal, c.set.AllowHosts)
+		s.watcher.Set(WatchShared, s.sharedHosts)
+	}
 }
 
 // pushUALocked calls the user-agent hook when the effective list differs from the one it got last. The caller holds

@@ -17,11 +17,15 @@ const settingsKey = "scanner.settings"
 
 const (
 	maxAllowCIDRs     = 100
+	maxAllowHosts     = 20
 	maxCustomPatterns = 100
 )
 
 // MaxAllowCIDRs is the most entries allow_cidrs holds.
 const MaxAllowCIDRs = maxAllowCIDRs
+
+// MaxAllowHosts is the most hostname entries an allow list holds (allow_hosts, the fleet list and its copy).
+const MaxAllowHosts = maxAllowHosts
 
 // Settings are the scanner blocker settings (config kv key scanner.settings).
 type Settings struct {
@@ -33,8 +37,10 @@ type Settings struct {
 	NotFoundThreshold int      `json:"not_found_threshold"`
 	NeverBlockPrivate bool     `json:"never_block_private"`
 	AllowCIDRs        []string `json:"allow_cidrs"`
-	BuiltinPatterns   bool     `json:"builtin_patterns"`
-	CustomPatterns    []string `json:"custom_patterns"`
+	// AllowHosts are host names whose addresses are never blocked (resolved by the host watcher; at most 20).
+	AllowHosts      []string `json:"allow_hosts"`
+	BuiltinPatterns bool     `json:"builtin_patterns"`
+	CustomPatterns  []string `json:"custom_patterns"`
 	// IPv6PrefixBlock is off or 64: with 64 an automatic block of an IPv6 address blocks its /64.
 	IPv6PrefixBlock string `json:"ipv6_prefix_block"`
 	// HostSweep blocks an address that requests many different hosts in a short time.
@@ -84,7 +90,7 @@ const (
 func DefaultSettings() Settings {
 	return Settings{
 		Enabled: true, Threshold: 5, WindowMinutes: 10, BlockMinutes: 1440, Escalate: true,
-		NeverBlockPrivate: true, AllowCIDRs: []string{}, BuiltinPatterns: true, CustomPatterns: []string{},
+		NeverBlockPrivate: true, AllowCIDRs: []string{}, AllowHosts: []string{}, BuiltinPatterns: true, CustomPatterns: []string{},
 		IPv6PrefixBlock: IPv6PrefixOff,
 		HostSweep:       HostSweepRule{Enabled: true, Hosts: 8, WindowMinutes: 10},
 		DefaultServer:   ToggleRule{Enabled: true},
@@ -112,9 +118,54 @@ func (s *Settings) Normalize() error {
 		}
 		cidrs[i] = p.String()
 	}
+	if len(s.AllowHosts) > maxAllowHosts {
+		return &hosts.ValidationError{Field: "allow_hosts", Reason: fmt.Sprintf("at most %d entries", maxAllowHosts)}
+	}
+	names := make([]string, 0, len(s.AllowHosts))
+	for i, h := range s.AllowHosts {
+		n, err := NormalizeHostname(h)
+		if err != nil {
+			return &hosts.ValidationError{Field: fmt.Sprintf("allow_hosts[%d]", i), Reason: err.Error()}
+		}
+		if !slices.Contains(names, n) {
+			names = append(names, n)
+		}
+	}
 	*s = s.WithRules(r)
 	s.AllowCIDRs = cidrs
+	s.AllowHosts = names
 	return nil
+}
+
+// NormalizeHostname returns the canonical form of a hostname allow entry: lowercase, a trailing dot dropped, at most
+// 253 characters, labels of a-z, 0-9 and - (1..63 characters, not starting or ending with -), at least one dot, not an
+// IP address, no wildcard.
+func NormalizeHostname(v string) (string, error) {
+	n := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(v)), ".")
+	switch {
+	case n == "":
+		return "", fmt.Errorf("must be a host name")
+	case len(n) > 253:
+		return "", fmt.Errorf("at most 253 characters")
+	case strings.Contains(n, "*"):
+		return "", fmt.Errorf("must not contain a wildcard")
+	case !strings.Contains(n, "."):
+		return "", fmt.Errorf("must hold at least one dot (a full domain name)")
+	}
+	if _, err := netip.ParseAddr(n); err == nil {
+		return "", fmt.Errorf("must be a host name, not an IP address (add addresses as cidr)")
+	}
+	for _, l := range strings.Split(n, ".") {
+		if len(l) < 1 || len(l) > 63 || l[0] == '-' || l[len(l)-1] == '-' {
+			return "", fmt.Errorf("every label must have 1..63 characters and must not start or end with -")
+		}
+		for _, c := range l {
+			if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-') {
+				return "", fmt.Errorf("may only contain a-z, 0-9, - and dots")
+			}
+		}
+	}
+	return n, nil
 }
 
 // NormalizeAllowList canonicalizes an allow list like allow_cidrs (an address becomes /32 or /128, no host bits,

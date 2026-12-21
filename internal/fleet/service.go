@@ -68,7 +68,13 @@ type ServiceOptions struct {
 	// MergeAllow adds entries to the local allow list and returns those that did not fit (scanner.MergeAllow); it keeps
 	// the fleet allow list when the role goes back to off. nil = the entries are dropped.
 	MergeAllow func(ctx context.Context, cidrs []string) (dropped []string, err error)
-	Log        *slog.Logger
+	// OnAllowHostsChanged gets the hostname entries of the fleet allow list after every change on this controller (nil
+	// after the role went back to off); the server sets scanner.SetSharedHosts. nil = none.
+	OnAllowHostsChanged func(names []string)
+	// MergeAllowHosts adds hostnames to the local allow_hosts and returns those that did not fit
+	// (scanner.MergeAllowHosts); it keeps the fleet list's hostnames when the role goes back to off. nil = dropped.
+	MergeAllowHosts func(ctx context.Context, names []string) (dropped []string, err error)
+	Log             *slog.Logger
 }
 
 // Service is the facade the REST operations and the server use.
@@ -364,7 +370,11 @@ func (s *Service) UpdateController(ctx context.Context, actor authz.Principal, p
 }
 
 // ControllerView is the controller part of the overview.
-type ControllerView struct{ Instances []InstanceStatus }
+type ControllerView struct {
+	Instances []InstanceStatus
+	// ControllerAddresses are the distinct addresses the instances see this controller connect from (goal 11).
+	ControllerAddresses []ControllerAddress
+}
 
 // ManagedView is the managed part of the overview.
 type ManagedView struct {
@@ -378,6 +388,8 @@ type ManagedView struct {
 	Duty           bool
 	OnlySelfCut    bool
 	Peers          []PeerStatus
+	// ControllerAddr is the controller's address as this instance saw it at the last connect (empty when unknown).
+	ControllerAddr string
 }
 
 // Overview is the state for the Fleet page.
@@ -401,9 +413,10 @@ func (s *Service) Overview(ctx context.Context) (Overview, error) {
 	ov := Overview{Role: role, Settings: st}
 	switch role {
 	case RoleController:
-		ov.Controller = &ControllerView{Instances: []InstanceStatus{}}
+		ov.Controller = &ControllerView{Instances: []InstanceStatus{}, ControllerAddresses: []ControllerAddress{}}
 		if s.o.Controller != nil {
 			ov.Controller.Instances = s.o.Controller.Status()
+			ov.Controller.ControllerAddresses = s.o.Controller.ControllerAddresses()
 		}
 	case RoleManaged:
 		if s.o.Member == nil {
@@ -417,6 +430,7 @@ func (s *Service) Overview(ctx context.Context) (Overview, error) {
 		v := &ManagedView{
 			ControllerName: mem.ControllerName, Connected: ms.Connected, Since: mem.CreatedAt, LastSeen: ms.ControllerSeen,
 			Preset: mem.Preset, Offline: ms.ControllerOffline, Duty: ms.Duty, OnlySelfCut: ms.OnlySelfCut, Peers: ms.Peers,
+			ControllerAddr: ControllerAddr(ctx, s.o.Repo),
 		}
 		if k, _, _, _, err := ssh.ParseAuthorizedKey([]byte(mem.ControllerKey)); err == nil {
 			v.ControllerFP = Fingerprint(k)

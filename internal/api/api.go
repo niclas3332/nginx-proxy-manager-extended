@@ -112,6 +112,9 @@ type Deps struct {
 	// shared = the copy a controller shares with this instance, controller = that controller's name. nil = only the
 	// local allow_cidrs.
 	AllowSources func(ctx context.Context) (fleet []string, shared []string, controller string)
+	// AllowHostSources returns the hostname entries of the fleet allow list (fleet, on a controller) and of the copy
+	// a controller shares (shared). nil = none.
+	AllowHostSources func(ctx context.Context) (fleet []string, shared []string)
 	// CrowdSecAccessLogPath is the path of the access log file for CrowdSec (shown in the settings).
 	CrowdSecAccessLogPath string
 	// Sites serves the static sites, their versions, upload URLs, release sources and workflows.

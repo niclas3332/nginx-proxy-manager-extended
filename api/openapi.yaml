@@ -365,7 +365,7 @@ components:
           readOnly: true
           type: string
         cidr:
-          description: IPv4 or IPv6 address or CIDR (no host bits)
+          description: IPv4 or IPv6 address or CIDR (no host bits); exactly one of cidr and hostname
           examples:
             - 203.0.113.9
           maxLength: 64
@@ -373,8 +373,12 @@ components:
         fleet:
           description: Add the entry to the fleet allow list (fleet controller only)
           type: boolean
-      required:
-        - cidr
+        hostname:
+          description: A host name whose addresses are never blocked (e.g. a dynamic-DNS name); exactly one of cidr and hostname
+          examples:
+            - home.example.org
+          maxLength: 253
+          type: string
       type: object
     AddScannerAllowEntryOutputBody:
       additionalProperties: false
@@ -401,8 +405,16 @@ components:
           description: "Scanner blocks released because the entry is now never blocked (dry run: active blocks inside the entry). Always 0 with fleet: the blocks are released in the background within seconds."
           format: int64
           type: integer
+        resolved:
+          description: "Hostname entry: the addresses it resolved to (empty for an address entry or when the lookup failed without an earlier answer)"
+          items:
+            type: string
+          type:
+            - array
+            - "null"
       required:
         - entry
+        - resolved
         - added
         - released_blocks
         - dry_run
@@ -5157,6 +5169,27 @@ components:
         - name
         - credential
       type: object
+    FleetAddrBody:
+      additionalProperties: false
+      properties:
+        at:
+          description: Time of the last connection
+          format: date-time
+          type: string
+        peer:
+          description: The address the controller's last connection reached (empty before the first connection)
+          type: string
+        url:
+          description: "The addresses of the host of the instance's URL: the IP address itself, or its A/AAAA answers (last good answer)"
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+      required:
+        - peer
+        - url
+      type: object
     FleetConnTextOutputBody:
       additionalProperties: false
       properties:
@@ -5181,6 +5214,13 @@ components:
     FleetController:
       additionalProperties: false
       properties:
+        controller_addresses:
+          description: The addresses the instances see this controller connect from, with how many instances report each
+          items:
+            $ref: "#/components/schemas/FleetControllerAddrBody"
+          type:
+            - array
+            - "null"
         instances:
           items:
             $ref: "#/components/schemas/FleetInstanceBody"
@@ -5188,6 +5228,20 @@ components:
             - array
             - "null"
       required:
+        - instances
+        - controller_addresses
+      type: object
+    FleetControllerAddrBody:
+      additionalProperties: false
+      properties:
+        addr:
+          type: string
+        instances:
+          description: How many instances report this address
+          format: int64
+          type: integer
+      required:
+        - addr
         - instances
       type: object
     FleetEntriesOutputBody:
@@ -5359,6 +5413,9 @@ components:
       properties:
         connected:
           type: boolean
+        controller_addr:
+          description: The controller's address as this instance saw it at the last connection; never blocked here. Empty when unknown
+          type: string
         controller_fp:
           type: string
         controller_name:
@@ -5396,6 +5453,7 @@ components:
         - duty
         - only_self_cut
         - peers
+        - controller_addr
       type: object
     FleetOKOutputBody:
       additionalProperties: false
@@ -5480,6 +5538,9 @@ components:
     FleetSelectorInstance:
       additionalProperties: false
       properties:
+        addresses:
+          $ref: "#/components/schemas/FleetAddrBody"
+          description: The instance's public addresses as this controller sees them; they are never blocked in the fleet (automatic fleet addresses)
         compatible:
           description: Same major.minor version as this controller (writes allowed)
           type: boolean
@@ -5515,6 +5576,7 @@ components:
         - version
         - compatible
         - ui_url
+        - addresses
       type: object
     FleetSettingsBody:
       additionalProperties: false
@@ -6642,6 +6704,8 @@ components:
         certs_expiring_14d:
           format: int64
           type: integer
+        controller_addr:
+          type: string
         data_free_bytes:
           format: int64
           minimum: 0
@@ -7938,19 +8002,24 @@ components:
           readOnly: true
           type: string
         entries:
-          description: local entries first, then fleet and shared entries
+          description: local entries first, then fleet, shared and automatic entries
           items:
             $ref: "#/components/schemas/ScannerAllowEntryBody"
           type:
             - array
             - "null"
         max:
-          description: Most entries per list (local and fleet each)
+          description: Most address entries per list (local and fleet each)
+          format: int64
+          type: integer
+        max_hostnames:
+          description: Most hostname entries per list (local and fleet each)
           format: int64
           type: integer
       required:
         - entries
         - max
+        - max_hostnames
       type: object
     ListScannerBlocksOutputBody:
       additionalProperties: false
@@ -10503,11 +10572,14 @@ components:
           readOnly: true
           type: string
         cidr:
-          description: The removed entry (canonical form)
+          description: The removed entry (canonical form); empty for a hostname entry
           type: string
         dry_run:
           description: true when the entry was only checked and not removed
           type: boolean
+        hostname:
+          description: The removed hostname entry (canonical form)
+          type: string
       required:
         - cidr
         - dry_run
@@ -10983,19 +11055,39 @@ components:
       additionalProperties: false
       properties:
         cidr:
-          description: "Canonical form: an address is a /32 or /128"
+          description: "Canonical form: an address is a /32 or /128. Empty for a hostname entry"
           examples:
             - 198.51.100.0/24
+          type: string
+        hostname:
+          description: "A hostname entry: its addresses (resolved) are never blocked. Empty for an address entry"
+          examples:
+            - home.example.org
+          type: string
+        resolve_error:
+          description: "Hostname entry: why the last lookup failed (the last good addresses still apply)"
+          type: string
+        resolved:
+          description: "Hostname entry: the addresses of the last good answer (at most 16; kept when a later lookup fails)"
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        resolved_at:
+          description: "Hostname entry: time of the last good answer"
+          format: date-time
           type: string
         shared_by:
           description: Name of the controller that shares the entry (source shared)
           type: string
         source:
-          description: "local: this instance's allow list (allow_cidrs); fleet: the fleet allow list of this controller; shared: shared by the fleet controller (change it there)"
+          description: "local: this instance's allow list (allow_cidrs, allow_hosts); fleet: the fleet allow list of this controller; shared: shared by the fleet controller (change it there); auto: Fleet (automatic), an address of a fleet instance or of the controller (read-only)"
           enum:
             - local
             - fleet
             - shared
+            - auto
           type: string
       required:
         - cidr
@@ -11194,6 +11286,16 @@ components:
           type:
             - array
             - "null"
+        allow_hosts:
+          description: "Host names whose addresses are never blocked (at most 20; resolved every 5 minutes, the last good answer is kept). Absent on a change: the stored list stays."
+          examples:
+            - - home.example.org
+          items:
+            type: string
+          maxItems: 20
+          type:
+            - array
+            - "null"
         block_minutes:
           description: Duration of an automatic block in minutes (1..43200)
           examples:
@@ -11285,6 +11387,16 @@ components:
             - - 198.51.100.0/24
           items:
             type: string
+          type:
+            - array
+            - "null"
+        allow_hosts:
+          description: "Host names whose addresses are never blocked (at most 20; resolved every 5 minutes, the last good answer is kept). Absent on a change: the stored list stays."
+          examples:
+            - - home.example.org
+          items:
+            type: string
+          maxItems: 20
           type:
             - array
             - "null"
@@ -13816,6 +13928,16 @@ components:
             - - 198.51.100.0/24
           items:
             type: string
+          type:
+            - array
+            - "null"
+        allow_hosts:
+          description: "Host names whose addresses are never blocked (at most 20; resolved every 5 minutes, the last good answer is kept). Absent on a change: the stored list stays."
+          examples:
+            - - home.example.org
+          items:
+            type: string
+          maxItems: 20
           type:
             - array
             - "null"
@@ -23569,19 +23691,28 @@ paths:
         - apps
   /api/v1/scanner/allow-list:
     delete:
-      description: Removes an address or CIDR from this instance's allow list; the address can be blocked again from its next scored request (released blocks are not restored). 404 not_found when the entry is not in the list; an entry shared by the fleet controller gives 409 fleet_managed. fleet=true removes it from the fleet allow list (fleet controller only, else 409 fleet_wrong_role). Recorded in the audit log as scanner.allow_removed. Needs settings:write on all resources.
+      description: Removes an address or CIDR from this instance's allow list; the address can be blocked again from its next scored request (released blocks are not restored). 404 not_found when the entry is not in the list; an entry shared by the fleet controller gives 409 fleet_managed. fleet=true removes it from the fleet allow list (fleet controller only, else 409 fleet_wrong_role). hostname= instead of cidr= removes a hostname entry (exactly one of them, else 422 invalid_input). An automatic fleet address gives 409 fleet_managed. Recorded in the audit log as scanner.allow_removed. Needs settings:write on all resources.
       operationId: remove-scanner-allow-entry
       parameters:
-        - description: The entry (address or CIDR)
+        - description: The entry (address or CIDR); exactly one of cidr and hostname
           explode: false
           in: query
           name: cidr
-          required: true
           schema:
-            description: The entry (address or CIDR)
+            description: The entry (address or CIDR); exactly one of cidr and hostname
             examples:
               - 203.0.113.9
             maxLength: 64
+            type: string
+        - description: The hostname entry; exactly one of cidr and hostname
+          explode: false
+          in: query
+          name: hostname
+          schema:
+            description: The hostname entry; exactly one of cidr and hostname
+            examples:
+              - home.example.org
+            maxLength: 253
             type: string
         - description: Remove the entry from the fleet allow list (fleet controller only)
           explode: false
@@ -23617,7 +23748,7 @@ paths:
       tags:
         - scanner
     get:
-      description: "The addresses and CIDRs that are never blocked by the scanner blocker or CrowdSec: this instance's allow_cidrs (local) and, in a fleet, the fleet allow list (fleet, on the controller) or the entries the controller shares (shared). Loopback, trusted proxies and private addresses are never blocked anyway and are not listed. Needs logs:read on all resources."
+      description: "The addresses, CIDRs and host names that are never blocked by the scanner blocker or CrowdSec: this instance's allow_cidrs and allow_hosts (local) and, in a fleet, the fleet allow list (fleet, on the controller) or the entries the controller shares (shared), and the automatic fleet addresses (auto: the addresses of the fleet's instances and of the controller, read-only). A hostname entry carries its resolved addresses (the last good answer, kept when a lookup fails), resolved_at and resolve_error. Loopback, trusted proxies and private addresses are never blocked anyway and are not listed. Needs logs:read on all resources."
       operationId: list-scanner-allow-list
       responses:
         "200":
@@ -23639,7 +23770,7 @@ paths:
       tags:
         - scanner
     post:
-      description: "Adds an address or CIDR to this instance's allow list (allow_cidrs, at most 100 entries; 422 invalid_input above). npme releases the scanner blocks inside it at once (released_blocks; a range block within about 10 seconds) and never blocks it again. While CrowdSec is on, npme also deletes the CrowdSec decisions whose value is exactly this address or range at the Local API with the machine login; the result is in crowdsec (also when the entry was already in the list; the entry is saved also when that fails). An entry already in the list changes nothing (added false). fleet=true adds it to the fleet allow list (fleet controller only, else 409 fleet_wrong_role; at most 100 entries): it applies on this controller at once and on the instances it is shared with (update-fleet-share kind allow_list) at their next sync. Recorded in the audit log as scanner.allow_added (with crowdsec_deleted and crowdsec_error; for an entry already in the list with added false, and only when CrowdSec deleted decisions or failed). Needs settings:write on all resources."
+      description: "Adds an address or CIDR to this instance's allow list (allow_cidrs, at most 100 entries; 422 invalid_input above). npme releases the scanner blocks inside it at once (released_blocks; a range block within about 10 seconds) and never blocks it again. While CrowdSec is on, npme also deletes the CrowdSec decisions whose value is exactly this address or range at the Local API with the machine login; the result is in crowdsec (also when the entry was already in the list; the entry is saved also when that fails). An entry already in the list changes nothing (added false). fleet=true adds it to the fleet allow list (fleet controller only, else 409 fleet_wrong_role; at most 100 entries): it applies on this controller at once and on the instances it is shared with (update-fleet-share kind allow_list) at their next sync. Recorded in the audit log as scanner.allow_added (with crowdsec_deleted and crowdsec_error; for an entry already in the list with added false, and only when CrowdSec deleted decisions or failed). Instead of cidr, hostname (at most 253 characters, at most 20 hostname entries per list) adds a host name whose addresses are never blocked: npme resolves it at once (resolved; then every 5 minutes, keeping the last good answer) and releases the blocks of its addresses. Both or neither of cidr and hostname: 422 invalid_input. Needs settings:write on all resources."
       operationId: add-scanner-allow-entry
       parameters:
         - description: Validate the entry without saving it
