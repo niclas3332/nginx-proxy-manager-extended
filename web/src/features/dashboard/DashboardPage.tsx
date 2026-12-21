@@ -5,7 +5,6 @@ import {
   CircleAlert,
   CircleCheck,
   Clock,
-  Plus,
   RotateCw,
   ShieldAlert,
   ShieldX,
@@ -39,12 +38,13 @@ import { openErrorIncidentsQuery } from "../errors/api";
 import { formatRate, hostKey, type ErrorIncident } from "../errors/model";
 import { InstanceBanners } from "../fleet/InstanceBanners";
 import { instancePath, listPath } from "../fleet/instance";
-import { rowKey, selectionRef, useFleetInstances, useLiveFleet, useMergedList, useSelection, type Tagged } from "../fleet/lists";
+import { rowKey, useFleetInstances, useLiveFleet, useMergedList, useSelection, type Tagged } from "../fleet/lists";
 import { sumSeries, sumSummary, sumTop } from "../fleet/merge";
 import { healthProblems, stateLabel, stateTone } from "../fleet/model";
 import { hostsQuery, type Host } from "../hosts/api";
 import { kindMeta } from "../hosts/kinds";
 import { kinds } from "../hosts/model";
+import { NewOnInstanceButton } from "../fleet/RunsOn";
 import { ProxySuggestions } from "../proxy-profiles/ProxySuggestions";
 import { SecurityCard } from "../security/SecurityCard";
 import { AnalyticsOff } from "../settings/AnalyticsSettingsForm";
@@ -639,16 +639,7 @@ function HostsCard({ canWrite }: { canWrite: boolean }) {
             <EmptyState
               title="No hosts yet"
               description="A host tells nginx where to send requests for a domain."
-              action={
-                canWrite && (
-                  <Button asChild size="sm">
-                    <Link to={instancePath(selectionRef(sel.value) ?? null, "/hosts/new")}>
-                      <Plus aria-hidden />
-                      Add host
-                    </Link>
-                  </Button>
-                )
-              }
+              action={canWrite && <NewOnInstanceButton to="/hosts/new" label="Add host" />}
             />
           }
         >
@@ -687,11 +678,41 @@ function HostsCard({ canWrite }: { canWrite: boolean }) {
   );
 }
 
+/** nginx of every other instance under All, from their health reports (one line each). */
+function FleetNginx() {
+  const fleet = useFleetInstances();
+  return (
+    <ul className="space-y-1.5 border-t border-line pt-3 text-[13px]">
+      {fleet.instances.map((i) => (
+        <li key={i.id} className="flex items-center justify-between gap-3">
+          <span className="min-w-0 truncate">{i.name}</span>
+          {i.state === "offline" || i.state === "connecting" ? (
+            <Badge tone="neutral" dot>
+              {stateLabel(i.state)}
+            </Badge>
+          ) : !i.health ? (
+            <span className="text-muted">No health report yet</span>
+          ) : (
+            <span className="flex shrink-0 items-center gap-2">
+              {i.health.last_reload_error && <span className="text-danger">Last reload failed</span>}
+              <Badge tone={i.health.nginx_running ? "ok" : "danger"} dot>
+                {i.health.nginx_running ? "Running" : "Not running"}
+              </Badge>
+            </span>
+          )}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 function NginxCard() {
   const fleet = useFleetInstances();
   const sel = useSelection();
-  // One other instance selected: its nginx state comes from its health report; else this instance's nginx status.
+  // One other instance selected: its nginx state comes from its health report; else this instance's nginx status
+  // (under All named, with one line per other instance below it).
   const remote = fleet.isController ? fleet.find(sel.value) : undefined;
+  const all = fleet.isController && sel.value === "all";
   const nginx = useNginxStatus(!remote);
   const health = remote?.health;
   return (
@@ -699,7 +720,7 @@ function NginxCard() {
       <CardHeader
         title={remote ? `nginx on ${remote.name}` : "nginx"}
         actions={
-          <Link to={remote ? "/fleet" : "/settings"} className="text-[13px] font-medium text-accent hover:underline">
+          <Link to={remote || all ? "/fleet" : "/settings"} className="text-[13px] font-medium text-accent hover:underline">
             Details
           </Link>
         }
@@ -722,6 +743,7 @@ function NginxCard() {
           <QueryState query={nginx} loading={<Skeleton className="h-12 w-full" />}>
             {(s) => (
               <div className="space-y-1.5 text-[13px]">
+                {all && <p className="font-medium">{fleet.localName}</p>}
                 {s.running ? (
                   <Badge tone="ok" dot>
                     Running
@@ -736,6 +758,11 @@ function NginxCard() {
               </div>
             )}
           </QueryState>
+        )}
+        {all && (
+          <div className="mt-3">
+            <FleetNginx />
+          </div>
         )}
       </CardContent>
     </Card>
