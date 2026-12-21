@@ -83,7 +83,7 @@ func TestResponsesRender(t *testing.T) {
 
 	// a honeypot answering with a site: 200 serves it, another status through error_page
 	hp := hosts.Host{ID: idB, Name: "trap", Kind: hosts.KindHoneypot, Enabled: true, Domains: []string{"trap.example.com"},
-		Network: hosts.NetworkPolicy{Mode: "everyone", Deny: "403"},
+		Network:  hosts.NetworkPolicy{Mode: "everyone", Deny: "403"},
 		Honeypot: &hosts.HoneypotConfig{Response: hosts.HoneypotSite, Ban: hosts.HoneypotBanRule, Status: 200, SiteID: site}}
 	mustContain(t, "honeypot 200", flat(hosts.State{Hosts: []hosts.Host{hp}, Sites: names}, "http/"+idB+".conf"),
 		"root /data/sites/"+site+"/current;", "try_files $npme_page_file /index.html =404;")
