@@ -129,6 +129,18 @@ type AppRef struct {
 type HoneypotRef struct {
 	Response string `yaml:"response"`
 	Ban      string `yaml:"ban"`
+	// Status and Site (by name): response site only
+	Status int    `yaml:"status,omitempty"`
+	Site   string `yaml:"site,omitempty"`
+}
+
+// ResponseRef is a host's own answer to blocked addresses or limited requests (the REST fields block_response and
+// limit_response): kind inherit, close, status (status, body) or site (status, the site by name).
+type ResponseRef struct {
+	Kind   string `yaml:"kind"`
+	Status int    `yaml:"status,omitempty"`
+	Body   string `yaml:"body,omitempty"`
+	Site   string `yaml:"site,omitempty"`
 }
 
 // HasV1 reports whether d has YAML v1 content (networks, proxy profiles, access lists, DNS credentials,

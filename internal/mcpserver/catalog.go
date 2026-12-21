@@ -210,6 +210,8 @@ var catalog = []catalogEntry{
 	{op: "update-scanner-settings", notes: []string{noteReplace}},
 	{op: "get-scanner-rules"},
 	{op: "update-scanner-rule-overrides"},
+	{op: "get-block-responses"},
+	{op: "update-block-responses", notes: []string{noteReplace}},
 	{op: "list-sites"},
 	{op: "get-site"},
 	{op: "create-site"},

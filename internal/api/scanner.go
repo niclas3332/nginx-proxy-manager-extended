@@ -650,6 +650,7 @@ func registerScanner(h huma.API, d Deps) {
 
 	registerScannerAllow(h, d)
 	registerScannerRules(h, d)
+	registerResponses(h, d)
 }
 
 type scannerRuleBody struct {

@@ -25,6 +25,21 @@ var settingOps = []struct{ key, get, update string }{
 	{"oauth", "get-oauth-settings", "update-oauth-settings"},
 	{"oidc", "get-oidc-settings", "update-oidc-settings"},
 	{"domains", "get-domain-expiry-settings", "update-domain-expiry-settings"},
+	{"responses", "get-block-responses", "update-block-responses"},
+}
+
+// responsesByName drops site_id where the answer names its site (setting responses): a document names sites, IDs
+// differ between instances.
+func responsesByName(key string, m map[string]any) map[string]any {
+	if key != "responses" {
+		return m
+	}
+	for _, f := range []string{"blocked", "limited"} {
+		if r, ok := m[f].(map[string]any); ok && hasText(r["site_name"]) {
+			delete(r, "site_id")
+		}
+	}
+	return m
 }
 
 // exportSettings adds every setting the caller can read; a GET that answers with a problem (403 without the read
@@ -46,7 +61,7 @@ func exportSettings(ctx context.Context, e *Exporter, d *Doc) error {
 		if d.Settings == nil {
 			d.Settings = map[string]map[string]any{}
 		}
-		d.Settings[s.key] = e.Strip(s.update, obj)
+		d.Settings[s.key] = responsesByName(s.key, e.Strip(s.update, obj))
 	}
 	return nil
 }
@@ -80,7 +95,7 @@ func planSettings(ctx context.Context, p *Planner, d Doc) error {
 		if err != nil {
 			return fmt.Errorf("config import: %s: %w", op.get, err)
 		}
-		current := strip(p.REST, op.update, cur)
+		current := responsesByName(key, strip(p.REST, op.update, cur))
 		if p.Same(op.update, current, doc) {
 			it.Status = StatusUnchanged
 			continue

@@ -96,17 +96,35 @@ func (s *Service) responsesLocked() (inUse, own hosts.Responses, fromFleet bool)
 	return own, own, false
 }
 
-// ApplyResponses renders the stored state when the answers in use differ from the last render (a new fleet default):
-// nginx -t, then a reload. A config nginx rejects keeps the old one (nginx.reload_failed, like Apply).
+// resolvedResponses are the answers in use with their sites resolved against names (a fleet default names its site).
+func resolvedResponses(r hosts.Responses, names map[string]string) hosts.Responses {
+	b, _ := nginx.ResolveResponse(r.Blocked, false, names)
+	l, _ := nginx.ResolveResponse(r.Limited, true, names)
+	return hosts.Responses{Blocked: b, Limited: l}
+}
+
+// ApplyResponses renders the stored state when the answers in use differ from the last render (a new fleet default,
+// a site of the fleet default's name created, renamed or deleted): nginx -t, then a reload. A config nginx rejects
+// keeps the old one (nginx.reload_failed, like Apply).
 func (s *Service) ApplyResponses(ctx context.Context) error {
 	s.mu.Lock()
 	inUse, _, _ := s.responsesLocked()
-	same := inUse == s.respRendered
+	names, err := s.repo.SiteNames(ctx, s.s.DB)
+	same := err == nil && resolvedResponses(inUse, names) == s.respRendered
 	s.mu.Unlock()
-	if same {
-		return nil
+	if err != nil || same {
+		return err
 	}
 	return s.Apply(ctx)
+}
+
+// SitesChanged tells the service that a site was created, renamed or deleted: the fleet default names its sites, so
+// RunResponses renders again when the answers in use resolve differently now.
+func (s *Service) SitesChanged() {
+	select {
+	case s.respSignal <- struct{}{}:
+	default:
+	}
 }
 
 // ResponseSettingsView is the instance setting with what this instance answers.
@@ -160,6 +178,27 @@ func (s *Service) responseViewLocked(names map[string]string) ResponseSettingsVi
 // config with it and activates it (audit settings.responses_updated); with dryRun it only renders and tests. A share
 // change hook tells the fleet (a controller shares its setting as the fleet default).
 func (s *Service) UpdateResponseSettings(ctx context.Context, a Actor, in hosts.ResponseSettings, dryRun bool) (ResponseSettingsView, error) {
+	// a site given only by name (a YAML import) is this instance's site of that name
+	for _, f := range []struct {
+		field string
+		r     *hosts.Response
+	}{{"blocked.site_name", &in.Blocked}, {"limited.site_name", &in.Limited}} {
+		if f.r.Kind != hosts.ResponseSite || f.r.SiteID != "" || f.r.SiteName == "" {
+			continue
+		}
+		names, err := s.repo.SiteNames(ctx, s.s.DB)
+		if err != nil {
+			return ResponseSettingsView{}, err
+		}
+		for id, name := range names {
+			if name == f.r.SiteName {
+				f.r.SiteID = id
+			}
+		}
+		if f.r.SiteID == "" {
+			return ResponseSettingsView{}, &hosts.ValidationError{Field: f.field, Reason: "site not found"}
+		}
+	}
 	if err := in.Normalize(); err != nil {
 		return ResponseSettingsView{}, err
 	}

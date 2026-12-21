@@ -125,7 +125,8 @@ type Certificate struct {
 // Host is one nginx host of kind proxy, redirect, dead or stream, and in YAML v2 also site (Site), app (App) and
 // status. Enabled absent means true. ProxyProfiles absent means all enabled profiles, an empty list none.
 // SecurityHeaders (none, basic or strict; proxy, site and app hosts) absent keeps the stored preset; CrowdSecAppSec
-// absent keeps the stored value too, and so does Limits (the DoS limits; inside it an absent limit inherits).
+// absent keeps the stored value too, and so does Limits (the DoS limits; inside it an absent limit inherits), and so do
+// BlockResponse and LimitResponse (kind inherit resets them; YAML v2 only, sites by name).
 // SnippetOmitted:
 // the export left out the snippets (server and location snippets); the import then keeps the stored ones.
 type Host struct {
@@ -149,6 +150,8 @@ type Host struct {
 	SecurityHeaders *string         `yaml:"security_headers,omitempty"`
 	CrowdSecAppSec  *bool           `yaml:"crowdsec_appsec,omitempty"`
 	Limits          *HostLimits     `yaml:"limits,omitempty"`
+	BlockResponse   *ResponseRef    `yaml:"block_response,omitempty"`
+	LimitResponse   *ResponseRef    `yaml:"limit_response,omitempty"`
 	Snippet         string          `yaml:"snippet,omitempty"`
 	SnippetOmitted  bool            `yaml:"snippet_omitted,omitempty"`
 }

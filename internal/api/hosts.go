@@ -76,8 +76,10 @@ type hostAppBody struct {
 
 // hostHoneypotBody is the answer and the ban of a host of kind honeypot.
 type hostHoneypotBody struct {
-	Response string `json:"response,omitempty" enum:"close,not_found,it_works" doc:"close (default): nginx closes the connection without an answer; not_found: 404; it_works: 200 with a tiny \"It works!\" page"`
+	Response string `json:"response,omitempty" enum:"close,not_found,it_works,site" doc:"close (default): nginx closes the connection without an answer; not_found: 404; it_works: 200 with a tiny \"It works!\" page; site: the static site site_id with status (every path answers the site's file of that path, else its index.html)"`
 	Ban      string `json:"ban,omitempty" enum:"scanner,forever" doc:"scanner (default): the block duration of the scanner blocker with its escalation; forever: until unblocked"`
+	Status   int    `json:"status,omitempty" minimum:"0" maximum:"599" doc:"Response site only: 200 (default) or 400-599 (not 444, 499)"`
+	SiteID   string `json:"site_id,omitempty" doc:"Response site only: ID of the static site (create-site)"`
 }
 
 type tlsBody struct {
@@ -124,6 +126,8 @@ type HostFields struct {
 	SecurityHeaders string          `json:"security_headers,omitempty" enum:"none,basic,strict" doc:"Security headers nginx adds to every response (replacing the upstream's own). none (default); basic: X-Content-Type-Options nosniff, X-Frame-Options SAMEORIGIN, Referrer-Policy strict-origin-when-cross-origin; strict: X-Content-Type-Options nosniff, X-Frame-Options DENY, Referrer-Policy no-referrer, Permissions-Policy (camera, microphone, geolocation, payment, usb off), Cross-Origin-Opener-Policy same-origin, X-Permitted-Cross-Domain-Policies none. No Content-Security-Policy (add one with a snippet). Kinds proxy, site and app. Update: omitted means none."`
 	DeployEndpoint  bool            `json:"deploy_endpoint" required:"false" doc:"Accept deploys at https://<domain>/api/deploy (POST, Bearer token with sites:deploy or apps:deploy, HTTPS only) and git webhooks at https://<domain>/api/hooks/git/<webhook id> (POST, HTTPS only). Kinds proxy, site, app and dead; needs certificate_id; not allowed on a preview host."`
 	CrowdSecAppSec  bool            `json:"crowdsec_appsec,omitempty" doc:"Check every request with the CrowdSec AppSec component first (method, URI and headers; never the body): AppSec rejects → 403; AppSec unreachable, an error or no answer within 500 ms → allowed (fail open). The AppSec URL is set in the CrowdSec settings. Kinds proxy, site and app; not with an access list that is satisfied by any rule (satisfy any). Update: omitted means off."`
+	BlockResponse   *responseBody   `json:"block_response,omitempty" doc:"The answer to a blocked address on this host (kinds proxy, redirect, dead, status, site, app): kind inherit (default) uses the instance's answer (get-block-responses). Update: omitted means inherit."`
+	LimitResponse   *responseBody   `json:"limit_response,omitempty" doc:"The answer to a request the DoS limits of this host refused (kinds proxy, site, app): kind inherit (default) uses the instance's answer (get-block-responses). Update: omitted means inherit."`
 	Limits          *hostLimitsBody `json:"limits,omitempty" doc:"DoS limits of the host (kinds proxy, site and app; upstream_concurrency not on site hosts): each one inherits the global default of the scanner rule request_rate, is off, or has an own value. Addresses that are never blocked (loopback, trusted proxies, allow list, fleet, private while never_block_private) are never limited. More than 16 different request rates in the whole config → 422 invalid_input. Update: omitted means inherit."`
 }
 
@@ -218,6 +222,8 @@ func hostModel(b hostInputBody, enabled bool) hosts.Host {
 		DeployEndpoint:  b.DeployEndpoint,
 		CrowdSecAppSec:  b.CrowdSecAppSec,
 		Limits:          hostLimitsModel(b.Limits),
+		BlockResponse:   responseModel(b.BlockResponse),
+		LimitResponse:   responseModel(b.LimitResponse),
 	}
 	if st := b.Site; st != nil {
 		h.Site = &hosts.SiteConfig{SiteID: st.SiteID, SPA: st.SPA, CacheAssets: st.CacheAssets == nil || *st.CacheAssets, Previews: st.Previews}
@@ -226,7 +232,7 @@ func hostModel(b hostInputBody, enabled bool) hosts.Host {
 		h.App = &hosts.AppConfig{AppID: a.AppID, Websockets: a.Websockets == nil || *a.Websockets, Previews: a.Previews}
 	}
 	if hp := b.Honeypot; hp != nil {
-		h.Honeypot = &hosts.HoneypotConfig{Response: hp.Response, Ban: hp.Ban}
+		h.Honeypot = &hosts.HoneypotConfig{Response: hp.Response, Ban: hp.Ban, Status: hp.Status, SiteID: hp.SiteID}
 	} else if h.Kind == hosts.KindHoneypot {
 		h.Honeypot = &hosts.HoneypotConfig{} // the defaults (Normalize)
 	}
@@ -332,6 +338,8 @@ func hostResponse(p authz.Principal, h hosts.Host) hostBody {
 			DeployEndpoint:  h.DeployEndpoint,
 			CrowdSecAppSec:  h.CrowdSecAppSec,
 			Limits:          hostLimitsResponse(h),
+			BlockResponse:   hostResponseOut(h.BlockResponse, h.Kind, hosts.BlockResponseKinds),
+			LimitResponse:   hostResponseOut(h.LimitResponse, h.Kind, hosts.LimitResponseKinds),
 		},
 	}
 	if st := h.Site; st != nil {
@@ -341,7 +349,7 @@ func hostResponse(p authz.Principal, h hosts.Host) hostBody {
 		b.App = &hostAppBody{AppID: a.AppID, Websockets: new(a.Websockets), Previews: a.Previews}
 	}
 	if hp := h.Honeypot; hp != nil {
-		b.Honeypot = &hostHoneypotBody{Response: hp.Response, Ban: hp.Ban}
+		b.Honeypot = &hostHoneypotBody{Response: hp.Response, Ban: hp.Ban, Status: hp.Status, SiteID: hp.SiteID}
 	}
 	if p := h.Proxy; p != nil {
 		b.Proxy = &proxyBody{

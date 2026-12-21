@@ -533,6 +533,7 @@ func (s *Service) Create(ctx context.Context, a Actor, in SiteInput, dryRun bool
 	}
 	if !dryRun {
 		s.auditLog(ctx, a, "site.created", site.ID, map[string]any{"after": siteDetails(site)})
+		s.namesChanged()
 	}
 	return site, nil
 }
@@ -564,6 +565,9 @@ func (s *Service) Update(ctx context.Context, a Actor, ref string, in SiteInput,
 		return site, nil
 	}
 	s.auditLog(ctx, a, "site.updated", site.ID, map[string]any{"before": siteDetails(old), "after": siteDetails(site)})
+	if site.Name != old.Name {
+		s.namesChanged()
+	}
 	return s.repo.Get(ctx, s.st.DB, site.ID)
 }
 
@@ -653,7 +657,16 @@ func (s *Service) Delete(ctx context.Context, a Actor, ref string, dryRun bool) 
 	}
 	s.lockHook.TargetChanged(lockfile.KindSite, site.ID)
 	s.auditLog(ctx, a, "site.deleted", site.ID, map[string]any{"before": siteDetails(site)})
+	s.namesChanged()
 	return site, nil
+}
+
+// namesChanged tells the host source (the proxy service) that the site names changed: the fleet default of the block
+// responses names its sites, so nginx may answer with another site now.
+func (s *Service) namesChanged() {
+	if n, ok := s.hosts.(interface{ SitesChanged() }); ok {
+		n.SitesChanged()
+	}
 }
 
 // ---- versions ----

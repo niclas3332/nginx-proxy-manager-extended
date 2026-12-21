@@ -2216,7 +2216,7 @@ The page loads the provider's script (the page's Content Security Policy allows 
 
 npme serves the Model Context Protocol at `/mcp` (Streamable HTTP, stateless, JSON responses, POST only), on the admin port and through the admin host. Every tool runs one REST operation in process, so permissions, validation, errors and the audit log are the same as for the REST API.
 
-npme has 233 tools. Tools by group (an agent only sees the tools its token allows):
+npme has 235 tools. Tools by group (an agent only sees the tools its token allows):
 
 | Group | Tools |
 |---|---|
@@ -2238,7 +2238,7 @@ npme has 233 tools. Tools by group (an agent only sees the tools its token allow
 | Security | `get_security_overview`, `list_security_findings`, `get_security_finding`, `list_security_packages`, `scan_security`, `get_security_settings`, `update_security_settings` |
 | Backups | `list_backups`, `get_backup`, `create_backup`, `delete_backup`, `get_backup_settings`, `update_backup_settings` |
 | Config (YAML) | `export_config`, `import_config` |
-| Scanner | `get_scanner_status`, `list_scanner_blocks`, `block_ip`, `unblock_ip`, `check_ip_block`, `list_scanner_allow_list`, `add_scanner_allow_entry`, `remove_scanner_allow_entry`, `forget_scanner_suspect`, `get_scanner_settings`, `update_scanner_settings`, `get_scanner_rules`, `update_scanner_rule_overrides` |
+| Scanner | `get_scanner_status`, `list_scanner_blocks`, `block_ip`, `unblock_ip`, `check_ip_block`, `list_scanner_allow_list`, `add_scanner_allow_entry`, `remove_scanner_allow_entry`, `forget_scanner_suspect`, `get_scanner_settings`, `update_scanner_settings`, `get_scanner_rules`, `update_scanner_rule_overrides`, `get_block_responses`, `update_block_responses` |
 | Threats | `get_threats`, `get_threat_address` |
 | Honeypots | `get_honeypot_stats` |
 | Single sign-on (OIDC) | `get_oidc_settings`, `update_oidc_settings`, `list_oidc_links`, `delete_oidc_link` |

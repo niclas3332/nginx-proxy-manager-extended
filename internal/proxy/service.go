@@ -187,7 +187,7 @@ func (s *Service) SetOnApplied(fn func(hosts.State)) { s.onApplied = fn }
 
 // applied calls the onApplied hook. Callers hold s.mu.
 func (s *Service) applied(st hosts.State) {
-	s.respRendered = st.Responses
+	s.respRendered = resolvedResponses(st.Responses, st.Sites)
 	if s.onApplied != nil {
 		s.onApplied(st)
 	}

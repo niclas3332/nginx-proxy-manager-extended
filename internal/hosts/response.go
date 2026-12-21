@@ -307,12 +307,12 @@ func ResponseUses(st State, siteID string) []string {
 	}
 	for _, rs := range []Responses{st.OwnResponses, st.Responses} {
 		if rs.Blocked.Kind == ResponseSite && rs.Blocked.SiteID == siteID {
-			if w := "this instance's block response (Blocked IPs → Settings)"; !slices.Contains(out, w) {
+			if w := "this instance's answer to blocked addresses"; !slices.Contains(out, w) {
 				out = append(out, w)
 			}
 		}
 		if rs.Limited.Kind == ResponseSite && rs.Limited.SiteID == siteID {
-			if w := "this instance's limit response (Blocked IPs → Settings)"; !slices.Contains(out, w) {
+			if w := "this instance's answer to limited requests"; !slices.Contains(out, w) {
 				out = append(out, w)
 			}
 		}

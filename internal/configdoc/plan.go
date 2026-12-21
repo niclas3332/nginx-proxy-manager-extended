@@ -703,7 +703,28 @@ func (p *planner) host(dh Host) {
 		h.App = &hosts.AppConfig{AppID: id, Websockets: da.Websockets, Previews: da.Previews}
 	}
 	if dhp := dh.Honeypot; dhp != nil {
-		h.Honeypot = &hosts.HoneypotConfig{Response: dhp.Response, Ban: dhp.Ban} // an empty field gets its default (Normalize)
+		h.Honeypot = &hosts.HoneypotConfig{Response: dhp.Response, Ban: dhp.Ban, Status: dhp.Status} // an empty field gets its default (Normalize)
+		if dhp.Site != "" {
+			id, pending := p.target(it, KindSite, dhp.Site)
+			later = later || pending
+			h.Honeypot.SiteID = id
+		}
+	}
+	// a host's own answers: kind inherit resets, absent keeps (below)
+	for _, r := range []struct {
+		doc *ResponseRef
+		dst **hosts.Response
+	}{{dh.BlockResponse, &h.BlockResponse}, {dh.LimitResponse, &h.LimitResponse}} {
+		if r.doc == nil || r.doc.Kind == hosts.ResponseInherit {
+			continue
+		}
+		resp := &hosts.Response{Kind: r.doc.Kind, Status: r.doc.Status, Body: r.doc.Body}
+		if r.doc.Site != "" {
+			id, pending := p.target(it, KindSite, r.doc.Site)
+			later = later || pending
+			resp.SiteID = id
+		}
+		*r.dst = resp
 	}
 	if dp := dh.Proxy; dp != nil {
 		h.Proxy = &hosts.ProxyConfig{
@@ -770,6 +791,12 @@ func (p *planner) host(dh Host) {
 		}
 		if dh.Limits == nil {
 			h.Limits = old.Limits
+		}
+		if dh.BlockResponse == nil {
+			h.BlockResponse = old.BlockResponse
+		}
+		if dh.LimitResponse == nil {
+			h.LimitResponse = old.LimitResponse
 		}
 	}
 	p.conflicts(it, h, old.ID)

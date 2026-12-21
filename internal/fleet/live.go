@@ -96,6 +96,7 @@ var LiveOps = []LiveOp{
 	{ID: "get-oauth-settings", Path: "/api/v1/settings/oauth", Timeout: liveTimeout},
 	{ID: "get-oidc-settings", Path: "/api/v1/settings/oidc", Timeout: liveTimeout},
 	{ID: "get-scanner-settings", Path: "/api/v1/settings/scanner", Timeout: liveTimeout},
+	{ID: "get-block-responses", Path: "/api/v1/settings/responses", Timeout: liveTimeout},
 	{ID: "get-security-settings", Path: "/api/v1/settings/security", Timeout: liveTimeout},
 	{ID: "list-oauth-clients", Path: "/api/v1/oauth/clients", Timeout: liveTimeout},
 	// DNS management: the instance asks the DNS provider (Cloudflare API), so the longer timeout.

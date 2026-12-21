@@ -267,8 +267,14 @@ func exportHost(h hosts.Host, names map[string]string, targets *Names, secrets b
 		out.App = &AppRef{App: name, Websockets: a.Websockets, Previews: a.Previews}
 	}
 	if hp := h.Honeypot; hp != nil {
-		out.Honeypot = &HoneypotRef{Response: hp.Response, Ban: hp.Ban}
+		out.Honeypot = &HoneypotRef{Response: hp.Response, Ban: hp.Ban, Status: hp.Status}
+		if hp.SiteID != "" {
+			out.Honeypot.Site, _ = targets.Name(KindSite, hp.SiteID)
+		}
 	}
+	// a host's own answers (written only when set; a site the caller cannot read leaves the field out, which keeps
+	// the stored answer on import)
+	out.BlockResponse, out.LimitResponse = exportResponse(h.BlockResponse, targets), exportResponse(h.LimitResponse, targets)
 	var err error
 	if h.AccessListID != "" {
 		if out.AccessList, err = nameOf(names, "access list", h.AccessListID); err != nil {
@@ -369,4 +375,21 @@ func list(s []string) []string {
 		return nil
 	}
 	return slices.Clone(s)
+}
+
+// exportResponse returns the document form of a host's own answer; nil without one, or when its site has no name the
+// caller can read.
+func exportResponse(r *hosts.Response, targets *Names) *ResponseRef {
+	if r == nil || targets == nil {
+		return nil
+	}
+	out := &ResponseRef{Kind: r.Kind, Status: r.Status, Body: r.Body}
+	if r.SiteID != "" {
+		name, ok := targets.Name(KindSite, r.SiteID)
+		if !ok {
+			return nil
+		}
+		out.Site = name
+	}
+	return out
 }

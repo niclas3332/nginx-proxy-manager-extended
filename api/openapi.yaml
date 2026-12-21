@@ -7822,6 +7822,9 @@ components:
         app:
           $ref: "#/components/schemas/HostAppBody"
           description: Set if and only if kind is app
+        block_response:
+          $ref: "#/components/schemas/ResponseBody"
+          description: "The answer to a blocked address on this host (kinds proxy, redirect, dead, status, site, app): kind inherit (default) uses the instance's answer (get-block-responses). Update: omitted means inherit."
         certificate_id:
           description: Certificate for HTTPS. Not allowed for stream hosts, required for admin hosts. The host is HTTP-only until the certificate has been issued (an admin host answers 503 until then).
           type: string
@@ -7853,6 +7856,9 @@ components:
           examples:
             - proxy
           type: string
+        limit_response:
+          $ref: "#/components/schemas/ResponseBody"
+          description: "The answer to a request the DoS limits of this host refused (kinds proxy, site, app): kind inherit (default) uses the instance's answer (get-block-responses). Update: omitted means inherit."
         limits:
           $ref: "#/components/schemas/HostLimitsBody"
           description: "DoS limits of the host (kinds proxy, site and app; upstream_concurrency not on site hosts): each one inherits the global default of the scanner rule request_rate, is off, or has an own value. Addresses that are never blocked (loopback, trusted proxies, allow list, fleet, private while never_block_private) are never limited. More than 16 different request rates in the whole config → 422 invalid_input. Update: omitted means inherit."
@@ -8026,12 +8032,22 @@ components:
             - forever
           type: string
         response:
-          description: "close (default): nginx closes the connection without an answer; not_found: 404; it_works: 200 with a tiny \"It works!\" page"
+          description: "close (default): nginx closes the connection without an answer; not_found: 404; it_works: 200 with a tiny \"It works!\" page; site: the static site site_id with status (every path answers the site's file of that path, else its index.html)"
           enum:
             - close
             - not_found
             - it_works
+            - site
           type: string
+        site_id:
+          description: "Response site only: ID of the static site (create-site)"
+          type: string
+        status:
+          description: "Response site only: 200 (default) or 400-599 (not 444, 499)"
+          format: int64
+          maximum: 599
+          minimum: 0
+          type: integer
       type: object
     HostInputBody:
       additionalProperties: false
@@ -8048,6 +8064,9 @@ components:
         app:
           $ref: "#/components/schemas/HostAppBody"
           description: Set if and only if kind is app
+        block_response:
+          $ref: "#/components/schemas/ResponseBody"
+          description: "The answer to a blocked address on this host (kinds proxy, redirect, dead, status, site, app): kind inherit (default) uses the instance's answer (get-block-responses). Update: omitted means inherit."
         certificate_id:
           description: Certificate for HTTPS. Not allowed for stream hosts, required for admin hosts. The host is HTTP-only until the certificate has been issued (an admin host answers 503 until then).
           type: string
@@ -8078,6 +8097,9 @@ components:
           examples:
             - proxy
           type: string
+        limit_response:
+          $ref: "#/components/schemas/ResponseBody"
+          description: "The answer to a request the DoS limits of this host refused (kinds proxy, site, app): kind inherit (default) uses the instance's answer (get-block-responses). Update: omitted means inherit."
         limits:
           $ref: "#/components/schemas/HostLimitsBody"
           description: "DoS limits of the host (kinds proxy, site and app; upstream_concurrency not on site hosts): each one inherits the global default of the scanner rule request_rate, is off, or has an own value. Addresses that are never blocked (loopback, trusted proxies, allow list, fleet, private while never_block_private) are never limited. More than 16 different request rates in the whole config → 422 invalid_input. Update: omitted means inherit."
@@ -12022,6 +12044,126 @@ components:
           type: string
       required:
         - name
+      type: object
+    ResponseBody:
+      additionalProperties: false
+      properties:
+        body:
+          description: "kind status: page (default, npme's small page) or empty"
+          enum:
+            - page
+            - empty
+          type: string
+        kind:
+          description: "inherit (hosts only): the instance's answer; close: nginx closes the connection without an answer (status 444 in the logs; Cloudflare shows its own 520 error page); status: the status with npme's small page or an empty body; site: a static site of this instance with the status (every path answers the site's file of that path, else its index.html)"
+          enum:
+            - inherit
+            - close
+            - status
+            - site
+          type: string
+        site_id:
+          description: "kind site: ID of the static site (create-site)"
+          type: string
+        site_name:
+          description: "The name of the site (output; the fleet default names its site only by name). update-block-responses: used only without site_id (this instance's site of that name)"
+          type: string
+        status:
+          description: "kinds status and site: blocked 400-599 (not 444, 499; default 403), limited 429 or 503 (default 429; a connection limit keeps 503)"
+          format: int64
+          maximum: 599
+          minimum: 0
+          type: integer
+      required:
+        - kind
+      type: object
+    ResponseSettingsInputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/ResponseSettingsInputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        blocked:
+          $ref: "#/components/schemas/ResponseBody"
+        limited:
+          $ref: "#/components/schemas/ResponseBody"
+        mode:
+          description: "own (default): this instance's answers; fleet: the fleet default while a controller shares one with this instance (managed instances), else this instance's"
+          enum:
+            - own
+            - fleet
+          type: string
+      required:
+        - blocked
+        - limited
+      type: object
+    ResponseSettingsOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/ResponseSettingsOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        blocked:
+          $ref: "#/components/schemas/ResponseBody"
+          description: This instance's own answer to blocked addresses
+        blocked_fallback:
+          description: "The chosen site does not exist on this instance: in_use.blocked is status 403 with npme's page"
+          type: boolean
+        controller:
+          description: Name of the controller that shares fleet
+          type: string
+        fleet:
+          $ref: "#/components/schemas/ResponsesBody"
+          description: The fleet default the controller shares with this instance (sites by name); absent when there is none
+        in_use:
+          $ref: "#/components/schemas/ResponsesBody"
+          description: The answers nginx uses for hosts without their own (sites resolved to this instance's sites)
+        limited:
+          $ref: "#/components/schemas/ResponseBody"
+          description: This instance's own answer to limited requests
+        limited_fallback:
+          description: "The chosen site does not exist on this instance: in_use.limited is status 429 with npme's page"
+          type: boolean
+        mode:
+          enum:
+            - own
+            - fleet
+          type: string
+        source:
+          description: Where the answers in use come from
+          enum:
+            - own
+            - fleet
+          type: string
+      required:
+        - mode
+        - blocked
+        - limited
+        - source
+        - in_use
+        - blocked_fallback
+        - limited_fallback
+      type: object
+    ResponsesBody:
+      additionalProperties: false
+      properties:
+        blocked:
+          $ref: "#/components/schemas/ResponseBody"
+          description: The answer to a blocked address (scanner and CrowdSec blocks, blocked ranges and user agents; not captcha decisions, not the admin host)
+        limited:
+          $ref: "#/components/schemas/ResponseBody"
+          description: "The answer to a request the DoS limits refused (request rate: 429; a connection limit: 503)"
+      required:
+        - blocked
+        - limited
       type: object
     RestoreAppBody:
       additionalProperties: false
@@ -16547,6 +16689,60 @@ components:
         - redirect_uri
         - redirect_uri_note
         - links
+      type: object
+    UpdateResponseSettingsOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/UpdateResponseSettingsOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        blocked:
+          $ref: "#/components/schemas/ResponseBody"
+          description: This instance's own answer to blocked addresses
+        blocked_fallback:
+          description: "The chosen site does not exist on this instance: in_use.blocked is status 403 with npme's page"
+          type: boolean
+        controller:
+          description: Name of the controller that shares fleet
+          type: string
+        dry_run:
+          type: boolean
+        fleet:
+          $ref: "#/components/schemas/ResponsesBody"
+          description: The fleet default the controller shares with this instance (sites by name); absent when there is none
+        in_use:
+          $ref: "#/components/schemas/ResponsesBody"
+          description: The answers nginx uses for hosts without their own (sites resolved to this instance's sites)
+        limited:
+          $ref: "#/components/schemas/ResponseBody"
+          description: This instance's own answer to limited requests
+        limited_fallback:
+          description: "The chosen site does not exist on this instance: in_use.limited is status 429 with npme's page"
+          type: boolean
+        mode:
+          enum:
+            - own
+            - fleet
+          type: string
+        source:
+          description: Where the answers in use come from
+          enum:
+            - own
+            - fleet
+          type: string
+      required:
+        - dry_run
+        - mode
+        - blocked
+        - limited
+        - source
+        - in_use
+        - blocked_fallback
+        - limited_fallback
       type: object
     UpdateScannerRuleOverridesInputBody:
       additionalProperties: false
@@ -24678,7 +24874,7 @@ paths:
         - fleet
   /api/v1/fleet/live/{operation}:
     get:
-      description: "Runs a live read operation (get-analytics-summary, get-analytics-timeseries, get-analytics-top, get-analytics-values, get-analytics-split, list-analytics-requests, list-audit, list-errors, list-error-groups, get-error-timeseries, list-notification-events, list-security-findings, list-uptime-incidents, get-uptime-overview, get-scanner-status, get-scanner-rules, list-scanner-blocks, check-ip-block, list-crowdsec-decisions, get-crowdsec-status, get-crowdsec-analytics, list-crowdsec-history, list-scanner-allow-list, list-tokens, list-builds, list-error-incidents, list-broken-endpoints, get-apps-system, list-runtimes, get-sites-settings, get-uptime-settings, list-backups, get-backup-settings, list-orphaned-apps, get-notification-settings, list-proxy-profile-suggestions, list-domain-expiry, get-system-status, get-system-history, get-threats, list-threat-addresses, get-threat-address, get-honeypot-stats, nginx-status, list-analytics-segments, get-admin-port-settings, get-analytics-settings, get-apps-settings, get-build-settings, get-crowdsec-settings, get-domain-expiry-settings, get-error-settings, get-oauth-settings, get-oidc-settings, get-scanner-settings, get-security-settings, list-oauth-clients, list-dns-zones, list-dns-records) on this instance and, on a controller, on every selected online instance in parallel (errors instance_offline, instance_timeout, response_too_large). The controller keeps the instances' answers in its live cache (per instance, operation, query and the caller's rights): a fresh answer (15 s, slow-changing operations up to 10 min) is served without asking the instance, else the call waits at most 1.5 s: an instance that has not answered by then gets its last answer with stale true and as_of, or state pending without one (its fetch goes on, 5 s per instance, analytics 15 s; ask again in about 2 s). An offline instance gets its last answer with stale true. Writes through the controller and change notices of the instance end the fresh time early. On a controller the local entry goes through the same cache and budget (keyed by the caller's whole principal; writes and changes on the controller end its fresh time). Every query parameter except instance, cursors and dimension (and ip for get-threat-address, its {ip} path parameter) is passed to the operation. Remote instances run it with the caller's scopes on all resources. An instance of another npme version is not asked when the query has filter conditions (filter) or a traffic class (traffic): its entry has error instance_outdated."
+      description: "Runs a live read operation (get-analytics-summary, get-analytics-timeseries, get-analytics-top, get-analytics-values, get-analytics-split, list-analytics-requests, list-audit, list-errors, list-error-groups, get-error-timeseries, list-notification-events, list-security-findings, list-uptime-incidents, get-uptime-overview, get-scanner-status, get-scanner-rules, list-scanner-blocks, check-ip-block, list-crowdsec-decisions, get-crowdsec-status, get-crowdsec-analytics, list-crowdsec-history, list-scanner-allow-list, list-tokens, list-builds, list-error-incidents, list-broken-endpoints, get-apps-system, list-runtimes, get-sites-settings, get-uptime-settings, list-backups, get-backup-settings, list-orphaned-apps, get-notification-settings, list-proxy-profile-suggestions, list-domain-expiry, get-system-status, get-system-history, get-threats, list-threat-addresses, get-threat-address, get-honeypot-stats, nginx-status, list-analytics-segments, get-admin-port-settings, get-analytics-settings, get-apps-settings, get-build-settings, get-crowdsec-settings, get-domain-expiry-settings, get-error-settings, get-oauth-settings, get-oidc-settings, get-scanner-settings, get-block-responses, get-security-settings, list-oauth-clients, list-dns-zones, list-dns-records) on this instance and, on a controller, on every selected online instance in parallel (errors instance_offline, instance_timeout, response_too_large). The controller keeps the instances' answers in its live cache (per instance, operation, query and the caller's rights): a fresh answer (15 s, slow-changing operations up to 10 min) is served without asking the instance, else the call waits at most 1.5 s: an instance that has not answered by then gets its last answer with stale true and as_of, or state pending without one (its fetch goes on, 5 s per instance, analytics 15 s; ask again in about 2 s). An offline instance gets its last answer with stale true. Writes through the controller and change notices of the instance end the fresh time early. On a controller the local entry goes through the same cache and budget (keyed by the caller's whole principal; writes and changes on the controller end its fresh time). Every query parameter except instance, cursors and dimension (and ip for get-threat-address, its {ip} path parameter) is passed to the operation. Remote instances run it with the caller's scopes on all resources. An instance of another npme version is not asked when the query has filter conditions (filter) or a traffic class (traffic): its entry has error instance_outdated."
       operationId: get-fleet-live
       parameters:
         - description: A live operation, for example get-analytics-summary
@@ -28869,6 +29065,65 @@ paths:
       summary: Change the OIDC sign-in settings
       tags:
         - settings
+  /api/v1/settings/responses:
+    get:
+      description: This instance's answers to blocked addresses and to requests the DoS limits refused (hosts without their own block_response or limit_response use them), the fleet default a controller shares (sites by name) and what is in use. A site the instance does not have falls back to status 403 (blocked) or 429 (limited) with npme's page. Needs logs:read on all resources.
+      operationId: get-block-responses
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ResponseSettingsOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Get the answers to blocked addresses and limited requests
+      tags:
+        - scanner
+    put:
+      description: "Replaces this instance's answers (kind inherit is not allowed here). A site must exist on this instance (422 invalid_input). On a fleet controller these answers are also the fleet default every instance with mode fleet uses (sites by name; an instance without a site of that name uses the fallback). The nginx config is tested and reloaded; with dry_run=true it is only tested. Close (444) makes Cloudflare show its own 520 error page: choose a page so visitors behind Cloudflare see yours. Recorded in the audit log as settings.responses_updated."
+      operationId: update-block-responses
+      parameters:
+        - description: Validate the answers and test the nginx config without saving
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Validate the answers and test the nginx config without saving
+            type: boolean
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ResponseSettingsInputBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UpdateResponseSettingsOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Change the answers to blocked addresses and limited requests
+      tags:
+        - scanner
   /api/v1/settings/scanner:
     get:
       description: This instance's stored settings, the built-in patterns and user agents, and in a fleet the rules the controller shares (fleet_rules; used instead of the rule fields) with the rules turned off here (rule_overrides). get-scanner-rules has the settings in use. Needs logs:read on all resources.
