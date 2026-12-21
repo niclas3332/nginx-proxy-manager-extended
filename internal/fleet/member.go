@@ -100,6 +100,9 @@ type MemberOptions struct {
 	// while a controller connection is up. nil = none.
 	Sweep      SweepSource
 	SweepEvery time.Duration
+	// CaptchaSecret gives this instance's captcha provider, site key and secret to the controller (POST
+	// /fleet/captcha-secret, copy-captcha-secret). nil = 404.
+	CaptchaSecret CaptchaSource
 
 	OfflineDelay   time.Duration // before fleet.controller_offline; default 3 min
 	HeartbeatEvery time.Duration // peer heartbeats; default 15 s
@@ -239,6 +242,9 @@ func NewMember(o MemberOptions) *Member {
 	}
 	if o.StatusUptime != nil {
 		m.mux.HandleFunc("POST /fleet/status-snapshot", m.statusSnapshot)
+	}
+	if o.CaptchaSecret != nil {
+		m.mux.HandleFunc("POST /fleet/captcha-secret", m.captchaSecret)
 	}
 	return m
 }

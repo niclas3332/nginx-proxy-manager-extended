@@ -2018,6 +2018,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/fleet/captcha-secret/copy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Use the captcha secret of one instance on others
+         * @description Reads the CrowdSec captcha provider, site key and secret key of the instance from (local = this controller; a managed instance answers only while its preset for this controller has settings:write) and writes all three to every instance of to through update-crowdsec-settings (the other CrowdSec settings of a target stay; a target with CrowdSec on checks its Local API like every save). The secret is never returned, logged or written to the audit log: the targets record settings.crowdsec_updated with captcha_secret_changed, this controller fleet.captcha_secret_copied (instance names and provider). A source without provider, site key or secret: 409 captcha_secret_missing. Each target has its own result (a failed target does not stop the others). Needs settings:write on all resources. Controller only.
+         */
+        post: operations["copy-captcha-secret"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/fleet/connection-text": {
         parameters: {
             query?: never;
@@ -6803,6 +6823,18 @@ export interface components {
             /** @description Empty when the target no longer exists */
             name: string;
         };
+        CaptchaCopyResult: {
+            /** @description Problem code of a failed write (for example crowdsec_unreachable, fleet_unreachable, missing_scope) */
+            code?: string;
+            detail?: string;
+            hint?: string;
+            /** @description Instance ID (local = this controller) */
+            instance: string;
+            /** @description Instance name */
+            name: string;
+            /** @description The settings were written (dry run: would be) */
+            ok: boolean;
+        };
         CertificateBody: {
             challenge?: string;
             /** Format: date-time */
@@ -7113,6 +7145,36 @@ export interface components {
              */
             state: "ready" | "restarting";
             summary: components["schemas"]["RestoreSummaryBody"];
+        };
+        CopyCaptchaSecretInputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/CopyCaptchaSecretInputBody.json
+             */
+            readonly $schema?: string;
+            /**
+             * @description Instance that has the captcha secret: an instance ID, or local for this controller
+             * @example local
+             */
+            from: string;
+            /** @description Instances that get the provider, site key and secret: instance IDs, or local for this controller */
+            to: string[] | null;
+        };
+        CopyCaptchaSecretOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/CopyCaptchaSecretOutputBody.json
+             */
+            readonly $schema?: string;
+            dry_run: boolean;
+            /** @description The captcha provider written (turnstile or hcaptcha) */
+            provider: string;
+            /** @description One entry per target, in the order of to */
+            results: components["schemas"]["CaptchaCopyResult"][] | null;
+            /** @description The public site key written */
+            site_id: string;
         };
         CreateBackupInputBody: {
             /**
@@ -19735,6 +19797,42 @@ export interface operations {
                 };
                 content: {
                     "text/csv": string;
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "copy-captcha-secret": {
+        parameters: {
+            query?: {
+                /** @description Only check: the source is read and every target validates the settings (and checks its Local API like a save), nothing is written */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CopyCaptchaSecretInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CopyCaptchaSecretOutputBody"];
                 };
             };
             /** @description Error */

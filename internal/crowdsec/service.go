@@ -660,6 +660,17 @@ func (s *Service) StoredSecrets(ctx context.Context) (SecretsSet, error) {
 	return SecretsSet{Key: sec.key != "", MachinePassword: sec.machinePassword != "", CaptchaSecret: sec.captchaSecret != ""}, err
 }
 
+// CaptchaCredentials returns the stored captcha provider ("" = none), site key and plain secret ("" = none or
+// unreadable). Only for the fleet copy of the secret to another instance (copy-captcha-secret): the secret must
+// never reach an answer, a log or the audit log.
+func (s *Service) CaptchaCredentials(ctx context.Context) (provider, siteID, secret string, err error) {
+	set, sec, _, err := s.read(ctx)
+	if err != nil {
+		return "", "", "", err
+	}
+	return set.CaptchaProvider, set.CaptchaSiteID, sec.captchaSecret, nil
+}
+
 // SaveSettings validates v (Ruling 26) and the key (nil = keep, "" = clear, else replace), checks the LAPI with
 // GET /v1/decisions when the result is enabled and check is set (a failure is a *CheckError), and stores both
 // unless dryRun. It returns the settings before and after (never the key) and whether the key changed. A stored

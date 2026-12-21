@@ -493,4 +493,5 @@ func registerFleet(h huma.API, d Deps, root *rootHandler) {
 
 	registerFleetShares(h, d, begin)
 	registerFleetDNSUse(h, d, begin, root)
+	registerFleetCaptcha(h, d, begin, root)
 }

@@ -144,6 +144,12 @@ func startProxiedInstance(ctx context.Context, t *testing.T, f *fixture, api htt
 // connections close) and its fleet socket (the controller's reconnects are refused), as when the instance goes away.
 func startStoppableInstance(ctx context.Context, t *testing.T, f *fixture, api http.Handler) (string, func()) {
 	t.Helper()
+	return startInstanceWith(ctx, t, f, api, nil)
+}
+
+// startInstanceWith is startStoppableInstance with a change of the managed instance's options (nil = none).
+func startInstanceWith(ctx context.Context, t *testing.T, f *fixture, api http.Handler, opt func(*fleet.MemberOptions)) (string, func()) {
+	t.Helper()
 	tmp := httptest.NewTLSServer(http.NotFoundHandler())
 	client := tmp.Client()
 	tmp.Close()
@@ -156,8 +162,12 @@ func startStoppableInstance(ctx context.Context, t *testing.T, f *fixture, api h
 		t.Fatal(err)
 	}
 	mrepo, mkey := fleetstore.NewRepo(ms, nil), fixtureKey(t)
-	m := fleet.NewMember(fleet.MemberOptions{Repo: mrepo, Identity: mkey, Tokens: authz.NewTokens(ms, time.Now),
-		API: api, WithPrincipal: authz.WithPrincipal, HTTPClient: client})
+	mo := fleet.MemberOptions{Repo: mrepo, Identity: mkey, Tokens: authz.NewTokens(ms, time.Now),
+		API: api, WithPrincipal: authz.WithPrincipal, HTTPClient: client}
+	if opt != nil {
+		opt(&mo)
+	}
+	m := fleet.NewMember(mo)
 	srv := httptest.NewTLSServer(fleet.NewSocket(fleet.SocketOptions{Repo: mrepo, Identity: mkey,
 		Limiter: auth.NewLoginLimiter(time.Now), Pair: m.Pair, Member: m}).Handler())
 	t.Cleanup(srv.Close)

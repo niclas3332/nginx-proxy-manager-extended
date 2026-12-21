@@ -2225,13 +2225,15 @@ With a captcha provider, addresses that have a CrowdSec `captcha` decision get a
 1. Create a site at [Cloudflare Turnstile](https://developers.cloudflare.com/turnstile/) or [hCaptcha](https://www.hcaptcha.com/) for your domains.
 2. Settings → **CrowdSec** → **Captcha**: choose the provider, enter the site key (field `captcha_site_id`) and the secret key, and save. The secret is stored encrypted.
 
+**In a fleet** the provider and the site key are one value for all instances under **All** (mixed values show per instance); the secret key is write-only: one input sets it on every instance, and the line below says where a secret is set. When some instances have a secret and others not, **Use the secret of <instance>** copies it to the others; when you turn a provider on for an instance without a secret while another instance has one, the form preselects that copy, so one Save does it. The copy runs on the servers and the secret never reaches the browser: `copy-captcha-secret` (`POST /api/v1/fleet/captcha-secret/copy` on the controller, body `{"from": "<instance ID or local>", "to": ["<instance ID or local>", …]}`, `dry_run`, needs `settings:write` on all resources; MCP `copy_captcha_secret`) reads the provider, site key and secret on `from` (a managed instance answers only while its preset for the controller has `settings:write`) and writes all three to each instance of `to` through `update-crowdsec-settings` (its other CrowdSec settings stay; with CrowdSec on, the target checks its Local API like every save). Each target has its own result (`results[]` with `ok`, `code`, `detail`); a source without provider, site key or secret answers 409 `captcha_secret_missing`. The audit log records `fleet.captcha_secret_copied` (instance names and provider) on the controller and `settings.crowdsec_updated` with `captcha_secret_changed` on each target, never the secret.
+
 The page loads the provider's script (the page's Content Security Policy allows only the provider), posts the answer back to npme, which checks it at the provider and then redirects to the page the visitor asked for. Captcha decisions use marker files in `<NPME_RUN_DIR>/blocks-captcha` (no nginx reload); ranges larger than a /24 (IPv4) or /120 (IPv6) are skipped. Without a provider captcha decisions are skipped (`unsupported_type`). Metric `npme_crowdsec_captcha_total{result}` (`solved`, `failed`, `error`).
 
 ## MCP server (AI agents)
 
 npme serves the Model Context Protocol at `/mcp` (Streamable HTTP, stateless, JSON responses, POST only), on the admin port and through the admin host. Every tool runs one REST operation in process, so permissions, validation, errors and the audit log are the same as for the REST API.
 
-npme has 235 tools. Tools by group (an agent only sees the tools its token allows):
+npme has 236 tools. Tools by group (an agent only sees the tools its token allows):
 
 | Group | Tools |
 |---|---|
@@ -2260,7 +2262,7 @@ npme has 235 tools. Tools by group (an agent only sees the tools its token allow
 | MCP clients (OAuth) | `get_oauth_settings`, `update_oauth_settings`, `list_oauth_clients`, `delete_oauth_client` |
 | CrowdSec | `get_crowdsec_status`, `get_crowdsec_settings`, `update_crowdsec_settings`, `sync_crowdsec`, `list_crowdsec_decisions`, `delete_crowdsec_decision`, `get_crowdsec_analytics`, `list_crowdsec_history` |
 | System | `list_audit`, `nginx_status`, `nginx_config`, `get_me`, `list_token_scopes`, `get_system_status`, `get_system_history` |
-| Fleet | `get_fleet`, `list_fleet_instances`, `get_fleet_list`, `get_fleet_live`, `post_fleet_live`, `list_fleet_shares`, `get_fleet_share`, `use_dns_credential_on_instance` |
+| Fleet | `get_fleet`, `list_fleet_instances`, `get_fleet_list`, `get_fleet_live`, `post_fleet_live`, `list_fleet_shares`, `get_fleet_share`, `use_dns_credential_on_instance`, `copy_captcha_secret` |
 
 Not available through MCP: tokens, login and sessions, the OIDC sign-in and linking, the OAuth consent, creating OAuth clients with a secret, the live view, CSV export, backup download, upload and restore (also remote backups, the remote connection test and the moved app folders), the NPM importer, the accesslog-collector import and Web Push subscriptions (they need a browser or a file). Archive uploads (use `create_site_upload_url` or `create_app_upload_url` and let the agent upload with `curl`), the live app log and the live build log are not tools. Trusting an SSH host key needs the web UI (a logged-in user); a new webhook secret needs the web UI or REST.
 

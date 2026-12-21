@@ -3182,6 +3182,30 @@ components:
         - id
         - name
       type: object
+    CaptchaCopyResult:
+      additionalProperties: false
+      properties:
+        code:
+          description: Problem code of a failed write (for example crowdsec_unreachable, fleet_unreachable, missing_scope)
+          type: string
+        detail:
+          type: string
+        hint:
+          type: string
+        instance:
+          description: Instance ID (local = this controller)
+          type: string
+        name:
+          description: Instance name
+          type: string
+        ok:
+          description: "The settings were written (dry run: would be)"
+          type: boolean
+      required:
+        - instance
+        - name
+        - ok
+      type: object
     CertificateBody:
       additionalProperties: false
       properties:
@@ -3786,6 +3810,67 @@ components:
       required:
         - state
         - summary
+        - dry_run
+      type: object
+    CopyCaptchaSecretInputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/CopyCaptchaSecretInputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        from:
+          description: "Instance that has the captcha secret: an instance ID, or local for this controller"
+          examples:
+            - local
+          maxLength: 64
+          minLength: 1
+          type: string
+        to:
+          description: "Instances that get the provider, site key and secret: instance IDs, or local for this controller"
+          items:
+            type: string
+          maxItems: 100
+          minItems: 1
+          type:
+            - array
+            - "null"
+      required:
+        - from
+        - to
+      type: object
+    CopyCaptchaSecretOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/CopyCaptchaSecretOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        dry_run:
+          type: boolean
+        provider:
+          description: The captcha provider written (turnstile or hcaptcha)
+          type: string
+        results:
+          description: One entry per target, in the order of to
+          items:
+            $ref: "#/components/schemas/CaptchaCopyResult"
+          type:
+            - array
+            - "null"
+        site_id:
+          description: The public site key written
+          type: string
+      required:
+        - provider
+        - site_id
+        - results
         - dry_run
       type: object
     CreateBackupInputBody:
@@ -24519,6 +24604,43 @@ paths:
       tags:
         - fleet
         - analytics
+  /api/v1/fleet/captcha-secret/copy:
+    post:
+      description: "Reads the CrowdSec captcha provider, site key and secret key of the instance from (local = this controller; a managed instance answers only while its preset for this controller has settings:write) and writes all three to every instance of to through update-crowdsec-settings (the other CrowdSec settings of a target stay; a target with CrowdSec on checks its Local API like every save). The secret is never returned, logged or written to the audit log: the targets record settings.crowdsec_updated with captcha_secret_changed, this controller fleet.captcha_secret_copied (instance names and provider). A source without provider, site key or secret: 409 captcha_secret_missing. Each target has its own result (a failed target does not stop the others). Needs settings:write on all resources. Controller only."
+      operationId: copy-captcha-secret
+      parameters:
+        - description: "Only check: the source is read and every target validates the settings (and checks its Local API like a save), nothing is written"
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: "Only check: the source is read and every target validates the settings (and checks its Local API like a save), nothing is written"
+            type: boolean
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CopyCaptchaSecretInputBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CopyCaptchaSecretOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Use the captcha secret of one instance on others
+      tags:
+        - fleet
   /api/v1/fleet/connection-text:
     post:
       description: "Creates the one-time text a controller pastes to manage this instance: valid 1 hour, single use, shown once, replaces an open one. Needs an enabled admin host with a valid certificate (409 admin_host_required). The preset sets the rights the controller gets. Session only."

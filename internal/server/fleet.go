@@ -17,6 +17,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/builds"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/certs"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/crowdsec"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/errorlog"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/fleet"
 	fleetstore "github.com/niclas3332/nginx-proxy-manager-extended/internal/fleet/store"
@@ -42,6 +43,7 @@ type fleetDeps struct {
 	proxy     *proxy.Service
 	certs     *certs.Service
 	scanner   *scanner.Service
+	crowdsec  *crowdsec.Service
 	hostwatch *hostwatch.Watcher
 	uptime    *uptime.Service
 	adminHost func(ctx context.Context) (string, bool, error)
@@ -159,6 +161,8 @@ func newFleet(ctx context.Context, d fleetDeps) *fleet.Service {
 		// the other instances' addresses seen on their peer connections are never banned (Ruling R2), whatever the
 		// controller's rights or the allow list's share choice
 		OnPeerAddrs: auto.SetPeers,
+		// the controller copies the captcha secret of this instance to other instances (copy-captcha-secret)
+		CaptchaSecret: captchaSource(d.crowdsec),
 	})
 	// The fleet socket may get a connection before Run has loaded the membership.
 	if err := member.Load(ctx); err != nil {
@@ -276,4 +280,15 @@ func adminUserID(ctx context.Context, st *store.Store) (string, error) {
 		return "", errNoAdminUser
 	}
 	return id, err
+}
+
+// captchaSource reads the captcha credentials of this instance for the controller; nil without CrowdSec.
+func captchaSource(cs *crowdsec.Service) fleet.CaptchaSource {
+	if cs == nil {
+		return nil
+	}
+	return func(ctx context.Context) (fleet.CaptchaCredentials, error) {
+		p, site, secret, err := cs.CaptchaCredentials(ctx)
+		return fleet.CaptchaCredentials{Provider: p, SiteID: site, Secret: secret}, err
+	}
 }

@@ -1,5 +1,5 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { clientFor, unwrap } from "../../api/client";
+import { api, ApiError, clientFor, unwrap } from "../../api/client";
 import { qk } from "../../api/keys";
 import type { components } from "../../api/schema";
 import { ikey, invalidateFor, useInstance, type InstanceRef } from "../fleet/instance";
@@ -35,6 +35,20 @@ export async function saveCrowdSecSettings(body: CrowdSecSettingsInput, instance
     await invalidateFor(instance, qk.crowdsecSettings);
     await invalidateFor(instance, qk.crowdsecStatus);
   }
+}
+
+/**
+ * Writes the captcha provider, site key and secret of instance from to instance to (IDs, "local" = this controller)
+ * with copy-captcha-secret on this controller: the secret stays on the servers. A failed target throws its problem.
+ * Returns the provider and site key written.
+ */
+export async function copyCaptchaSecret(from: string, to: string): Promise<{ provider: string; site_id: string }> {
+  const out = unwrap(await api.POST("/api/v1/fleet/captcha-secret/copy", { body: { from, to: [to] } }));
+  const r = out.results?.[0];
+  if (!r?.ok) {
+    throw new ApiError({ status: 422, code: r?.code || "captcha_copy_failed", detail: r?.detail || "The captcha secret could not be copied.", hint: r?.hint });
+  }
+  return { provider: out.provider, site_id: out.site_id };
 }
 
 /** Refetched every 15 s: the sync runs in the background. */

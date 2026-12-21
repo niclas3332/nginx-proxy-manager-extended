@@ -7,17 +7,19 @@ import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Card, CardContent, CardHeader } from "../../components/ui/card";
 import { Checkbox } from "../../components/ui/checkbox";
-import { Select } from "../../components/ui/select";
 import { Skeleton } from "../../components/ui/skeleton";
 import { toast } from "../../components/ui/toast";
 import { formatDateTime, formatRelative } from "../../lib/format";
 import { toProblem } from "../../lib/problem";
 import { useCan } from "../auth/useMe";
+import { Input } from "../../components/ui/input";
 import {
   FfField,
   FfNumber,
   FfOwn,
+  FfSelect,
   FfSwitchRow,
+  FfText,
   FleetSaveBar,
   FleetScope,
   FleetStale,
@@ -30,18 +32,26 @@ import {
   secretToSend,
   useFleetAll,
   useFleetForm,
-  type OwnBinding,
+  type FieldBinding,
   type SecretValue,
 } from "../fleet/FleetForm";
 import { InstanceProvider } from "../fleet/instance";
-import { useLiveFleet } from "../fleet/lists";
+import { useFleetInstances, useLiveFleet, type Tagged } from "../fleet/lists";
 import { Table, TBody, TD, TH, THead, TR } from "../../components/ui/table";
-import { insecureTransport, saveCrowdSecSettings, skipText, useCrowdSecStatus, useSyncCrowdSec, type CrowdSecSettings, type CrowdSecStatus } from "./crowdsec";
+import { afterCopy, autoSource, copyTargets, noCopy, secretSources, secretStateText, type CaptchaRow, type Provider } from "./captchaCopy";
+import {
+  copyCaptchaSecret,
+  insecureTransport,
+  saveCrowdSecSettings,
+  skipText,
+  useCrowdSecStatus,
+  useSyncCrowdSec,
+  type CrowdSecSettings,
+  type CrowdSecStatus,
+} from "./crowdsec";
 import { CrowdSecDecisionsDialog } from "./CrowdSecDecisionsDialog";
 
 const origins = ["crowdsec", "cscli", "CAPI", "lists", "console"];
-
-type Provider = "none" | "turnstile" | "hcaptcha";
 
 type Values = {
   enabled: boolean;
@@ -57,6 +67,8 @@ type Values = {
   captcha_provider: Provider;
   captcha_site_id: string;
   captcha_secret: SecretValue;
+  /** Source of a captcha secret copy: "" = none chosen (the form may preselect one), noCopy, or an instance ID. */
+  captcha_secret_from: string;
   captcha_grace_minutes: number;
 };
 
@@ -74,15 +86,16 @@ const toValues = (s: CrowdSecSettings): Values => ({
   captcha_provider: (s.captcha_provider || "none") as Provider,
   captcha_site_id: s.captcha_site_id,
   captcha_secret: keepSecret,
+  captcha_secret_from: "",
   captcha_grace_minutes: s.captcha_grace_minutes || 240,
 });
 
 /**
- * Local API, key, machine login, AppSec, the access log file and the captcha provider (with site key and secret)
- * belong to each instance: edited per instance under All. Sync interval, origins, the removal of protected decisions
- * and the captcha grace time are one value for all.
+ * Local API, key, machine login, AppSec and the access log file belong to each instance: edited per instance under All.
+ * Sync interval, origins, the removal of protected decisions and the whole captcha setup (provider, site key, grace
+ * time, a secret typed once for all or copied from one instance) are one value for all.
  */
-const own = ["enabled", "lapi_url", "key", "machine_id", "machine_password", "appsec_url", "access_log_file", "captcha_provider", "captcha_site_id", "captcha_secret"] as const;
+const own = ["enabled", "lapi_url", "key", "machine_id", "machine_password", "appsec_url", "access_log_file"] as const;
 
 const providers = [
   { value: "none", label: "None (captcha decisions are skipped)" },
@@ -246,16 +259,86 @@ function OneStatus() {
   );
 }
 
-/** Only the instances whose captcha provider is not none (their site key and secret). */
-function withCaptcha<T>(o: OwnBinding<T>, provider: (id: string) => Provider | undefined): OwnBinding<T> {
-  return { ...o, items: o.items.filter((i) => (provider(i.id) ?? "none") !== "none") };
+const captchaRow = (b: Tagged<CrowdSecSettings>): CaptchaRow => ({
+  id: b._instance ?? "local",
+  name: b._instanceName,
+  provider: (b.captcha_provider || "none") as Provider,
+  siteId: b.captcha_site_id,
+  secretSet: b.captcha_secret_set,
+});
+
+const pickSettings = (b: unknown) => [b as CrowdSecSettings];
+
+/**
+ * The captcha state of every instance of the fleet (sources of a copy): under All the form's rows, with one instance
+ * selected on a controller the settings of all instances.
+ */
+function useCaptchaRows(multi: boolean, formRows: Tagged<CrowdSecSettings>[]): CaptchaRow[] {
+  const fleet = useFleetInstances();
+  const live = useLiveFleet<CrowdSecSettings>("get-crowdsec-settings", {}, pickSettings, {
+    key: qk.crowdsecSettings,
+    selection: "all",
+    enabled: fleet.isController && !multi,
+  });
+  if (multi || !fleet.isController) return formRows.map(captchaRow);
+  return (live.query.data ?? []).map(captchaRow);
 }
+
+/** The secret typed once for every instance of the form (write-only). */
+function SecretForAll({ field, multi, stored }: { field: FieldBinding<SecretValue>; multi: boolean; stored: boolean }) {
+  const v = field.value ?? keepSecret;
+  if (v.action === "replace") {
+    return (
+      <div className="flex max-w-md gap-2">
+        <Input
+          type="password"
+          autoComplete="new-password"
+          aria-label={multi ? "New secret key for all instances" : "New secret key"}
+          value={v.value}
+          onChange={(e) => field.set({ action: "replace", value: e.target.value })}
+        />
+        <Button type="button" variant="ghost" onClick={field.undo}>
+          Cancel
+        </Button>
+      </div>
+    );
+  }
+  if (v.action === "remove") {
+    return (
+      <div className="flex items-center gap-2 text-sm">
+        <span>It will be removed.</span>
+        <Button type="button" variant="ghost" size="sm" onClick={field.undo}>
+          Undo
+        </Button>
+      </div>
+    );
+  }
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <Button type="button" variant="secondary" size="sm" onClick={() => field.set({ action: "replace", value: "" })}>
+        {multi ? "Set on all instances" : stored ? "Replace" : "Set"}
+      </Button>
+      {!multi && stored && (
+        <Button type="button" variant="secondary" size="sm" onClick={() => field.set({ action: "remove", value: "" })}>
+          Remove
+        </Button>
+      )}
+    </div>
+  );
+}
+
+const names = (rows: { name: string }[]) => {
+  const n = rows.map((r) => r.name);
+  return n.length <= 1 ? n.join("") : `${n.slice(0, -1).join(", ")} and ${n[n.length - 1]}`;
+};
 
 /** The settings (of every instance under All) and, on one instance, its state. */
 export function CrowdSecBody() {
   const id = useId();
   const can = useCan();
   const readOnly = !can("settings:write", "*");
+  // The copy of a captcha secret this render plans (filled below, read by write at save time).
+  const copyPlan: { from: string; to: string[] } = { from: "", to: [] };
   const form = useFleetForm<CrowdSecSettings, Values>({
     op: "get-crowdsec-settings",
     queryKey: qk.crowdsecSettings,
@@ -269,8 +352,14 @@ export function CrowdSecBody() {
       machine_password: secretRequired("Enter the password."),
       captcha_secret: secretRequired("Enter the secret key."),
     },
-    write: (ref, v) =>
-      saveCrowdSecSettings(
+    write: async (ref, v, current, ctx): Promise<unknown> => {
+      const cur = { provider: (current.captcha_provider || "none") as Provider, siteId: current.captcha_site_id };
+      let captcha = { provider: v.captcha_provider, siteId: v.captcha_site_id.trim() };
+      // The secret of another instance: copied on the servers first (with its provider and site key), then the PUT
+      // keeps it and writes the other changes.
+      const copy = copyPlan.to.includes(ctx.id) && !current.captcha_secret_set;
+      if (copy) captcha = afterCopy({ provider: v.captcha_provider, siteId: v.captcha_site_id.trim() }, cur, await copyCaptchaSecret(copyPlan.from, ctx.id));
+      return saveCrowdSecSettings(
         {
           enabled: v.enabled,
           lapi_url: v.lapi_url.trim(),
@@ -282,17 +371,47 @@ export function CrowdSecBody() {
           appsec_url: v.appsec_url.trim(),
           access_log_file: v.access_log_file,
           remove_protected: v.remove_protected,
-          captcha_provider: v.captcha_provider,
-          captcha_site_id: v.captcha_provider === "none" ? "" : v.captcha_site_id.trim(),
-          captcha_secret: secretToSend(v.captcha_secret),
+          captcha_provider: captcha.provider,
+          captcha_site_id: captcha.provider === "none" ? "" : captcha.siteId,
+          captcha_secret: copy ? undefined : secretToSend(v.captcha_secret),
           captcha_grace_minutes: v.captcha_grace_minutes,
         },
         ref,
-      ),
+      );
+    },
   });
   const body = new Map(form.rows.map((r) => [r.id, r.body]));
-  const provider = (rid: string) => form.valueOn(rid, "captcha_provider");
   const anyCaptcha = form.some("captcha_provider", (p) => p !== "none");
+  // The captcha secret: typed once for all, or copied from an instance that has one (chosen, or preselected when a
+  // provider is turned on where no secret is stored).
+  const multi = form.scope.multi;
+  const allCaptcha = useCaptchaRows(multi, form.rows.map((r) => r.body));
+  const sources = secretSources(allCaptcha);
+  const secretField = form.field("captcha_secret");
+  const fromField = form.field("captcha_secret_from");
+  const typed = secretField.value?.action === "replace";
+  const targets = form.rows.map((r) => ({
+    id: r.id,
+    name: r.name,
+    secretSet: r.body.captcha_secret_set,
+    provider: form.valueOn(r.id, "captcha_provider") ?? "none",
+  }));
+  const chosen = fromField.value ?? "";
+  const explicit = chosen !== "" && chosen !== noCopy;
+  const from = explicit ? chosen : chosen === noCopy ? "" : autoSource(targets, sources, typed);
+  copyPlan.from = from;
+  copyPlan.to = copyTargets(targets, from, explicit, typed);
+  const copy_ = copyPlan;
+  const fromName = allCaptcha.find((r) => r.id === from)?.name ?? from;
+  const copyRows = targets.filter((t) => copy_.to.includes(t.id));
+  const missing = targets.filter((t) => t.provider !== "none" && !t.secretSet && !typed && !copy_.to.includes(t.id));
+  // "Use the secret of …": sources for the instances without a secret (not the instance itself)
+  const unset = targets.filter((t) => !t.secretSet);
+  const offer = copyRows.length > 0 || typed ? [] : sources.filter((s) => unset.some((t) => t.id !== s.id));
+  const pickSource = (id: string) => {
+    if (typed) secretField.undo();
+    fromField.set(id);
+  };
   const warn = form.rows.some((r) => insecureTransport(form.valueOn(r.id, "lapi_url") ?? ""));
   const turningOn = form.own("enabled").items.filter((i) => i.value && !body.get(i.id)?.enabled);
   const one = form.rows.length === 1 && !form.scope.multi ? form.rows[0] : undefined;
@@ -406,18 +525,11 @@ export function CrowdSecBody() {
                   Addresses with a CrowdSec captcha decision get a check page on proxy, site and app hosts. After they solve it, they are not asked again for the
                   grace time.
                 </p>
-                <FfOwn
-                  own={form.own("captcha_provider")}
-                  label="Provider"
-                  format={(v) => providers.find((p) => p.value === v)?.label ?? v}
-                  control={(item, aria) => (
-                    <Select value={item.value} onValueChange={(v) => item.set(v as Provider)} options={providers} className="sm:max-w-80" aria-label={aria} />
-                  )}
-                />
+                <FfSelect<Provider> field={form.field("captcha_provider")} label="Provider" options={providers} selectClassName="sm:max-w-80" />
                 {anyCaptcha && (
                   <>
                     <div className="grid gap-5 sm:grid-cols-2">
-                      <FfOwn own={withCaptcha(form.own("captcha_site_id"), provider)} label="Site key" control={ownText({ mono: true, maxLength: 255 })} />
+                      <FfText field={form.field("captcha_site_id")} label="Site key" mono maxLength={255} />
                       <FfNumber
                         field={form.field("captcha_grace_minutes")}
                         label="Grace time in minutes"
@@ -428,13 +540,59 @@ export function CrowdSecBody() {
                         help="5 to 10080 (7 days)."
                       />
                     </div>
-                    <FfOwn
-                      own={withCaptcha(form.own("captcha_secret"), provider)}
-                      label="Secret key"
-                      format={secretText}
-                      help="The secret key of the site at the provider. Never shown again after saving."
-                      control={(item, aria) => <SecretControl item={item} stored={body.get(item.id)?.captcha_secret_set ?? false} ariaLabel={`New ${aria.toLowerCase()}`} />}
-                    />
+                    <div className="space-y-2">
+                      <p className="text-sm font-medium">Secret key</p>
+                      <p className="text-[13px] text-muted">
+                        {multi ? "Secret key: " : "Stored: "}
+                        {secretStateText(targets)}
+                      </p>
+                      <SecretForAll field={secretField} multi={multi} stored={form.rows[0]?.body.captcha_secret_set ?? false} />
+                      {secretField.error && <p className="text-[13px] text-danger">{secretField.error}</p>}
+                      {copyRows.length > 0 && (
+                        <div role="status" className="space-y-1.5 rounded-lg border border-line bg-surface-2 px-3.5 py-2.5 text-[13px]">
+                          <p>
+                            {multi ? (
+                              <>
+                                {names(copyRows)} {copyRows.length === 1 ? "gets" : "get"} the secret of <span className="font-medium">{fromName}</span>
+                              </>
+                            ) : (
+                              <>
+                                Uses the secret of <span className="font-medium">{fromName}</span>
+                              </>
+                            )}{" "}
+                            when you save, with its provider and site key. The secret is copied between the servers and never shown.
+                          </p>
+                          <div className="flex flex-wrap gap-1.5">
+                            {sources
+                              .filter((x) => x.id !== from && !copy_.to.includes(x.id))
+                              .map((x) => (
+                                <Button key={x.id} type="button" variant="ghost" size="sm" onClick={() => fromField.set(x.id)}>
+                                  Use {x.name} instead
+                                </Button>
+                              ))}
+                            <Button type="button" variant="ghost" size="sm" onClick={() => fromField.set(noCopy)}>
+                              Don't copy
+                            </Button>
+                          </div>
+                        </div>
+                      )}
+                      {offer.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {offer.map((x) => (
+                            <Button key={x.id} type="button" variant="secondary" size="sm" onClick={() => pickSource(x.id)}>
+                              {multi ? `Use the secret of ${x.name} on the others` : `Use the secret of ${x.name}`}
+                            </Button>
+                          ))}
+                        </div>
+                      )}
+                      {missing.length > 0 && (
+                        <p className="text-[13px] text-warn">
+                          {multi ? `${names(missing)} ${missing.length === 1 ? "has" : "have"} no secret key` : "No secret key is stored"}: enter one
+                          {sources.length > 0 ? " or use the secret of another instance" : ""}.
+                        </p>
+                      )}
+                      <p className="text-[13px] text-muted">The secret key of the site at the provider. Never shown again after saving.</p>
+                    </div>
                   </>
                 )}
               </div>

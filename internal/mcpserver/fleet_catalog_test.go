@@ -12,7 +12,7 @@ import (
 // fleetTools are the tools of the fleet operations: they always run on this instance (the fleet proxy refuses
 // /api/v1/fleet), so they are the only ones without the argument instance on a controller.
 var fleetTools = []string{"get_fleet", "list_fleet_instances", "get_fleet_list", "get_fleet_live", "post_fleet_live",
-	"list_fleet_shares", "get_fleet_share", "use_dns_credential_on_instance"}
+	"list_fleet_shares", "get_fleet_share", "use_dns_credential_on_instance", "copy_captcha_secret"}
 
 // TestCatalogFleetInstance: on a controller every tool except the fleet tools takes instance (its FleetDef), and
 // get_fleet_live and post_fleet_live name every live operation, get_fleet_list every cached list.
