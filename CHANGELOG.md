@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - npme reads the registration expiry of the registrable domains of your hosts through RDAP (IANA bootstrap, https only, 1 request/s per host) and raises `domain.expiring` (warning, critical at 7 days or less). Only the registrable domain names are sent; turn it off in the settings (`/api/v1/settings/domains`). New operations `list-domain-expiry` (also a live operation of the Fleet), `get-domain-expiry-settings`, `update-domain-expiry-settings`, `check-domain-expiry`; three MCP tools; YAML settings key `domains`.
 
+### Broken endpoints
+
+- npme finds paths that answered 2xx/3xx for real visitors over the last days and now fail (404, 410, 5xx) for several visitors without a success in the last hour (needs analytics storage). Bots, own traffic, refused requests, scanner rule hits and addresses with a rule hit in the last hour never count. Event `host.endpoint_broken` (warning, host filter), resolved when the path answers again or gets no request for 24 hours. Settings `broken` in the error settings; new operation `list-broken-endpoints` (also a live operation of the Fleet) and MCP tool `list_broken_endpoints`.
+
 ### CrowdSec follows the never-block set
 
 - With the machine login, npme deletes CrowdSec decisions of exact own addresses it never blocks (allow list, resolved hostname entries, fleet addresses; never trusted proxy profiles or private ranges) at the Local API as soon as they appear in the decision stream or an address joins the never-block set, so firewall bouncers of the same Local API drop them too. Setting `remove_protected` (on by default), at most one delete per address every 5 minutes, ranges are never deleted; audit `crowdsec.decision_removed_protected`, status `protected_removed_24h` and `protected_error`.

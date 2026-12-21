@@ -1662,6 +1662,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/errors/broken": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List broken endpoints
+         * @description Paths that answered 2xx/3xx for real visitors over the last window_days and now fail (404, 410, 5xx when include_5xx) for at least min_visitors visitors without a success in the last hour (see broken in the error settings). Only requests that are not from bots, not own traffic or checks, not refused and without a scanner rule hit count. An entry closes when the path answers again or gets no request for 24 hours. Needs analytics storage (else empty with unavailable_reason). Tokens see only the hosts they have logs:read for.
+         */
+        get: operations["list-broken-endpoints"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/errors/groups": {
         parameters: {
             query?: never;
@@ -3485,12 +3505,12 @@ export interface paths {
         };
         /**
          * Get the error settings
-         * @description The spike detection settings and the table of error causes. Needs logs:read on all resources.
+         * @description The spike detection and broken endpoint settings and the table of error causes. broken_unavailable says why broken endpoint detection cannot run (needs analytics storage). Needs logs:read on all resources.
          */
         get: operations["get-error-settings"];
         /**
          * Change the error settings
-         * @description Replaces all settings and returns the saved settings; with dry_run=true it only validates them and saves nothing. Recorded in the audit log as settings.errors_updated.
+         * @description Replaces all settings and returns the saved settings; with dry_run=true it only validates them and saves nothing. An absent broken keeps the stored broken endpoint settings. Recorded in the audit log as settings.errors_updated.
          */
         put: operations["update-error-settings"];
         post?: never;
@@ -6034,6 +6054,67 @@ export interface components {
             /** @description true when the address was already blocked: that block got the new duration and note */
             replaced: boolean;
         };
+        BrokenEndpointBody: {
+            /** @description The request domain of the failures (the first domain of the host when unknown) */
+            domain: string;
+            /**
+             * Format: int64
+             * @description Failed answers in the last hour in which the path failed
+             */
+            failures: number;
+            host_id: string;
+            /**
+             * Format: date-time
+             * @description The last successful answer to a real visitor
+             */
+            last_good_at: string;
+            /** @description Without query string */
+            path: string;
+            /**
+             * Format: date-time
+             * @description The first failed answer
+             */
+            since: string;
+            /** @description Failed answers per status code of that hour */
+            statuses: {
+                [key: string]: number;
+            };
+            /**
+             * Format: int64
+             * @description Distinct visitors of those failures
+             */
+            visitors: number;
+        };
+        BrokenSettingsBody: {
+            /** @description Detect broken endpoints and send host.endpoint_broken (needs analytics storage) */
+            enabled: boolean;
+            /** @description Count 5xx answers as failures, not only 404 and 410 */
+            include_5xx: boolean;
+            /**
+             * Format: int64
+             * @description Minimum failed answers (404, 410, 5xx when include_5xx) in the last hour (2..1000)
+             * @example 5
+             */
+            min_failures: number;
+            /**
+             * Format: int64
+             * @description A path is known good with at least this many successful (2xx/3xx) answers to real visitors in window_days (5..10000)
+             * @example 20
+             */
+            min_success: number;
+            /**
+             * Format: int64
+             * @description Minimum distinct visitors with a failed answer in the last hour (1..100)
+             * @example 3
+             */
+            min_visitors: number;
+            /**
+             * Format: int64
+             * @description Days of the known-good range, ending one hour ago (1..30)
+             * @example 7
+             */
+            window_days: number;
+        };
         BuildBody: {
             branch: string;
             commit: components["schemas"]["BuildCommitBody"];
@@ -7411,6 +7492,8 @@ export interface components {
              * @example https://example.com/api/v1/schemas/ErrorSettingsBody.json
              */
             readonly $schema?: string;
+            /** @description Broken endpoint detection; absent in a PUT keeps the stored settings */
+            broken?: components["schemas"]["BrokenSettingsBody"];
             /**
              * Format: double
              * @description The error rate of the window must be at least factor times the host's usual rate of the last 24 h (1.5..100)
@@ -7445,6 +7528,10 @@ export interface components {
              * @example https://example.com/api/v1/schemas/ErrorSettingsOutputBody.json
              */
             readonly $schema?: string;
+            /** @description Broken endpoint detection; absent in a PUT keeps the stored settings */
+            broken?: components["schemas"]["BrokenSettingsBody"];
+            /** @description Why broken endpoint detection cannot run (needs analytics storage); empty when it can */
+            broken_unavailable: string;
             /** @description Every error cause */
             causes: components["schemas"]["ErrorCauseBody"][] | null;
             /**
@@ -8742,6 +8829,20 @@ export interface components {
              * @description Size of all backup files
              */
             total_bytes: number;
+        };
+        ListBrokenEndpointsOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/ListBrokenEndpointsOutputBody.json
+             */
+            readonly $schema?: string;
+            /** @description broken.enabled of the error settings */
+            enabled: boolean;
+            /** @description The open broken endpoints, the oldest first */
+            items: components["schemas"]["BrokenEndpointBody"][] | null;
+            /** @description Why detection cannot run (needs analytics storage); empty when it can */
+            unavailable_reason: string;
         };
         ListBuildsOutputBody: {
             /**
@@ -12086,6 +12187,10 @@ export interface components {
              * @example https://example.com/api/v1/schemas/UpdateErrorSettingsOutputBody.json
              */
             readonly $schema?: string;
+            /** @description Broken endpoint detection; absent in a PUT keeps the stored settings */
+            broken?: components["schemas"]["BrokenSettingsBody"];
+            /** @description Why broken endpoint detection cannot run (needs analytics storage); empty when it can */
+            broken_unavailable: string;
             /** @description Every error cause */
             causes: components["schemas"]["ErrorCauseBody"][] | null;
             /** @description true when the settings were only validated and not saved */
@@ -16965,6 +17070,38 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ListErrorsOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "list-broken-endpoints": {
+        parameters: {
+            query?: {
+                /** @description Only this host ID. Tokens need logs:read on the host. */
+                host?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ListBrokenEndpointsOutputBody"];
                 };
             };
             /** @description Error */

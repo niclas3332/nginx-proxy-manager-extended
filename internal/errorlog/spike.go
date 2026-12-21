@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/analytics"
@@ -175,13 +176,16 @@ type spikeStep struct {
 	quiet int
 }
 
-// Run evaluates every host every minute 5 s after the minute boundary and prunes closed incidents older than 400
-// days every hour, until ctx ends.
+// Run evaluates every host every minute 5 s after the minute boundary, prunes closed incidents older than 400 days
+// every hour and runs the broken endpoint check (runBroken), until ctx ends.
 func (s *Service) Run(ctx context.Context) {
 	if s.repo == nil {
 		<-ctx.Done()
 		return
 	}
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	wg.Go(func() { s.runBroken(ctx) })
 	var lastPrune time.Time
 	for {
 		now := s.now()

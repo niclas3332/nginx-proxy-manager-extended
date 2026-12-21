@@ -139,13 +139,25 @@ type listErrorIncidentsOutput struct {
 	}
 }
 
-// ErrorSettingsBody are the spike detection settings.
+// ErrorSettingsBody are the spike detection and broken endpoint settings.
 type ErrorSettingsBody struct {
 	SpikeDetection bool    `json:"spike_detection" doc:"Open an incident and send errors.spike when the error rate of a host jumps"`
 	MinErrors      int     `json:"min_errors" example:"10" doc:"Minimum 5xx responses in the window (1..100000)"`
 	MinRatePercent int     `json:"min_rate_percent" example:"5" doc:"Minimum error rate of the window in percent (1..100)"`
 	Factor         float64 `json:"factor" example:"3" doc:"The error rate of the window must be at least factor times the host's usual rate of the last 24 h (1.5..100)"`
 	WindowMinutes  int     `json:"window_minutes" example:"5" doc:"Length of the window in minutes (1..60)"`
+	// Broken is optional on input: absent keeps the stored broken endpoint settings.
+	Broken *BrokenSettingsBody `json:"broken,omitempty" required:"false" doc:"Broken endpoint detection; absent in a PUT keeps the stored settings"`
+}
+
+// BrokenSettingsBody are the broken endpoint settings.
+type BrokenSettingsBody struct {
+	Enabled     bool `json:"enabled" doc:"Detect broken endpoints and send host.endpoint_broken (needs analytics storage)"`
+	MinSuccess  int  `json:"min_success" example:"20" doc:"A path is known good with at least this many successful (2xx/3xx) answers to real visitors in window_days (5..10000)"`
+	WindowDays  int  `json:"window_days" example:"7" doc:"Days of the known-good range, ending one hour ago (1..30)"`
+	MinFailures int  `json:"min_failures" example:"5" doc:"Minimum failed answers (404, 410, 5xx when include_5xx) in the last hour (2..1000)"`
+	MinVisitors int  `json:"min_visitors" example:"3" doc:"Minimum distinct visitors with a failed answer in the last hour (1..100)"`
+	Include5xx  bool `json:"include_5xx" doc:"Count 5xx answers as failures, not only 404 and 410"`
 }
 
 type errorCauseBody struct {
@@ -158,8 +170,9 @@ type errorCauseBody struct {
 // ErrorSettingsOutputBody are the error settings with the read state and the cause table.
 type ErrorSettingsOutputBody struct {
 	ErrorSettingsBody
-	StoredInvalid bool             `json:"stored_invalid" doc:"true when the stored settings could not be read: the defaults are used until valid settings are saved"`
-	Causes        []errorCauseBody `json:"causes" doc:"Every error cause"`
+	BrokenUnavailable string           `json:"broken_unavailable" doc:"Why broken endpoint detection cannot run (needs analytics storage); empty when it can"`
+	StoredInvalid     bool             `json:"stored_invalid" doc:"true when the stored settings could not be read: the defaults are used until valid settings are saved"`
+	Causes            []errorCauseBody `json:"causes" doc:"Every error cause"`
 }
 
 type errorSettingsOutput struct{ Body ErrorSettingsOutputBody }
@@ -174,6 +187,29 @@ type updateErrorSettingsOutput struct {
 	Body struct {
 		ErrorSettingsOutputBody
 		DryRun bool `json:"dry_run" doc:"true when the settings were only validated and not saved"`
+	}
+}
+
+type brokenEndpointBody struct {
+	HostID     string           `json:"host_id"`
+	Domain     string           `json:"domain" doc:"The request domain of the failures (the first domain of the host when unknown)"`
+	Path       string           `json:"path" doc:"Without query string"`
+	Since      time.Time        `json:"since" doc:"The first failed answer"`
+	Failures   int64            `json:"failures" doc:"Failed answers in the last hour in which the path failed"`
+	Visitors   int64            `json:"visitors" doc:"Distinct visitors of those failures"`
+	Statuses   map[string]int64 `json:"statuses" doc:"Failed answers per status code of that hour"`
+	LastGoodAt time.Time        `json:"last_good_at" doc:"The last successful answer to a real visitor"`
+}
+
+type listBrokenEndpointsInput struct {
+	Host string `query:"host" maxLength:"512" doc:"Only this host ID. Tokens need logs:read on the host."`
+}
+
+type listBrokenEndpointsOutput struct {
+	Body struct {
+		Enabled           bool                 `json:"enabled" doc:"broken.enabled of the error settings"`
+		UnavailableReason string               `json:"unavailable_reason" doc:"Why detection cannot run (needs analytics storage); empty when it can"`
+		Items             []brokenEndpointBody `json:"items" doc:"The open broken endpoints, the oldest first"`
 	}
 }
 
@@ -290,8 +326,25 @@ func errorSettingsError(ctx context.Context, d Deps, what string, err error) err
 	return internalError()
 }
 
-func errorSettingsResponse(s errorlog.Settings, invalid bool) ErrorSettingsOutputBody {
-	b := ErrorSettingsOutputBody{ErrorSettingsBody: ErrorSettingsBody(s), StoredInvalid: invalid}
+// errorSettingsBody converts stored settings to the API body.
+func errorSettingsBody(s errorlog.Settings) ErrorSettingsBody {
+	br := BrokenSettingsBody(s.Broken)
+	return ErrorSettingsBody{SpikeDetection: s.SpikeDetection, MinErrors: s.MinErrors, MinRatePercent: s.MinRatePercent,
+		Factor: s.Factor, WindowMinutes: s.WindowMinutes, Broken: &br}
+}
+
+// errorSettingsInput converts a PUT body to settings; an absent broken keeps cur.Broken.
+func errorSettingsInput(b ErrorSettingsBody, cur errorlog.Settings) errorlog.Settings {
+	s := errorlog.Settings{SpikeDetection: b.SpikeDetection, MinErrors: b.MinErrors, MinRatePercent: b.MinRatePercent,
+		Factor: b.Factor, WindowMinutes: b.WindowMinutes, Broken: cur.Broken}
+	if b.Broken != nil {
+		s.Broken = errorlog.BrokenSettings(*b.Broken)
+	}
+	return s
+}
+
+func errorSettingsResponse(d Deps, s errorlog.Settings, invalid bool) ErrorSettingsOutputBody {
+	b := ErrorSettingsOutputBody{ErrorSettingsBody: errorSettingsBody(s), BrokenUnavailable: d.Errors.BrokenAvailable(), StoredInvalid: invalid}
 	for _, c := range errorlog.Causes() {
 		b.Causes = append(b.Causes, errorCauseBody(c))
 	}
@@ -444,33 +497,69 @@ func registerErrors(h huma.API, d Deps) {
 	})
 
 	Register(h, huma.Operation{
+		OperationID: "list-broken-endpoints", Method: http.MethodGet, Path: "/api/v1/errors/broken",
+		Summary: "List broken endpoints", Tags: []string{tag},
+		Description: "Paths that answered 2xx/3xx for real visitors over the last window_days and now fail (404, 410, 5xx when " +
+			"include_5xx) for at least min_visitors visitors without a success in the last hour (see broken in the error settings). " +
+			"Only requests that are not from bots, not own traffic or checks, not refused and without a scanner rule hit count. " +
+			"An entry closes when the path answers again or gets no request for 24 hours. Needs analytics storage (else empty with " +
+			"unavailable_reason). Tokens see only the hosts they have logs:read for.",
+	}, OpMeta{Scope: read}, func(ctx context.Context, in *listBrokenEndpointsInput) (*listBrokenEndpointsOutput, error) {
+		if err := checkText("host", in.Host); err != nil {
+			return nil, err
+		}
+		ids, err := logsHostIDs(ctx, d)
+		if err != nil {
+			return nil, err
+		}
+		if ids != nil && in.Host != "" && !slices.Contains(ids, in.Host) {
+			return nil, missingScope(read)
+		}
+		set, _ := d.Errors.Settings()
+		out := &listBrokenEndpointsOutput{}
+		out.Body.UnavailableReason = d.Errors.BrokenAvailable()
+		out.Body.Enabled = set.Broken.Enabled
+		list := d.Errors.BrokenEndpoints(ids, in.Host)
+		out.Body.Items = make([]brokenEndpointBody, len(list))
+		for i, e := range list {
+			out.Body.Items[i] = brokenEndpointBody{
+				HostID: e.HostID, Domain: e.Domain, Path: e.Path, Since: time.UnixMilli(e.Since).UTC(), Failures: e.Failures,
+				Visitors: e.Visitors, Statuses: e.Statuses, LastGoodAt: time.UnixMilli(e.LastGoodAt).UTC(),
+			}
+		}
+		return out, nil
+	})
+
+	Register(h, huma.Operation{
 		OperationID: "get-error-settings", Method: http.MethodGet, Path: "/api/v1/settings/errors",
 		Summary: "Get the error settings", Tags: []string{tag},
-		Description: "The spike detection settings and the table of error causes. Needs logs:read on all resources.",
+		Description: "The spike detection and broken endpoint settings and the table of error causes. broken_unavailable says why " +
+			"broken endpoint detection cannot run (needs analytics storage). Needs logs:read on all resources.",
 	}, OpMeta{Scope: read}, func(ctx context.Context, _ *struct{}) (*errorSettingsOutput, error) {
 		if err := requireGlobal(ctx, read); err != nil {
 			return nil, err
 		}
 		s, invalid := d.Errors.Settings()
-		return &errorSettingsOutput{Body: errorSettingsResponse(s, invalid)}, nil
+		return &errorSettingsOutput{Body: errorSettingsResponse(d, s, invalid)}, nil
 	})
 
 	Register(h, huma.Operation{
 		OperationID: "update-error-settings", Method: http.MethodPut, Path: "/api/v1/settings/errors",
 		Summary: "Change the error settings", Tags: []string{tag},
 		Description: "Replaces all settings and returns the saved settings; with dry_run=true it only validates them and saves nothing. " +
-			"Recorded in the audit log as settings.errors_updated.",
+			"An absent broken keeps the stored broken endpoint settings. Recorded in the audit log as settings.errors_updated.",
 	}, OpMeta{Scope: authz.ScopeSettingsWrite}, func(ctx context.Context, in *updateErrorSettingsInput) (*updateErrorSettingsOutput, error) {
 		if err := requireGlobal(ctx, authz.ScopeSettingsWrite); err != nil {
 			return nil, err
 		}
 		p, _ := authz.FromContext(ctx)
-		saved, err := d.Errors.UpdateSettings(ctx, p, in.ip, errorlog.Settings(in.Body), in.DryRun)
+		cur, _ := d.Errors.Settings()
+		saved, err := d.Errors.UpdateSettings(ctx, p, in.ip, errorSettingsInput(in.Body, cur), in.DryRun)
 		if err != nil {
 			return nil, errorSettingsError(ctx, d, "update error settings", err)
 		}
 		out := &updateErrorSettingsOutput{}
-		out.Body.ErrorSettingsOutputBody, out.Body.DryRun = errorSettingsResponse(saved, false), in.DryRun
+		out.Body.ErrorSettingsOutputBody, out.Body.DryRun = errorSettingsResponse(d, saved, false), in.DryRun
 		return out, nil
 	})
 }

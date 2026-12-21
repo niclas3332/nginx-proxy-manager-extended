@@ -50,6 +50,7 @@ var LiveOps = []LiveOp{
 	{"list-tokens", "/api/v1/tokens", liveTimeout},
 	{"list-builds", "/api/v1/builds", liveTimeout},
 	{"list-error-incidents", "/api/v1/errors/incidents", liveTimeout},
+	{"list-broken-endpoints", "/api/v1/errors/broken", liveTimeout},
 	{"get-apps-system", "/api/v1/system/apps", liveTimeout},
 	{"list-runtimes", "/api/v1/runtimes", liveTimeout},
 	{"get-sites-settings", "/api/v1/settings/sites", liveTimeout},

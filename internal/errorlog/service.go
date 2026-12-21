@@ -42,8 +42,11 @@ type Options struct {
 	// History returns the hourly requests and 5xx responses per host from the analytics rollups (Query.HostHours of
 	// every host); nil when analytics storage is off. Load seeds the spike baselines from it.
 	History func(ctx context.Context, from, to time.Time) ([]analytics.HostHour, error)
-	Now     func() time.Time
-	Log     *slog.Logger
+	// Broken reads the analytics rows of the broken endpoint check (*analytics.Query); nil when analytics storage is
+	// off: the check does not run (BrokenUnavailable).
+	Broken BrokenQuery
+	Now    func() time.Time
+	Log    *slog.Logger
 }
 
 // Service turns 5xx requests, nginx error log lines and system failures into error rows and stores them
@@ -72,6 +75,11 @@ type Service struct {
 	// onChange is called after an incident opened or closed (SetOnChange)
 	onChange atomic.Pointer[func()]
 
+	// broken endpoints: the open entries (kv errors.broken) under brokenMu; brokenKick asks the check loop to run now
+	brokenMu   sync.Mutex
+	brokenOpen []BrokenEntry
+	brokenKick chan struct{}
+
 	mu     sync.Mutex
 	held   []heldRow              // 5xx access rows waiting for their error line, oldest first
 	causes map[connKey]*causeLine // classified http error lines by connection
@@ -87,9 +95,11 @@ type settingsState struct {
 
 // hostIndex maps host IDs to names and stream ports to host IDs and holds the hosts that can spike.
 type hostIndex struct {
-	names map[string]string
-	ports map[int]string
-	spike map[string]bool // non-stream hosts
+	names    map[string]string
+	ports    map[int]string
+	spike    map[string]bool   // non-stream hosts
+	domains  map[string]string // the first domain of a host
+	honeypot map[string]bool   // honeypot hosts: never a broken endpoint
 }
 
 // QueueFill returns the number of error rows waiting for the sink and the capacity of the buffer.
@@ -114,7 +124,7 @@ func New(o Options) *Service {
 		o.Log = slog.Default()
 	}
 	s := &Service{o: o, sink: o.Sink, m: o.Metrics, now: o.Now, log: o.Log, started: o.Now(), kick: make(chan struct{}, 1),
-		causes: map[connKey]*causeLine{}, series: map[string]*hostSeries{}}
+		brokenKick: make(chan struct{}, 1), causes: map[connKey]*causeLine{}, series: map[string]*hostSeries{}}
 	if o.Store != nil {
 		s.repo = NewRepo(o.Store, o.Now)
 	}
@@ -143,6 +153,7 @@ func (s *Service) Load(ctx context.Context) error {
 		s.log.Error("errorlog: stored error settings are invalid; the defaults are used until the error settings are saved again")
 	}
 	s.settings.Store(&settingsState{s: set, invalid: invalid})
+	s.loadBroken(ctx)
 	if err := s.loadOpen(ctx); err != nil {
 		return err
 	}
@@ -242,10 +253,17 @@ func (s *Service) loadOpen(ctx context.Context) error {
 // host may share a port and the error line has no protocol, so a shared port maps to the host with protocol tcp or
 // both. It does not block: it is part of the proxy's onApplied hook.
 func (s *Service) SetHosts(st hosts.State) {
-	idx := &hostIndex{names: make(map[string]string, len(st.Hosts)), ports: map[int]string{}, spike: map[string]bool{}}
+	idx := &hostIndex{names: make(map[string]string, len(st.Hosts)), ports: map[int]string{}, spike: map[string]bool{},
+		domains: map[string]string{}, honeypot: map[string]bool{}}
 	proto := map[int]string{}
 	for _, h := range st.Hosts {
 		idx.names[h.ID] = h.Name
+		if len(h.Domains) > 0 {
+			idx.domains[h.ID] = h.Domains[0]
+		}
+		if h.Kind == kindHoneypot {
+			idx.honeypot[h.ID] = true
+		}
 		if h.Kind != hosts.KindStream && h.ID != "" {
 			idx.spike[h.ID] = true
 		}
@@ -346,6 +364,9 @@ func (s *Service) UpdateSettings(ctx context.Context, actor authz.Principal, ip 
 		return Settings{}, err
 	}
 	s.settings.Store(&settingsState{s: in})
+	if in.Broken != before.Broken {
+		s.kickBroken()
+	}
 	if s.o.Audit != nil {
 		if err := s.o.Audit.Record(context.WithoutCancel(ctx), actor, ip, "settings.errors_updated", "error_settings", "",
 			map[string]any{"before": before, "after": in}); err != nil {

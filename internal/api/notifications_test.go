@@ -95,7 +95,7 @@ func TestNotificationEndpoints(t *testing.T) {
 	for _, x := range types {
 		ids = append(ids, x.(map[string]any)["id"].(string))
 	}
-	if len(ids) != 30 || slices.Contains(ids, "notify.test") {
+	if len(ids) != 31 || slices.Contains(ids, "notify.test") {
 		t.Fatalf("event types %v", ids)
 	}
 

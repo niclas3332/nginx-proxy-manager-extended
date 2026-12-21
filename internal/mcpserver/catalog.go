@@ -152,6 +152,7 @@ var catalog = []catalogEntry{
 	{op: "list-errors", notes: []string{noteRows}},
 	{op: "get-error-timeseries"},
 	{op: "list-error-incidents"},
+	{op: "list-broken-endpoints"},
 	{op: "get-error-settings"},
 	{op: "update-error-settings", notes: []string{noteReplace}},
 	{op: "get-scanner-status"},

@@ -401,10 +401,12 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	var (
 		sink    errorlog.Sink
 		history func(ctx context.Context, from, to time.Time) ([]analytics.HostHour, error)
+		broken  errorlog.BrokenQuery // broken endpoints read the raw rows; nil = "needs analytics storage"
 	)
 	if adb != nil {
 		sink = an
 		if q := an.Query(); q != nil {
+			broken = q
 			// the spike baselines start from the rollups of the last 24 h, so no warm-up after a restart
 			history = func(ctx context.Context, from, to time.Time) ([]analytics.HostHour, error) {
 				return q.HostHours(ctx, "", from, to)
@@ -412,7 +414,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		}
 	}
 	errs := errorlog.New(errorlog.Options{Store: st, Sink: sink, Audit: auditLog, Events: notifySvc, Metrics: m,
-		History: history, Now: now, Log: log})
+		History: history, Broken: broken, Now: now, Log: log})
 	if err := errs.Load(ctx); err != nil {
 		log.Error("error reporting: load settings and open incidents", "error", err)
 	}

@@ -2688,6 +2688,90 @@ components:
         - replaced
         - dry_run
       type: object
+    BrokenEndpointBody:
+      additionalProperties: false
+      properties:
+        domain:
+          description: The request domain of the failures (the first domain of the host when unknown)
+          type: string
+        failures:
+          description: Failed answers in the last hour in which the path failed
+          format: int64
+          type: integer
+        host_id:
+          type: string
+        last_good_at:
+          description: The last successful answer to a real visitor
+          format: date-time
+          type: string
+        path:
+          description: Without query string
+          type: string
+        since:
+          description: The first failed answer
+          format: date-time
+          type: string
+        statuses:
+          additionalProperties:
+            format: int64
+            type: integer
+          description: Failed answers per status code of that hour
+          type: object
+        visitors:
+          description: Distinct visitors of those failures
+          format: int64
+          type: integer
+      required:
+        - host_id
+        - domain
+        - path
+        - since
+        - failures
+        - visitors
+        - statuses
+        - last_good_at
+      type: object
+    BrokenSettingsBody:
+      additionalProperties: false
+      properties:
+        enabled:
+          description: Detect broken endpoints and send host.endpoint_broken (needs analytics storage)
+          type: boolean
+        include_5xx:
+          description: Count 5xx answers as failures, not only 404 and 410
+          type: boolean
+        min_failures:
+          description: Minimum failed answers (404, 410, 5xx when include_5xx) in the last hour (2..1000)
+          examples:
+            - 5
+          format: int64
+          type: integer
+        min_success:
+          description: A path is known good with at least this many successful (2xx/3xx) answers to real visitors in window_days (5..10000)
+          examples:
+            - 20
+          format: int64
+          type: integer
+        min_visitors:
+          description: Minimum distinct visitors with a failed answer in the last hour (1..100)
+          examples:
+            - 3
+          format: int64
+          type: integer
+        window_days:
+          description: Days of the known-good range, ending one hour ago (1..30)
+          examples:
+            - 7
+          format: int64
+          type: integer
+      required:
+        - enabled
+        - min_success
+        - window_days
+        - min_failures
+        - min_visitors
+        - include_5xx
+      type: object
     BuildBody:
       additionalProperties: false
       properties:
@@ -5016,6 +5100,9 @@ components:
           format: uri
           readOnly: true
           type: string
+        broken:
+          $ref: "#/components/schemas/BrokenSettingsBody"
+          description: Broken endpoint detection; absent in a PUT keeps the stored settings
         factor:
           description: The error rate of the window must be at least factor times the host's usual rate of the last 24 h (1.5..100)
           examples:
@@ -5060,6 +5147,12 @@ components:
           format: uri
           readOnly: true
           type: string
+        broken:
+          $ref: "#/components/schemas/BrokenSettingsBody"
+          description: Broken endpoint detection; absent in a PUT keeps the stored settings
+        broken_unavailable:
+          description: Why broken endpoint detection cannot run (needs analytics storage); empty when it can
+          type: string
         causes:
           description: Every error cause
           items:
@@ -5098,6 +5191,7 @@ components:
           format: int64
           type: integer
       required:
+        - broken_unavailable
         - stored_invalid
         - causes
         - spike_detection
@@ -7592,6 +7686,34 @@ components:
         - directory
         - total_bytes
         - free_bytes
+      type: object
+    ListBrokenEndpointsOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/ListBrokenEndpointsOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        enabled:
+          description: broken.enabled of the error settings
+          type: boolean
+        items:
+          description: The open broken endpoints, the oldest first
+          items:
+            $ref: "#/components/schemas/BrokenEndpointBody"
+          type:
+            - array
+            - "null"
+        unavailable_reason:
+          description: Why detection cannot run (needs analytics storage); empty when it can
+          type: string
+      required:
+        - enabled
+        - unavailable_reason
+        - items
       type: object
     ListBuildsOutputBody:
       additionalProperties: false
@@ -13670,6 +13792,12 @@ components:
           format: uri
           readOnly: true
           type: string
+        broken:
+          $ref: "#/components/schemas/BrokenSettingsBody"
+          description: Broken endpoint detection; absent in a PUT keeps the stored settings
+        broken_unavailable:
+          description: Why broken endpoint detection cannot run (needs analytics storage); empty when it can
+          type: string
         causes:
           description: Every error cause
           items:
@@ -13712,6 +13840,7 @@ components:
           type: integer
       required:
         - dry_run
+        - broken_unavailable
         - stored_invalid
         - causes
         - spike_detection
@@ -20625,6 +20754,38 @@ paths:
       summary: List errors
       tags:
         - errors
+  /api/v1/errors/broken:
+    get:
+      description: Paths that answered 2xx/3xx for real visitors over the last window_days and now fail (404, 410, 5xx when include_5xx) for at least min_visitors visitors without a success in the last hour (see broken in the error settings). Only requests that are not from bots, not own traffic or checks, not refused and without a scanner rule hit count. An entry closes when the path answers again or gets no request for 24 hours. Needs analytics storage (else empty with unavailable_reason). Tokens see only the hosts they have logs:read for.
+      operationId: list-broken-endpoints
+      parameters:
+        - description: Only this host ID. Tokens need logs:read on the host.
+          explode: false
+          in: query
+          name: host
+          schema:
+            description: Only this host ID. Tokens need logs:read on the host.
+            maxLength: 512
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListBrokenEndpointsOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: List broken endpoints
+      tags:
+        - errors
   /api/v1/errors/groups:
     get:
       description: Errors (5xx responses, stream errors and system failures) of a range grouped by host, domain, path, status and cause (or the keys of group_by), with count, first and last time and one sample message. Error rows are kept raw_retention_days (422 range_outside_raw_retention for an older from); without analytics storage this answers 503 analytics_unavailable. Tokens see only the hosts they have logs:read for.
@@ -25157,7 +25318,7 @@ paths:
         - settings
   /api/v1/settings/errors:
     get:
-      description: The spike detection settings and the table of error causes. Needs logs:read on all resources.
+      description: The spike detection and broken endpoint settings and the table of error causes. broken_unavailable says why broken endpoint detection cannot run (needs analytics storage). Needs logs:read on all resources.
       operationId: get-error-settings
       responses:
         "200":
@@ -25179,7 +25340,7 @@ paths:
       tags:
         - errors
     put:
-      description: Replaces all settings and returns the saved settings; with dry_run=true it only validates them and saves nothing. Recorded in the audit log as settings.errors_updated.
+      description: Replaces all settings and returns the saved settings; with dry_run=true it only validates them and saves nothing. An absent broken keeps the stored broken endpoint settings. Recorded in the audit log as settings.errors_updated.
       operationId: update-error-settings
       parameters:
         - description: Validate the settings without saving them
