@@ -16,12 +16,23 @@ import {
 } from "../../../lib/certs";
 import { useCan } from "../../auth/useMe";
 import { DNSCredentialDialog } from "../../dns-credentials/DNSCredentialDialog";
-import { useDNSCredentials, useDNSProviders, type DNSCredential } from "../../dns-credentials/api";
-import { credentialOptions, fleetCredentialOptions } from "../../dns-credentials/options";
+import {
+  useDNSCredentials,
+  useDNSProviders,
+  type DNSCredential,
+} from "../../dns-credentials/api";
+import {
+  credentialOptions,
+  fleetCredentialOptions,
+} from "../../dns-credentials/options";
 import { fleetIdOf, offerOption } from "../../fleet/fleetPick";
 import { SharedOnSaveNote } from "../../fleet/FleetPickNotes";
 import { useFleetOffers } from "../../fleet/useFleetPick";
-import { hasSecurityHeaders, hasWildcard, type SecurityHeaders } from "../model";
+import {
+  hasSecurityHeaders,
+  hasWildcard,
+  type SecurityHeaders,
+} from "../model";
 import { errorOf, Section, SwitchField, type HostFormApi } from "./fields";
 
 // Radix Select does not allow "" as a value.
@@ -127,7 +138,10 @@ function NewCertFields({
   const [addCred, setAddCred] = useState(false);
   const [fixCred, setFixCred] = useState(false);
   // On another fleet instance the controller's DNS credentials are offered too (shared on save).
-  const fleetCreds = useFleetOffers<DNSCredential>("dns_credential", creds.data);
+  const fleetCreds = useFleetOffers<DNSCredential>(
+    "dns_credential",
+    creds.data,
+  );
   const challenge = form.watch("new_cert.challenge");
   const credId = form.watch("new_cert.dns_credential_id");
   const wildcard = hasWildcard(domains);
@@ -139,14 +153,18 @@ function NewCertFields({
     <div className="space-y-4 rounded-lg border border-line bg-raised/40 p-4">
       <p className="text-[13px] text-muted">
         When you save, npme orders a certificate for{" "}
-        <span className="font-mono wrap-anywhere">{names.join(", ")}</span> and uses it for this host. The host stays
-        HTTP-only until Let's Encrypt has issued it.
+        <span className="font-mono wrap-anywhere">{names.join(", ")}</span> and
+        uses it for this host. The host stays HTTP-only until Let's Encrypt has
+        issued it.
       </p>
       <Controller
         control={form.control}
         name="new_cert.challenge"
         render={({ field }) => (
-          <FormField label="How Let's Encrypt checks that you own the domains" error={errorOf(form, "new_cert.challenge")}>
+          <FormField
+            label="How Let's Encrypt checks that you own the domains"
+            error={errorOf(form, "new_cert.challenge")}
+          >
             <RadioCards
               value={dns ? "dns" : field.value}
               onValueChange={field.onChange}
@@ -162,7 +180,8 @@ function NewCertFields({
                 {
                   value: "dns",
                   title: "DNS (through your DNS provider)",
-                  description: "npme adds a temporary TXT record through your DNS provider's API.",
+                  description:
+                    "npme adds a temporary TXT record through your DNS provider's API.",
                 },
               ]}
             />
@@ -190,7 +209,9 @@ function NewCertFields({
                 help={
                   creds.isError
                     ? "You may not list DNS credentials."
-                    : (creds.data ?? []).length === 0 && !creds.isPending
+                    : (creds.data ?? []).length === 0 &&
+                        fleetCreds.offers.length === 0 &&
+                        !creds.isPending
                       ? "No DNS credential yet: add the login of the company that hosts your domain's DNS."
                       : "The login npme uses to create the TXT record."
                 }
@@ -199,14 +220,28 @@ function NewCertFields({
                   value={field.value}
                   onValueChange={field.onChange}
                   options={[
-                    ...credentialOptions(creds.data ?? [], providers.data ?? [], certificates),
-                    ...fleetCredentialOptions(fleetCreds.offers, providers.data ?? [], fleetCreds.group),
+                    ...credentialOptions(
+                      creds.data ?? [],
+                      providers.data ?? [],
+                      certificates,
+                    ),
+                    ...fleetCredentialOptions(
+                      fleetCreds.offers,
+                      providers.data ?? [],
+                      fleetCreds.group,
+                    ),
                   ]}
-                  placeholder={creds.isPending ? "Loading…" : "Choose a DNS credential"}
+                  placeholder={
+                    creds.isPending ? "Loading…" : "Choose a DNS credential"
+                  }
                 />
               </FormField>
               {can("certs:write") && (
-                <Button variant="secondary" className="sm:mt-7" onClick={() => setAddCred(true)}>
+                <Button
+                  variant="secondary"
+                  className="sm:mt-7"
+                  onClick={() => setAddCred(true)}
+                >
                   <Plus aria-hidden />
                   Add DNS credential
                 </Button>
@@ -216,19 +251,37 @@ function NewCertFields({
         />
       )}
       {dns && fleetIdOf(credId) !== null && (
-        <SharedOnSaveNote what="DNS credential" controllerName={fleetCreds.controllerName} instanceName={fleetCreds.instanceName} />
+        <SharedOnSaveNote
+          what="DNS credential"
+          controllerName={fleetCreds.controllerName}
+          instanceName={fleetCreds.instanceName}
+        />
       )}
       {dns && broken && (
-        <p role="alert" className="flex flex-wrap items-center gap-2 text-[13px] text-danger">
-          This login did not work at its last test: the order will fail. Choose another one or fix it.
+        <p
+          role="alert"
+          className="flex flex-wrap items-center gap-2 text-[13px] text-danger"
+        >
+          This login did not work at its last test: the order will fail. Choose
+          another one or fix it.
           {can("certs:write") && (
-            <Button variant="secondary" size="sm" onClick={() => setFixCred(true)}>
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => setFixCred(true)}
+            >
               Fix “{broken.name}”
             </Button>
           )}
         </p>
       )}
-      {broken && <DNSCredentialDialog open={fixCred} onOpenChange={setFixCred} credential={broken} />}
+      {broken && (
+        <DNSCredentialDialog
+          open={fixCred}
+          onOpenChange={setFixCred}
+          credential={broken}
+        />
+      )}
       <SwitchField
         form={form}
         name="new_cert.staging"
@@ -238,7 +291,11 @@ function NewCertFields({
       <DNSCredentialDialog
         open={addCred}
         onOpenChange={setAddCred}
-        onSaved={(c) => form.setValue("new_cert.dns_credential_id", c.id, { shouldValidate: true })}
+        onSaved={(c) =>
+          form.setValue("new_cert.dns_credential_id", c.id, {
+            shouldValidate: true,
+          })
+        }
       />
     </div>
   );
@@ -268,26 +325,44 @@ export function TLSSection({
   const hsts = form.watch("tls.hsts");
   const domains = form.watch("domains") ?? [];
   // On another fleet instance the controller's certificates are offered too (shared on save).
-  const fleetCerts = useFleetOffers<Certificate>("certificate", certsError ? undefined : certificates);
-  const fleetUsable = fleetCerts.offers.filter((o) => !o.reason).map((o) => o.item);
-  const chosen = certificates.find((c) => c.id === certId) ?? fleetUsable.find((c) => c.id === certId);
+  const fleetCerts = useFleetOffers<Certificate>(
+    "certificate",
+    certsError ? undefined : certificates,
+  );
+  const fleetUsable = fleetCerts.offers
+    .filter((o) => !o.reason)
+    .map((o) => o.item);
+  const chosen =
+    certificates.find((c) => c.id === certId) ??
+    fleetUsable.find((c) => c.id === certId);
   const known = chosen !== undefined;
   // With a pending order the host gets a certificate on save, so the HTTPS switches may be turned on already.
   const hasCert = certId !== "" || ordering;
   // The server checks the same on save and answers with a certificate_mismatch warning.
-  const uncovered = chosen ? uncoveredDomains(chosen.domains ?? [], domains) : [];
+  const uncovered = chosen
+    ? uncoveredDomains(chosen.domains ?? [], domains)
+    : [];
   const [now] = useState(() => Date.now());
   const matching = matchingCertificates(certificates, domains, now);
   const fleetMatching = matchingCertificates(fleetUsable, domains, now);
   const fleetMatchIds = new Set(fleetMatching.map((c) => c.id));
-  const best = !certId && !ordering ? (matching[0] ?? fleetMatching[0]) : undefined;
+  const best =
+    !certId && !ordering ? (matching[0] ?? fleetMatching[0]) : undefined;
   const bestFromFleet = best !== undefined && fleetIdOf(best.id) !== null;
   const withNew = !admin && can("certs:write");
   const options = [
     ...certOptions(certificates, matching, domains, now, !admin, withNew),
     ...[...fleetCerts.offers]
-      .sort((a, b) => Number(fleetMatchIds.has(b.item.id)) - Number(fleetMatchIds.has(a.item.id)))
-      .map((o) => offerOption(o, fleetCerts.group, (c) => describeCert(c, fleetMatchIds.has(c.id), now))),
+      .sort(
+        (a, b) =>
+          Number(fleetMatchIds.has(b.item.id)) -
+          Number(fleetMatchIds.has(a.item.id)),
+      )
+      .map((o) =>
+        offerOption(o, fleetCerts.group, (c) =>
+          describeCert(c, fleetMatchIds.has(c.id), now),
+        ),
+      ),
   ];
   if (certId && !known)
     options.push({
@@ -372,31 +447,54 @@ export function TLSSection({
           className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-accent/30 bg-accent-soft/60 px-3.5 py-2.5 text-[13px]"
         >
           <span className="min-w-0 flex-1">
-            Matching certificate{bestFromFleet ? ` on ${fleetCerts.controllerName}` : ""}:{" "}
+            Matching certificate
+            {bestFromFleet ? ` on ${fleetCerts.controllerName}` : ""}:{" "}
             <span className="font-medium">{best.name}</span> (
-            <span className="font-mono wrap-anywhere">{(best.domains ?? []).join(", ")}</span>)
+            <span className="font-mono wrap-anywhere">
+              {(best.domains ?? []).join(", ")}
+            </span>
+            )
           </span>
           <Button
             size="sm"
             variant="secondary"
-            onClick={() => form.setValue("certificate_id", best.id, { shouldDirty: true })}
+            onClick={() =>
+              form.setValue("certificate_id", best.id, { shouldDirty: true })
+            }
           >
             Use it
           </Button>
         </div>
       )}
       {fleetIdOf(certId) !== null && (
-        <SharedOnSaveNote what="certificate" controllerName={fleetCerts.controllerName} instanceName={fleetCerts.instanceName} />
+        <SharedOnSaveNote
+          what="certificate"
+          controllerName={fleetCerts.controllerName}
+          instanceName={fleetCerts.instanceName}
+        />
       )}
       {ordering && withNew && (
-        <NewCertFields form={form} domains={domains} certificates={certificates} />
+        <NewCertFields
+          form={form}
+          domains={domains}
+          certificates={certificates}
+        />
       )}
       {uncovered.length > 0 && (
-        <p role="status" className="flex gap-2 rounded-lg border border-warn/30 bg-warn-soft px-3.5 py-2.5 text-[13px]">
-          <TriangleAlert className="mt-0.5 size-4 shrink-0 text-warn" aria-hidden />
+        <p
+          role="status"
+          className="flex gap-2 rounded-lg border border-warn/30 bg-warn-soft px-3.5 py-2.5 text-[13px]"
+        >
+          <TriangleAlert
+            className="mt-0.5 size-4 shrink-0 text-warn"
+            aria-hidden
+          />
           <span>
-            The certificate does not cover <span className="font-mono">{uncovered.join(", ")}</span>. Browsers show a certificate error for{" "}
-            {uncovered.length === 1 ? "this domain" : "these domains"}: add {uncovered.length === 1 ? "it" : "them"} to the certificate or pick
+            The certificate does not cover{" "}
+            <span className="font-mono">{uncovered.join(", ")}</span>. Browsers
+            show a certificate error for{" "}
+            {uncovered.length === 1 ? "this domain" : "these domains"}: add{" "}
+            {uncovered.length === 1 ? "it" : "them"} to the certificate or pick
             another one. You can still save.
           </span>
         </p>
