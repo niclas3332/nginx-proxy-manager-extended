@@ -1957,7 +1957,7 @@ export interface paths {
         };
         /**
          * List the share choices
-         * @description Every certificate, DNS credential, access list and notification channel of this controller, its scanner allow list (kind allow_list, ID allow_list) and its blocking rules (kind rules, ID rules) with its share choice and its state on every instance (state of the last sync). Kinds whose read scope the caller lacks are left out. Controller only (409 fleet_wrong_role).
+         * @description Every certificate, DNS credential, access list and notification channel of this controller, its scanner allow list (kind allow_list, ID allow_list), its blocking rules (kind rules, ID rules) and its fleet blocks (kind fleet_blocks, ID fleet_blocks) with its share choice and its state on every instance (state of the last sync). Kinds whose read scope the caller lacks are left out. Controller only (409 fleet_wrong_role).
          */
         get: operations["list-fleet-shares"];
         put?: never;
@@ -1977,12 +1977,12 @@ export interface paths {
         };
         /**
          * Get the share choice of an object
-         * @description Needs the read scope of the kind too (certs:read, hosts:read for access lists, notifications:read, logs:read for the allow list and the blocking rules). Controller only.
+         * @description Needs the read scope of the kind too (certs:read, hosts:read for access lists, notifications:read, logs:read for the allow list, the blocking rules and the fleet blocks). Controller only.
          */
         get: operations["get-fleet-share"];
         /**
          * Change the share choice of an object
-         * @description Shares the object with no instance, every instance or the selected ones; instances run their copies read-only. Needs the write scope of the kind too (certs:write, hosts:write for access lists, notifications:write; the allow list and the blocking rules need only settings:write). The scanner allow list (kind allow_list, ID allow_list) is the fleet allow list; it always applies on the controller, the choice picks the instances. The blocking rules (kind rules, ID rules) are the controller's scanner rules; an instance uses them instead of its own while its fleet token holds settings:write on all resources and may turn single rules off (update-scanner-rule-overrides). Only uploaded or DNS-01 certificates can be shared (else 422 invalid_input). Removing an instance whose copy a host there uses is 409 in_use (the instance is asked when it is online, else its last reported state counts). Controller only. Recorded in the audit log as fleet.share_updated.
+         * @description Shares the object with no instance, every instance or the selected ones; instances run their copies read-only. Needs the write scope of the kind too (certs:write, hosts:write for access lists, notifications:write; the allow list and the blocking rules need only settings:write, the fleet blocks scanner:write). The scanner allow list (kind allow_list, ID allow_list) is the fleet allow list; it always applies on the controller, the choice picks the instances. The blocking rules (kind rules, ID rules) are the controller's scanner rules; an instance uses them instead of its own while its fleet token holds settings:write on all resources and may turn single rules off (update-scanner-rule-overrides). The fleet blocks (kind fleet_blocks, ID fleet_blocks; default all) are the blocks of this controller for all instances; an instance applies them while its fleet token holds scanner:write on all resources. Only uploaded or DNS-01 certificates can be shared (else 422 invalid_input). Removing an instance whose copy a host there uses is 409 in_use (the instance is asked when it is online, else its last reported state counts). Controller only. Recorded in the audit log as fleet.share_updated.
          */
         put: operations["update-fleet-share"];
         post?: never;
@@ -3062,7 +3062,7 @@ export interface paths {
         put?: never;
         /**
          * Block an IP address
-         * @description nginx closes every connection of the address (status 444) on all hosts except the admin host, from the next request on; nginx is not reloaded. A CIDR range (IPv4 /16 or longer, IPv6 /48 or longer) is blocked after an nginx reload within 10 seconds; a range that contains a never-blocked address is refused (422 ip_not_blockable). Blocking an address that is already blocked gives that block the new duration and note (replaced). Loopback, trusted proxy addresses, the allow list and (while never_block_private is on) private addresses are never blocked: 422 ip_not_blockable. Recorded in the audit log as scanner.ip_blocked. Needs scanner:write on all resources.
+         * @description nginx closes every connection of the address (status 444) on all hosts except the admin host, from the next request on; nginx is not reloaded. A CIDR range (IPv4 /16 or longer, IPv6 /48 or longer) is blocked after an nginx reload within 10 seconds; a range that contains a never-blocked address is refused (422 ip_not_blockable). Blocking an address that is already blocked gives that block the new duration and note (replaced). Loopback, trusted proxy addresses, the allow list and (while never_block_private is on) private addresses are never blocked: 422 ip_not_blockable. Recorded in the audit log as scanner.ip_blocked. Needs scanner:write on all resources. fleet=true (fleet controller only, else 409 fleet_wrong_role) makes a fleet block instead: it applies here at once and on every instance the fleet_blocks share includes at the next sync (each instance skips addresses it never blocks); an active fleet block of the same address is returned with replaced true and stays unchanged; at most 10000 fleet blocks (409 fleet_blocks_full). Recorded as scanner.fleet_block_created. On a managed instance an address a fleet block covers cannot be blocked here (409 fleet_managed).
          */
         post: operations["block-ip"];
         delete?: never;
@@ -3083,7 +3083,7 @@ export interface paths {
         post?: never;
         /**
          * Unblock an IP address
-         * @description Releases an active block at once and clears the address's score. 404 not_found for an unknown or already released block. While CrowdSec is on, npme also deletes the CrowdSec decisions whose value is exactly this address or range at the Local API with the machine login and drops a queued alert push of it; the result is in crowdsec (the unblock succeeds also when that fails). Recorded in the audit log as scanner.ip_unblocked (with crowdsec_deleted). Needs scanner:write on all resources.
+         * @description Releases an active block at once and clears the address's score. 404 not_found for an unknown or already released block. While CrowdSec is on, npme also deletes the CrowdSec decisions whose value is exactly this address or range at the Local API with the machine login and drops a queued alert push of it; the result is in crowdsec (the unblock succeeds also when that fails). Recorded in the audit log as scanner.ip_unblocked (with crowdsec_deleted). Needs scanner:write on all resources. On a fleet controller the ID of a fleet block ends it on every instance (scanner.fleet_block_ended), also when this instance holds no copy of it; on a managed instance a fleet block copy cannot be released (409 fleet_managed).
          */
         delete: operations["unblock-ip"];
         options?: never;
@@ -6011,6 +6011,8 @@ export interface components {
              * @description 0 (default): until unblocked
              */
             duration_minutes?: number;
+            /** @description Block the address on every instance of the fleet (fleet controller only, else 409 fleet_wrong_role); the block is a fleet block with reason fleet:manual */
+            fleet?: boolean;
             /**
              * @description IPv4 or IPv6 address, or a CIDR range of at most an IPv4 /16 or an IPv6 /48 (no host bits). A range block reloads nginx within 10 seconds.
              * @example 203.0.113.9
@@ -7781,12 +7783,12 @@ export interface components {
             settings: components["schemas"]["FleetSettingsBody"];
         };
         FleetShareBody: {
-            /** @description Object ID; always allow_list for the scanner allow list and rules for the blocking rules */
+            /** @description Object ID; always allow_list for the scanner allow list, rules for the blocking rules and fleet_blocks for the fleet blocks */
             id: string;
             /** @description Instance IDs; only with mode selected */
             instances: string[] | null;
             /** @enum {string} */
-            kind: "certificate" | "dns_credential" | "access_list" | "notify_channel" | "allow_list" | "rules";
+            kind: "certificate" | "dns_credential" | "access_list" | "notify_channel" | "allow_list" | "rules" | "fleet_blocks";
             /**
              * @description none: shared with no instance; all: with every instance (also instances added later); selected: with the instances listed. Notification channels, the scanner allow list and the blocking rules default to all, the others to none.
              * @enum {string}
@@ -10642,6 +10644,8 @@ export interface components {
              * @description Absent: blocked until unblocked
              */
             expires_at?: string;
+            /** @description A copy of a fleet block (reason fleet:<rule>): it applies on every instance of the fleet and ends on the fleet controller */
+            fleet: boolean;
             /**
              * Format: int64
              * @description Pattern hits or 404 responses in the window that led to the block
@@ -10659,7 +10663,7 @@ export interface components {
             note: string;
             /** @description Patterns and rule hits (rule:<id>, ua:<user-agent pattern>) of the address, the most hits first (automatic blocks) */
             patterns: string[] | null;
-            /** @description manual, rule:<rule id> (an automatic block of the scanner blocker: attack_paths, many_404s, host_sweep, default_server, no_user_agent or user_agents) or auto (automatic blocks made before the blocking rules) */
+            /** @description manual, rule:<rule id> (an automatic block of the scanner blocker: attack_paths, many_404s, host_sweep, default_server, no_user_agent or user_agents), auto (automatic blocks made before the blocking rules) or fleet:<rule> (a copy of a fleet block: fleet:manual for a block an admin made for all instances, fleet:<rule id> for an automatic block an instance reported) */
             reason: string;
             /**
              * Format: date-time
@@ -17545,7 +17549,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                kind: "certificate" | "dns_credential" | "access_list" | "notify_channel" | "allow_list" | "rules";
+                kind: "certificate" | "dns_credential" | "access_list" | "notify_channel" | "allow_list" | "rules" | "fleet_blocks";
                 id: string;
             };
             cookie?: never;
@@ -17580,7 +17584,7 @@ export interface operations {
             };
             header?: never;
             path: {
-                kind: "certificate" | "dns_credential" | "access_list" | "notify_channel" | "allow_list" | "rules";
+                kind: "certificate" | "dns_credential" | "access_list" | "notify_channel" | "allow_list" | "rules" | "fleet_blocks";
                 id: string;
             };
             cookie?: never;

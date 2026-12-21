@@ -7,6 +7,18 @@ import { ikey, invalidateFor, useInstance, type InstanceRef } from "../fleet/ins
 export type ScannerStatus = components["schemas"]["GetScannerStatusOutputBody"];
 export type ScannerSuspect = components["schemas"]["ScannerSuspectBody"];
 export type ScannerBlock = components["schemas"]["ScannerBlockBody"];
+
+/**
+ * The origin label of a block: manual, auto, or for a fleet block copy (reason fleet:<rule>) "fleet · manual" when an
+ * admin made it for all instances and "fleet · auto" when an instance reported an automatic block.
+ */
+export function blockOrigin(b: Pick<ScannerBlock, "reason">): { label: string; auto: boolean } {
+  if (b.reason.startsWith("fleet:")) {
+    const manual = b.reason === "fleet:manual";
+    return { label: manual ? "fleet · manual" : "fleet · auto", auto: !manual };
+  }
+  return { label: b.reason === "manual" ? "manual" : "auto", auto: b.reason !== "manual" };
+}
 export type BlockInput = components["schemas"]["BlockIPInputBody"];
 export type ScannerSettings = components["schemas"]["ScannerSettingsOutputBody"];
 export type ScannerSettingsInput = components["schemas"]["ScannerSettingsBody"];

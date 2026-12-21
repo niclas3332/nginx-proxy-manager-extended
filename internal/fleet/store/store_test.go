@@ -229,3 +229,51 @@ func TestStatusEntries(t *testing.T) {
 		t.Fatalf("after delete: %+v", got)
 	}
 }
+
+// TestFleetBlocks: insert, list, the unique target, expiry and delete of fleet blocks; without the tables the reads
+// are empty.
+func TestFleetBlocks(t *testing.T) {
+	ctx := context.Background()
+	s := open(t)
+	r := fleetstore.NewRepo(s, func() time.Time { return time.UnixMilli(1_000) })
+	if l, err := r.FleetBlocks(ctx); err != nil || len(l) != 0 {
+		t.Fatalf("without tables: %v %v", l, err)
+	}
+	if err := r.EnsureTables(ctx); err != nil {
+		t.Fatal(err)
+	}
+	a := fleetstore.FleetBlock{ID: "b1", Target: "203.0.113.9", Rule: "manual", Note: "n", CreatedBy: "admin", ExpiresAt: 5_000}
+	b := fleetstore.FleetBlock{ID: "b2", Target: "2001:db8::/48", Rule: "host_sweep", Patterns: []string{"rule:host_sweep"}, Source: "edge",
+		CreatedBy: "fleet rules", CreatedAt: 2_000}
+	for _, x := range []fleetstore.FleetBlock{a, b} {
+		if err := r.InsertFleetBlock(ctx, x); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := r.InsertFleetBlock(ctx, fleetstore.FleetBlock{ID: "b3", Target: "203.0.113.9", Rule: "manual", CreatedBy: "x"}); !store.IsUniqueViolation(err) {
+		t.Fatalf("second block of a target: %v", err)
+	}
+	l, err := r.FleetBlocks(ctx)
+	if err != nil || len(l) != 2 || l[0].ID != "b1" || l[0].CreatedAt != 1_000 || len(l[0].Patterns) != 0 ||
+		l[1].Source != "edge" || len(l[1].Patterns) != 1 || l[1].ExpiresAt != 0 {
+		t.Fatalf("list %+v %v", l, err)
+	}
+	if ids, err := r.ExpireFleetBlocks(ctx, 4_999); err != nil || len(ids) != 0 {
+		t.Fatalf("early expiry %v %v", ids, err)
+	}
+	if ids, err := r.ExpireFleetBlocks(ctx, 5_000); err != nil || len(ids) != 1 || ids[0] != "b1" {
+		t.Fatalf("expiry %v %v", ids, err)
+	}
+	if ok, err := r.DeleteFleetBlock(ctx, "b2"); err != nil || !ok {
+		t.Fatalf("delete %v %v", ok, err)
+	}
+	if ok, err := r.DeleteFleetBlock(ctx, "b2"); err != nil || ok {
+		t.Fatalf("delete again %v %v", ok, err)
+	}
+	if err := r.Reset(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	if tables, _ := fleetstore.FleetTables(ctx, s); len(tables) != 0 {
+		t.Fatalf("tables after reset %v", tables)
+	}
+}

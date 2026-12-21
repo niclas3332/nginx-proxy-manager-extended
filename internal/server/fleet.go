@@ -122,7 +122,9 @@ func newFleet(ctx context.Context, d fleetDeps) *fleet.Service {
 		// with fleet.RulesAtStart); the fleet reset drops it and the rule overrides.
 		Rules:              d.scanner.SetFleetRulesFrom,
 		ClearRuleOverrides: d.scanner.ClearRuleOverrides,
-		Probes:             probeTarget, Log: d.log,
+		// fleet block copies (F6): scanner blocks with the fleet block's ID, released when the fleet block ends
+		Blocks: d.scanner,
+		Probes: probeTarget, Log: d.log,
 	})
 	notices := fleet.NewNotices(0)
 	member := fleet.NewMember(fleet.MemberOptions{
@@ -144,8 +146,13 @@ func newFleet(ctx context.Context, d fleetDeps) *fleet.Service {
 		Repo: repo, Identity: d.identity, Controller: ctrl, Member: member, Socket: sock, Shares: applier, Notices: notices,
 		Audit: d.audit, Now: d.now, AdminHost: d.adminHost,
 		OnAllowChanged: d.scanner.SetSharedAllow, MergeAllow: mergeAllow,
-		OnAllowHostsChanged: d.scanner.SetSharedHosts, MergeAllowHosts: mergeAllowHosts, Log: d.log,
+		OnAllowHostsChanged: d.scanner.SetSharedHosts, MergeAllowHosts: mergeAllowHosts,
+		Scanner: d.scanner, Log: d.log,
 	})
+	// Fleet blocks: every automatic block goes to the controller (Ruling R3); while managed, the copies are read-only
+	// here (they end on the controller); after the fleet they stay until they expire (Ruling R4).
+	d.scanner.SetOnAutoBlock(svc.ReportBlock)
+	d.scanner.SetFleetManaged(member.Managed)
 	d.notify.SetOnChange(svc.SharesChanged)
 	// a change of the controller's scanner settings (the blocking rules) reconciles the instances; on other roles
 	// SharesChanged does nothing

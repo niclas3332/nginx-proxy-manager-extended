@@ -25,6 +25,7 @@ import { useReadOnlyInstances } from "../fleet/listUtil";
 import { hostsQuery, type Host } from "../hosts/api";
 import { useCrowdSecStatus, type CrowdSecStatus } from "../settings/crowdsec";
 import {
+  blockOrigin,
   blocksPageSize,
   pickBlocksPage,
   scannerBlocksPageQuery,
@@ -182,12 +183,14 @@ function UnblockButton({ b, crowdsec }: { b: ScannerBlock; crowdsec: boolean | n
     <ConfirmDialog
       trigger={
         <Button variant="secondary" size="sm" aria-label={`Unblock ${b.ip}`}>
-          Unblock
+          {b.fleet ? "Unblock (all instances)" : "Unblock"}
         </Button>
       }
       title={`Unblock ${b.ip}?`}
       description={
-        crowdsec !== false
+        b.fleet
+          ? "This is a fleet block: on the fleet controller, unblocking ends it on every instance at the next sync. A managed instance cannot unblock it (end it on the controller)."
+          : crowdsec !== false
           ? "The scanner blocker releases this address from its next request on, and its scanner score starts from zero. With the CrowdSec machine login, npme also removes the CrowdSec decisions of exactly this address; other CrowdSec bans stay, check the CrowdSec tab."
           : "nginx answers this address again from its next request on, and its scanner score starts from zero."
       }
@@ -267,8 +270,8 @@ function BlocksTable({
               <span className="block truncate font-mono text-[13px]" title={b.ip}>
                 {b.ip}
               </span>
-              <Badge tone={b.reason !== "manual" ? "warn" : "neutral"} className="mt-1">
-                {b.reason !== "manual" ? "auto" : "manual"}
+              <Badge tone={blockOrigin(b).auto ? "warn" : "neutral"} className="mt-1">
+                {blockOrigin(b).label}
               </Badge>
             </TD>
             {showInstance && (

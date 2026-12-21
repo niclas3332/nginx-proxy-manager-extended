@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/crowdsec"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/fleet"
+	fleetstore "github.com/niclas3332/nginx-proxy-manager-extended/internal/fleet/store"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hostwatch"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/scanner"
@@ -23,7 +25,7 @@ import (
 type scannerBlockBody struct {
 	ID         string    `json:"id" doc:"Empty in a dry run of a new block"`
 	IP         string    `json:"ip" example:"203.0.113.9" doc:"The blocked address, or the blocked range in CIDR notation"`
-	Reason     string    `json:"reason" doc:"manual, rule:<rule id> (an automatic block of the scanner blocker: attack_paths, many_404s, host_sweep, default_server, no_user_agent or user_agents) or auto (automatic blocks made before the blocking rules)"`
+	Reason     string    `json:"reason" doc:"manual, rule:<rule id> (an automatic block of the scanner blocker: attack_paths, many_404s, host_sweep, default_server, no_user_agent or user_agents), auto (automatic blocks made before the blocking rules) or fleet:<rule> (a copy of a fleet block: fleet:manual for a block an admin made for all instances, fleet:<rule id> for an automatic block an instance reported)"`
 	Note       string    `json:"note"`
 	Patterns   []string  `json:"patterns" doc:"Patterns and rule hits (rule:<id>, ua:<user-agent pattern>) of the address, the most hits first (automatic blocks)"`
 	HostIDs    []string  `json:"host_ids" doc:"Hosts the address hit (automatic blocks)"`
@@ -34,6 +36,7 @@ type scannerBlockBody struct {
 	ReleasedAt time.Time `json:"released_at,omitzero" doc:"Absent while the block is not released"`
 	ReleasedBy string    `json:"released_by" doc:"expired, allow_list (the address became never-blocked: allow list, private networks or a trusted proxy), or the user or token that unblocked the address; empty while not released"`
 	Active     bool      `json:"active" doc:"Not released and not expired"`
+	Fleet      bool      `json:"fleet" doc:"A copy of a fleet block (reason fleet:<rule>): it applies on every instance of the fleet and ends on the fleet controller"`
 }
 
 type scannerSuspectBody struct {
@@ -76,6 +79,7 @@ type blockIPInput struct {
 		IP              string `json:"ip" maxLength:"64" example:"203.0.113.9" doc:"IPv4 or IPv6 address, or a CIDR range of at most an IPv4 /16 or an IPv6 /48 (no host bits). A range block reloads nginx within 10 seconds."`
 		DurationMinutes int    `json:"duration_minutes,omitempty" minimum:"0" maximum:"525600" doc:"0 (default): until unblocked"`
 		Note            string `json:"note,omitempty" maxLength:"200" doc:"Why the address is blocked"`
+		Fleet           bool   `json:"fleet,omitempty" doc:"Block the address on every instance of the fleet (fleet controller only, else 409 fleet_wrong_role); the block is a fleet block with reason fleet:manual"`
 	}
 }
 
@@ -208,6 +212,14 @@ func scannerError(ctx context.Context, d Deps, err error) error {
 	case errors.Is(err, hosts.ErrNotFound):
 		return Err(http.StatusNotFound, "not_found", "The block does not exist or is already released.",
 			"List the active blocks with GET /api/v1/scanner/blocks to find the ID.")
+	case errors.Is(err, scanner.ErrFleetManaged):
+		return Err(http.StatusConflict, "fleet_managed", "This address is blocked by a fleet block of the fleet controller.",
+			"End it on the fleet controller: Blocked IPs → Unblock (all instances).")
+	case errors.Is(err, fleet.ErrWrongRole):
+		return fleetBlocksWrongRole()
+	case errors.Is(err, fleet.ErrFleetBlocksFull):
+		return Err(http.StatusConflict, "fleet_blocks_full", "10000 fleet blocks are active.",
+			"Unblock fleet blocks that are no longer needed, or block the address on this instance only.")
 	}
 	if ctx.Err() == nil {
 		d.Log.Error("scanner service", "error", err)
@@ -247,8 +259,56 @@ func blockResponse(b scanner.Block, now time.Time) scannerBlockBody {
 	return scannerBlockBody{
 		ID: b.ID, IP: b.Target(), Reason: b.Reason, Note: b.Note, Patterns: orEmpty(b.Patterns), HostIDs: orEmpty(b.HostIDs),
 		Hits: b.Hits, CreatedAt: b.CreatedAt, CreatedBy: b.CreatedBy, ExpiresAt: b.ExpiresAt, ReleasedAt: b.ReleasedAt,
-		ReleasedBy: b.ReleasedBy, Active: b.Active(now),
+		ReleasedBy: b.ReleasedBy, Active: b.Active(now), Fleet: scanner.IsFleetReason(b.Reason),
 	}
+}
+
+// fleetBlockResponse is the block body of a fleet block (a fleet answer of block-ip or unblock-ip).
+func fleetBlockResponse(b fleetstore.FleetBlock, active bool) scannerBlockBody {
+	out := scannerBlockBody{ID: b.ID, IP: b.Target, Reason: scanner.ReasonFleetPrefix + b.Rule, Note: b.Note, Patterns: orEmpty(b.Patterns),
+		HostIDs: []string{}, CreatedAt: time.UnixMilli(b.CreatedAt).UTC(), CreatedBy: b.CreatedBy, Active: active, Fleet: true}
+	if b.ExpiresAt > 0 {
+		out.ExpiresAt = time.UnixMilli(b.ExpiresAt).UTC()
+	}
+	return out
+}
+
+// fleetBlocksWrongRole is the answer to block-ip with fleet=true where this instance is not a fleet controller.
+func fleetBlocksWrongRole() error {
+	return Err(http.StatusConflict, "fleet_wrong_role", "Fleet blocks are made on the fleet controller.",
+		"Block the address on the fleet controller, or leave fleet off to block it on this instance only.")
+}
+
+// blockFleet is block-ip with fleet=true: a fleet block with rule manual on this controller (applied here at once and
+// on the instances at the next sync). A dry run checks the role, the address and the never-block set.
+func blockFleet(ctx context.Context, d Deps, p authz.Principal, in *blockIPInput) (*blockIPOutput, error) {
+	if d.Fleet == nil {
+		return nil, fleetBlocksWrongRole()
+	}
+	fin := fleet.FleetBlockInput{Target: in.Body.IP, Rule: "manual", Note: in.Body.Note}
+	now := d.Now()
+	if in.Body.DurationMinutes > 0 {
+		fin.Until = now.Add(time.Duration(in.Body.DurationMinutes) * time.Minute)
+	}
+	out := &blockIPOutput{}
+	if in.DryRun {
+		target, err := d.Fleet.CheckFleetBlock(ctx, fin)
+		if err != nil {
+			return nil, scannerError(ctx, d, err)
+		}
+		b := fleetstore.FleetBlock{Target: target, Rule: fin.Rule, Note: fin.Note, CreatedBy: cmp.Or(p.Label, string(p.Kind)), CreatedAt: now.UnixMilli()}
+		if !fin.Until.IsZero() {
+			b.ExpiresAt = fin.Until.UnixMilli()
+		}
+		out.Body.Block, out.Body.DryRun = fleetBlockResponse(b, true), true
+		return out, nil
+	}
+	b, created, err := d.Fleet.CreateFleetBlock(fleet.WithAuditIP(ctx, in.ip), p, fin)
+	if err != nil {
+		return nil, scannerError(ctx, d, err)
+	}
+	out.Body.Block, out.Body.Replaced = fleetBlockResponse(b, true), !created
+	return out, nil
 }
 
 func scannerSettingsResponse(svc *scanner.Service, s scanner.Settings, invalid bool) ScannerSettingsOutputBody {
@@ -407,12 +467,19 @@ func registerScanner(h huma.API, d Deps) {
 			"nginx is not reloaded. A CIDR range (IPv4 /16 or longer, IPv6 /48 or longer) is blocked after an nginx reload within 10 seconds; " +
 			"a range that contains a never-blocked address is refused (422 ip_not_blockable). Blocking an address that is already blocked gives that block the new duration and note (replaced). " +
 			"Loopback, trusted proxy addresses, the allow list and (while never_block_private is on) private addresses are never blocked: 422 ip_not_blockable. " +
-			"Recorded in the audit log as scanner.ip_blocked. Needs scanner:write on all resources.",
+			"Recorded in the audit log as scanner.ip_blocked. Needs scanner:write on all resources. " +
+			"fleet=true (fleet controller only, else 409 fleet_wrong_role) makes a fleet block instead: it applies here at once and on every " +
+			"instance the fleet_blocks share includes at the next sync (each instance skips addresses it never blocks); an active fleet block of " +
+			"the same address is returned with replaced true and stays unchanged; at most 10000 fleet blocks (409 fleet_blocks_full). " +
+			"Recorded as scanner.fleet_block_created. On a managed instance an address a fleet block covers cannot be blocked here (409 fleet_managed).",
 	}, OpMeta{Scope: write}, func(ctx context.Context, in *blockIPInput) (*blockIPOutput, error) {
 		if err := requireGlobal(ctx, write); err != nil {
 			return nil, err
 		}
 		p, _ := authz.FromContext(ctx)
+		if in.Body.Fleet {
+			return blockFleet(ctx, d, p, in)
+		}
 		b, replaced, err := d.Scanner.Block(ctx, p, in.ip, scanner.BlockInput{IP: in.Body.IP, DurationMinutes: in.Body.DurationMinutes, Note: in.Body.Note}, in.DryRun)
 		if err != nil {
 			return nil, scannerError(ctx, d, err)
@@ -428,12 +495,19 @@ func registerScanner(h huma.API, d Deps) {
 		Description: "Releases an active block at once and clears the address's score. 404 not_found for an unknown or already released block. " +
 			"While CrowdSec is on, npme also deletes the CrowdSec decisions whose value is exactly this address or range at the Local API " +
 			"with the machine login and drops a queued alert push of it; the result is in crowdsec (the unblock succeeds also when that fails). " +
-			"Recorded in the audit log as scanner.ip_unblocked (with crowdsec_deleted). Needs scanner:write on all resources.",
+			"Recorded in the audit log as scanner.ip_unblocked (with crowdsec_deleted). Needs scanner:write on all resources. " +
+			"On a fleet controller the ID of a fleet block ends it on every instance (scanner.fleet_block_ended), also when this instance holds no " +
+			"copy of it; on a managed instance a fleet block copy cannot be released (409 fleet_managed).",
 	}, OpMeta{Scope: write}, func(ctx context.Context, in *unblockIPInput) (*unblockIPOutput, error) {
 		if err := requireGlobal(ctx, write); err != nil {
 			return nil, err
 		}
 		p, _ := authz.FromContext(ctx)
+		if d.Fleet != nil {
+			if out, ok, err := unblockFleet(ctx, d, p, in); ok || err != nil {
+				return out, err
+			}
+		}
 		var cs *unblockCrowdSecBody
 		b, err := d.Scanner.UnblockWith(ctx, p, in.ip, in.ID, in.DryRun, func(b scanner.Block) map[string]any {
 			cs = d.unblockCrowdSec(ctx, b)
@@ -693,6 +767,43 @@ type forgetScannerSuspectOutput struct {
 		IP     string `json:"ip" doc:"The forgotten address (canonical form)"`
 		DryRun bool   `json:"dry_run" doc:"true when the address was only checked"`
 	}
+}
+
+// unblockFleet is unblock-ip of a fleet block ID on a fleet controller (ok false: not a fleet block here). It ends the
+// fleet block and removes the CrowdSec decisions of exactly its target like a local unblock (not on a dry run).
+func unblockFleet(ctx context.Context, d Deps, p authz.Principal, in *unblockIPInput) (*unblockIPOutput, bool, error) {
+	fb, ok, err := d.Fleet.FleetBlock(ctx, in.ID)
+	if err != nil {
+		return nil, true, scannerError(ctx, d, err)
+	}
+	if !ok {
+		return nil, false, nil
+	}
+	out := &unblockIPOutput{}
+	if in.DryRun {
+		out.Body.Block, out.Body.DryRun = fleetBlockResponse(fb, true), true
+		return out, true, nil
+	}
+	var cs *unblockCrowdSecBody
+	fb, err = d.Fleet.EndFleetBlock(fleet.WithAuditIP(ctx, in.ip), p, in.ID, func(b fleetstore.FleetBlock) map[string]any {
+		addr, net, err := scanner.ParseTarget(b.Target)
+		if err != nil {
+			return nil
+		}
+		if !net.IsValid() {
+			net = netip.PrefixFrom(addr, addr.BitLen())
+		}
+		if cs = d.unblockCrowdSecTarget(ctx, net); cs == nil {
+			return nil
+		}
+		return map[string]any{"crowdsec_deleted": cs.Deleted}
+	})
+	if err != nil {
+		return nil, true, scannerError(ctx, d, err)
+	}
+	out.Body.Block, out.Body.CrowdSec = fleetBlockResponse(fb, false), cs
+	out.Body.Block.ReleasedAt, out.Body.Block.ReleasedBy = d.Now(), cmp.Or(p.Label, string(p.Kind))
+	return out, true, nil
 }
 
 // fleetAllowWrongRole is the answer to fleet=true where the fleet allow list is not served.

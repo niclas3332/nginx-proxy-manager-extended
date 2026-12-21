@@ -35,7 +35,7 @@ const gooseTable = "fleet_goose_db_version"
 var ErrNotFound = errors.New("not found")
 
 // Tables are the fleet tables, children first (DropTables drops them in this order).
-var Tables = []string{"fleet_status_entries", "fleet_shares", "fleet_cache", "fleet_copies", "fleet_instances", gooseTable}
+var Tables = []string{"fleet_blocks", "fleet_status_entries", "fleet_shares", "fleet_cache", "fleet_copies", "fleet_instances", gooseTable}
 
 // Migrate applies the fleet migrations (creates the tables). It is safe to call again.
 func Migrate(ctx context.Context, db *sql.DB, d config.DBDriver) error {
@@ -803,4 +803,111 @@ WHERE NOT EXISTS (SELECT 1 FROM status_pages p WHERE p.id = fleet_status_entries
 		return 0, err
 	}
 	return res.RowsAffected()
+}
+
+// FleetBlock is one fleet block of the controller (F6): the blocked address or range applies on every instance the
+// fleet_blocks share includes. Rule is the part of the copies' reason after fleet: (manual, a rule ID or
+// honeypot:<domain>); Source names the instance that reported an automatic block ("" = the controller); times are
+// unix ms, ExpiresAt 0 = until unblocked.
+type FleetBlock struct {
+	ID, Target, Rule, Note string
+	Patterns               []string
+	Source, CreatedBy      string
+	CreatedAt, ExpiresAt   int64
+}
+
+const fleetBlockCols = "id, target, rule, note, patterns, source, created_by, created_at, expires_at"
+
+// FleetBlocks returns every fleet block ordered by created_at, id (none without the tables).
+func (r *Repo) FleetBlocks(ctx context.Context) ([]FleetBlock, error) {
+	rows, err := r.s.DB.QueryContext(ctx, "SELECT "+fleetBlockCols+" FROM fleet_blocks ORDER BY created_at, id")
+	if r.missing(ctx, err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []FleetBlock
+	for rows.Next() {
+		var b FleetBlock
+		var patterns string
+		if err := rows.Scan(&b.ID, &b.Target, &b.Rule, &b.Note, &patterns, &b.Source, &b.CreatedBy, &b.CreatedAt, &b.ExpiresAt); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal([]byte(patterns), &b.Patterns); err != nil {
+			return nil, fmt.Errorf("fleet block %s: %w", b.ID, err)
+		}
+		out = append(out, b)
+	}
+	return out, rows.Err()
+}
+
+// InsertFleetBlock stores b; a zero CreatedAt becomes now. A second block of the same target is a unique violation
+// (see store.IsUniqueViolation).
+func (r *Repo) InsertFleetBlock(ctx context.Context, b FleetBlock) error {
+	if b.CreatedAt == 0 {
+		b.CreatedAt = r.now().UnixMilli()
+	}
+	p := b.Patterns
+	if p == nil {
+		p = []string{}
+	}
+	pj, err := json.Marshal(p)
+	if err != nil {
+		return err
+	}
+	_, err = r.s.DB.ExecContext(ctx, r.s.Rebind("INSERT INTO fleet_blocks ("+fleetBlockCols+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"),
+		b.ID, b.Target, b.Rule, b.Note, string(pj), b.Source, b.CreatedBy, b.CreatedAt, b.ExpiresAt)
+	return err
+}
+
+// DeleteFleetBlock removes the fleet block; false when there is none (or no tables).
+func (r *Repo) DeleteFleetBlock(ctx context.Context, id string) (bool, error) {
+	res, err := r.s.DB.ExecContext(ctx, r.s.Rebind("DELETE FROM fleet_blocks WHERE id = ?"), id)
+	if r.missing(ctx, err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
+// ExpireFleetBlocks deletes the fleet blocks that ended at or before now (expires_at > 0) and returns their IDs (none
+// without the tables).
+func (r *Repo) ExpireFleetBlocks(ctx context.Context, now int64) ([]string, error) {
+	rows, err := r.s.DB.QueryContext(ctx, r.s.Rebind("SELECT id FROM fleet_blocks WHERE expires_at > 0 AND expires_at <= ?"), now)
+	if r.missing(ctx, err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, id := range ids {
+		ok, err := r.DeleteFleetBlock(ctx, id)
+		if err != nil {
+			return out, err
+		}
+		if ok {
+			out = append(out, id)
+		}
+	}
+	return out, nil
 }

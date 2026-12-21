@@ -48,6 +48,9 @@ const (
 	KindAccessList    = fleetapply.KindAccessList
 	KindAllowList     = fleetapply.KindAllowList
 	KindRules         = fleetapply.KindRules
+	KindFleetBlocks   = fleetapply.KindFleetBlocks
+	// KindFleetBlock is the copy item of one fleet block (CopyState.Kind; origin ID = the fleet block's ID).
+	KindFleetBlock = "fleet_block"
 )
 
 // Share modes (fleet_shares.mode).
@@ -58,11 +61,11 @@ const (
 )
 
 // SharedWith reports whether the object of kind is shared with the instance. Without a row notification channels,
-// the scanner allow list and the blocking rules are shared with every instance and everything else with none; none
-// shares with nobody, all with every instance, selected with the listed ones.
+// the scanner allow list, the blocking rules and the fleet blocks are shared with every instance and everything else
+// with none; none shares with nobody, all with every instance, selected with the listed ones.
 func SharedWith(s *fleetstore.Share, kind, instanceID string) bool {
 	if s == nil {
-		return kind == KindChannel || kind == KindAllowList || kind == KindRules
+		return kind == KindChannel || kind == KindAllowList || kind == KindRules || kind == KindFleetBlocks
 	}
 	switch s.Mode {
 	case ShareAll:
@@ -176,6 +179,9 @@ type ShareSet struct {
 	// ScannerRules: the JSON key "rules" is taken by the notification rules (Rules).
 	ScannerRules *SharedRules  `json:"scanner_rules,omitempty"`
 	Probes       []SharedProbe `json:"probes,omitempty"`
+	// Blocks are the fleet blocks (non-nil in a snapshot while the fleet_blocks share includes the instance; in an
+	// update the changed ones).
+	Blocks []SharedBlock `json:"blocks,omitempty"`
 }
 
 // CopyState is one copy an instance holds: kind, controller ID and the hash of the copied content. UsedBy lists the
@@ -195,10 +201,12 @@ type CopyRef struct {
 
 // sharesState is the answer of GET and PUT /fleet/shares. ProbesAllowed says whether the instance takes uptime probes
 // (the fleet token holds uptime:write on all resources); an instance without the field (older npme) takes none.
+// BlocksAllowed says the same of the fleet blocks (scanner:write on all resources).
 type sharesState struct {
 	Copies        []CopyState `json:"copies"`
 	Skipped       []string    `json:"skipped"`
 	ProbesAllowed *bool       `json:"probes_allowed,omitempty"`
+	BlocksAllowed *bool       `json:"blocks_allowed,omitempty"`
 }
 
 // sharesUpdate is the body of PUT /fleet/shares.
@@ -477,6 +485,9 @@ func (s *shareSource) Snapshot(ctx context.Context, instanceID string) (ShareSet
 		return ShareSet{}, err
 	}
 	set.ScannerRules = s.scannerRules(instanceID, rows[KindRules])
+	if set.Blocks, err = s.fleetBlocks(ctx, instanceID, rows[KindFleetBlocks]); err != nil {
+		return ShareSet{}, err
+	}
 	if set.Probes, err = s.probes(ctx, instanceID); err != nil {
 		return ShareSet{}, err
 	}
@@ -705,6 +716,13 @@ func diffShares(set ShareSet, state []CopyState) (ShareSet, []CopyRef) {
 			out.Probes = append(out.Probes, p)
 		}
 	}
+	// the fleet blocks marker (an instance that takes fleet blocks reports it) is never deleted
+	want[CopyRef{Kind: KindFleetBlocks, OriginID: FleetBlocksObject}] = true
+	for _, b := range set.Blocks {
+		if differs(KindFleetBlock, b.ID, b.Hash) {
+			out.Blocks = append(out.Blocks, b)
+		}
+	}
 	var del []CopyRef
 	for _, c := range state {
 		if ref := (CopyRef{Kind: c.Kind, OriginID: c.OriginID}); !want[ref] {
@@ -775,9 +793,18 @@ func (c *Controller) Reconcile(ctx context.Context, instanceID string) error {
 	if !probesAllowed(state) {
 		set.Probes = nil // no definitions (and no secrets) for an instance that does not take them; held ones go
 	}
+	keepBlocks := !blocksAllowed(state)
+	if keepBlocks {
+		// no fleet blocks for an instance that does not take them; it releases what it holds itself (a deletion here
+		// would release the copies of an instance whose rights could not be read)
+		set.Blocks = nil
+	}
 	changed, del := diffShares(set, state.Copies)
+	if keepBlocks {
+		del = slices.DeleteFunc(del, func(r CopyRef) bool { return r.Kind == KindFleetBlock })
+	}
 	if len(changed.Channels)+len(changed.Subs)+len(changed.Rules)+len(changed.DNS)+len(changed.Certs)+len(changed.ACLs)+
-		len(changed.Probes)+len(del) > 0 || changed.Allow != nil || changed.ScannerRules != nil {
+		len(changed.Probes)+len(changed.Blocks)+len(del) > 0 || changed.Allow != nil || changed.ScannerRules != nil {
 		body, err := json.Marshal(sharesUpdate{Set: changed, Delete: del})
 		if err != nil {
 			return err
@@ -880,6 +907,8 @@ type ShareApplierOptions struct {
 	// Probes gets the monitor definitions the instance checks for the controller (the uptime remote runner); nil = the
 	// instance checks nothing for the controller.
 	Probes ProbeTarget
+	// Blocks applies the fleet block copies (the scanner); nil = the instance takes no fleet blocks.
+	Blocks FleetBlockTarget
 	// CanProbe reports whether the fleet token holds uptime:write on all resources; nil = NewMember sets it.
 	// A read error (not an invalid token) keeps the last decision.
 	CanProbe func(ctx context.Context) (bool, error)
@@ -907,6 +936,11 @@ type ShareApplier struct {
 
 	rulesMu   sync.Mutex
 	rulesCopy *rulesCopyDoc // the blocking rules copy in memory (Member.Load reads it); nil = none
+
+	blockMu  sync.Mutex
+	canBlock func(ctx context.Context) (bool, error)
+	// the last decision of canBlock (kept while the rights cannot be read)
+	blockOK, blockKnown bool
 
 	probeMu  sync.Mutex
 	probes   map[string]probeCopy // monitor ID → the probe definition (memory only: it holds secrets)
@@ -1180,6 +1214,7 @@ func (a *ShareApplier) State(ctx context.Context) ([]CopyState, []string, error)
 		out = append(out, CopyState{Kind: KindRules, OriginID: RulesObject, Hash: cp.Hash})
 	}
 	out = append(out, a.probeStates()...)
+	out = append(out, a.blockStates()...)
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Kind != out[j].Kind {
 			return out[i].Kind < out[j].Kind
@@ -1788,6 +1823,19 @@ func (a *ShareApplier) Apply(ctx context.Context, set ShareSet, del []CopyRef) e
 			r.skipped = append(r.skipped, skip)
 		}
 	}
+	var blockDel []string
+	for _, ref := range del {
+		if ref.Kind == KindFleetBlock {
+			blockDel = append(blockDel, ref.OriginID)
+		}
+	}
+	if a.o.Blocks != nil && len(set.Blocks)+len(blockDel) > 0 {
+		skip, err := a.applyBlocks(ctx, set.Blocks, blockDel)
+		if err != nil {
+			return fmt.Errorf("apply the fleet blocks: %w", err)
+		}
+		r.skipped = append(r.skipped, skip...)
+	}
 	removed := slices.ContainsFunc(del, func(ref CopyRef) bool { return ref.Kind == KindProbe })
 	r.skipped = append(r.skipped, a.applyProbes(ctx, set.Probes, removed)...)
 	a.stateMu.Lock()
@@ -1799,6 +1847,7 @@ func (a *ShareApplier) Apply(ctx context.Context, set ShareSet, del []CopyRef) e
 // ---- member HTTP handlers (/fleet/shares on the controller connection) ----
 
 func (m *Member) getShares(w http.ResponseWriter, r *http.Request) {
+	blocksOK, blocksNote := m.o.Shares.blocksAnswer(r.Context()) // first: without the right the copies are released
 	copies, skipped, err := m.o.Shares.State(r.Context())
 	if err != nil {
 		m.o.Log.Error("fleet: shared copies", "error", err)
@@ -1809,10 +1858,16 @@ func (m *Member) getShares(w http.ResponseWriter, r *http.Request) {
 	if note != "" && !slices.Contains(skipped, note) {
 		skipped = append(skipped, note)
 	}
+	if blocksNote != "" && !slices.Contains(skipped, blocksNote) {
+		skipped = append(skipped, blocksNote)
+	}
+	if blocksOK != nil && *blocksOK {
+		copies = append(copies, CopyState{Kind: KindFleetBlocks, OriginID: FleetBlocksObject})
+	}
 	if r.Method == http.MethodGet && r.Header.Get(headerSync) != "" {
 		m.armProbes()
 	}
-	writeJSON(w, sharesState{Copies: copies, Skipped: orEmpty(skipped), ProbesAllowed: allowed})
+	writeJSON(w, sharesState{Copies: copies, Skipped: orEmpty(skipped), ProbesAllowed: allowed, BlocksAllowed: blocksOK})
 }
 
 func (m *Member) putShares(w http.ResponseWriter, r *http.Request) {

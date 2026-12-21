@@ -69,7 +69,7 @@ type ShareView struct {
 
 // defaultMode is the mode of an object without a share row.
 func defaultMode(kind string) string {
-	if kind == KindChannel || kind == KindAllowList || kind == KindRules {
+	if kind == KindChannel || kind == KindAllowList || kind == KindRules || kind == KindFleetBlocks {
 		return ShareAll
 	}
 	return ShareNone
@@ -90,6 +90,8 @@ func skipLabel(kind string) string {
 		return "Allow list"
 	case KindRules:
 		return "Rules"
+	case KindFleetBlocks:
+		return "Fleet blocks"
 	}
 	return ""
 }
@@ -156,11 +158,17 @@ func (s *Service) views(ctx context.Context, c *Controller, objs []ShareObject, 
 				is.UsedBy = slices.Clone(cp.UsedBy)
 			}
 			prefix := fmt.Sprintf("%s %q: ", skipLabel(o.Kind), o.Name)
+			if o.Kind == KindFleetBlocks {
+				prefix = skipLabel(o.Kind) + ": " // there is one fleet blocks object; its texts name none
+			}
 			var reason string
 			for _, t := range states[i].skipped {
 				if r, ok := strings.CutPrefix(t, prefix); ok {
 					reason = r
 					break
+				}
+				if o.Kind == KindFleetBlocks && strings.HasSuffix(t, notAppliedSuffix) {
+					reason = t
 				}
 			}
 			switch {
@@ -191,7 +199,7 @@ func (s *Service) views(ctx context.Context, c *Controller, objs []ShareObject, 
 // channels, nginx not reloaded); the copy itself is current.
 func appliedWithNote(reason string) bool {
 	return strings.HasPrefix(reason, "keeps the name ") || strings.HasPrefix(reason, "applied without ") ||
-		strings.HasPrefix(reason, "saved, but ")
+		strings.HasPrefix(reason, "saved, but ") || strings.HasSuffix(reason, notAppliedSuffix)
 }
 
 func shareView(o ShareObject, row *fleetstore.Share) ShareView {

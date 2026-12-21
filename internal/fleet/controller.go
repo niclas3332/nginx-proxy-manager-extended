@@ -179,6 +179,8 @@ type Controller struct {
 	autoMu     sync.Mutex
 	autoList   []string
 	savedAddrs map[string]PublicAddrs
+
+	blocks atomic.Pointer[blockSink] // the handler of blocks notices (fleet blocks, set by NewService)
 }
 
 type worker struct {
@@ -678,6 +680,10 @@ func (c *Controller) acceptNotices(ctx context.Context, conn *transport.Conn, id
 					if statusOps(n.Operations) {
 						c.StatusChanged()
 					}
+					continue
+				}
+				if n.Type == NoticeBlocks {
+					c.takeBlocks(ctx, id, n.Blocks)
 					continue
 				}
 				if n.Type == NoticeProbeResults && len(n.Results) > 0 {

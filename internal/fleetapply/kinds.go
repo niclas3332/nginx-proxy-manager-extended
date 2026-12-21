@@ -11,4 +11,7 @@ const (
 	KindAllowList = "allow_list"
 	// KindRules are the scanner blocking rules of the controller (one object, ID "rules"; no fleet_copies row).
 	KindRules = "rules"
+	// KindFleetBlocks are the fleet blocks of the controller (share choice: one object, ID "fleet_blocks"; the copies
+	// are items of kind fleet_block, one per block).
+	KindFleetBlocks = "fleet_blocks"
 )

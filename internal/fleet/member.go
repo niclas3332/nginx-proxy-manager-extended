@@ -13,6 +13,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -148,6 +149,11 @@ type Member struct {
 
 	// probesArmed: a controller connection reconciled (compatible version); the probes run while it is set
 	probesArmed bool
+
+	// reports are the automatic blocks for the controller (ReportBlock; at most maxBlockReports); reportC signals new ones
+	repMu   sync.Mutex
+	reports []queuedReport
+	reportC chan struct{}
 }
 
 type peerConnInfo struct{ id, fp string }
@@ -184,7 +190,7 @@ func NewMember(o MemberOptions) *Member {
 
 	base, stop := context.WithCancel(context.Background())
 	m := &Member{
-		o: o, changed: make(chan struct{}, 1), baseCtx: base, baseStop: stop,
+		o: o, changed: make(chan struct{}, 1), reportC: make(chan struct{}, 1), baseCtx: base, baseStop: stop,
 		api: o.API, start: o.Now(), delay: o.OfflineDelay,
 		peerByFP: map[string]string{}, ctrlConns: map[*transport.Conn]struct{}{},
 		peerConns: map[*transport.Conn]peerConnInfo{}, heard: map[string]PeerState{}, pubPeers: map[string]bool{},
@@ -204,6 +210,8 @@ func NewMember(o MemberOptions) *Member {
 		o.Shares.setCanProbe(func(ctx context.Context) (bool, error) { return m.holdsGlobal(ctx, authz.ScopeUptimeWrite) })
 		// the allow list only while it holds settings:write on all resources (the right to edit allow_cidrs here)
 		o.Shares.setCanAllow(func(ctx context.Context) (bool, error) { return m.holdsGlobal(ctx, authz.ScopeSettingsWrite) })
+		// fleet blocks only while it holds scanner:write on all resources (the right to block addresses here)
+		o.Shares.setCanBlock(func(ctx context.Context) (bool, error) { return m.holdsGlobal(ctx, authz.ScopeScannerWrite) })
 	}
 	if o.Probes != nil {
 		m.mux.HandleFunc("POST /fleet/probes/check", m.probeCheck)
@@ -311,8 +319,9 @@ func (m *Member) Load(ctx context.Context) error {
 	m.loaded = true
 	m.mu.Unlock()
 	if ok && m.o.Shares != nil {
-		m.o.Shares.recheckAllow(ctx) // the start applied the stored copy; the fleet token may have lost settings:write
-		m.o.Shares.recheckRules(ctx) // the same for the blocking rules copy
+		m.o.Shares.recheckAllow(ctx)  // the start applied the stored copy; the fleet token may have lost settings:write
+		m.o.Shares.recheckRules(ctx)  // the same for the blocking rules copy
+		m.o.Shares.recheckBlocks(ctx) // and the fleet blocks (scanner:write)
 	}
 	m.signal()
 	return nil
@@ -782,6 +791,20 @@ func (m *Member) sendHealth(ctx context.Context, conn *transport.Conn) {
 				return
 			}
 			continue
+		case <-m.reportC:
+			rs := m.takeReports()
+			parts := splitReports(rs)
+			for i, part := range parts {
+				if err := write(Notice{Type: NoticeBlocks, Blocks: part}); err != nil {
+					m.requeueReports(slices.Concat(parts[i:]...))
+					if ctx.Err() == nil {
+						m.o.Log.Warn("fleet: blocks to the controller failed", "error", err)
+						_ = conn.Close()
+					}
+					return
+				}
+			}
+			continue
 		case rs := <-results:
 			for _, part := range splitResults(stampAge(rs, m.o.Now())) {
 				if err := write(Notice{Type: NoticeProbeResults, Results: part}); err != nil {
@@ -1179,6 +1202,7 @@ func (m *Member) SetPreset(ctx context.Context, actor authz.Principal, preset st
 		m.o.Shares.recheckProbes(ctx) // the new rights may not include uptime:write
 		m.o.Shares.recheckAllow(ctx)  // nor settings:write (a preset with it gets the list at the next reconcile)
 		m.o.Shares.recheckRules(ctx)  // the blocking rules need settings:write too
+		m.o.Shares.recheckBlocks(ctx) // the fleet blocks need scanner:write
 	}
 	m.audit(ctx, actor, "fleet.controller_rights_updated", map[string]any{"controller": mem.ControllerName, "from": oldPreset, "preset": preset})
 	return nil

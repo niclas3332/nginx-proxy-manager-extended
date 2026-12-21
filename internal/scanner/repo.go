@@ -122,6 +122,17 @@ func (r *Repo) Update(ctx context.Context, q hosts.DBTX, b Block) error {
 	return affected(res, err)
 }
 
+// Reactivate writes every field of b into its stored row and makes it active again (released_at 0, released_by
+// empty); hosts.ErrNotFound when there is no row with b.ID. A fleet copy whose earlier row was released uses it: the
+// copy keeps the ID of the fleet block.
+func (r *Repo) Reactivate(ctx context.Context, q hosts.DBTX, b Block) error {
+	res, err := q.ExecContext(ctx, r.s.Rebind("UPDATE scanner_blocks SET ip = ?, reason = ?, note = ?, patterns_json = ?, host_ids_json = ?, "+
+		"hits = ?, created_at = ?, created_by = ?, expires_at = ?, released_at = 0, released_by = '' WHERE id = ?"),
+		b.Target(), b.Reason, b.Note, jsonList(b.Patterns), jsonList(b.HostIDs), b.Hits, b.CreatedAt.UnixMilli(), b.CreatedBy,
+		toMillis(b.ExpiresAt), b.ID)
+	return affected(res, err)
+}
+
 // Get returns one block; hosts.ErrNotFound when there is none.
 func (r *Repo) Get(ctx context.Context, q hosts.DBTX, id string) (Block, error) {
 	l, err := r.query(ctx, q, "SELECT "+blockCols+" FROM scanner_blocks WHERE id = ?", id)

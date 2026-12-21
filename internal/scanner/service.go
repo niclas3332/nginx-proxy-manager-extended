@@ -98,6 +98,7 @@ type config struct {
 type activeBlock struct {
 	id      string
 	expires time.Time // zero = until unblocked
+	fleet   bool      // a fleet copy (reason fleet:<…>)
 }
 
 // aggregate is the open period of the scanner.blocked event (Ruling 20).
@@ -147,6 +148,10 @@ type Service struct {
 	started time.Time
 	// onChange is called after a block was added or released (SetOnChange)
 	onChange atomic.Pointer[func()]
+	// fleetManaged reports whether fleet copies are read-only here (SetFleetManaged); onAutoBlock gets every rule:*
+	// auto block (SetOnAutoBlock).
+	fleetManaged atomic.Pointer[func() bool]
+	onAutoBlock  atomic.Pointer[func(BlockReport)]
 
 	queue chan Suspect
 	// recheck (capacity 1) tells Run that the never-block set changed: SetHosts and UpdateSettings send without waiting.
@@ -278,10 +283,10 @@ func (s *Service) Load(ctx context.Context) error {
 			continue
 		}
 		if b.Net.IsValid() {
-			nets[b.Net] = activeBlock{id: b.ID, expires: b.ExpiresAt}
+			nets[b.Net] = activeBlock{id: b.ID, expires: b.ExpiresAt, fleet: IsFleetReason(b.Reason)}
 			continue
 		}
-		active[b.IP] = activeBlock{id: b.ID, expires: b.ExpiresAt}
+		active[b.IP] = activeBlock{id: b.ID, expires: b.ExpiresAt, fleet: IsFleetReason(b.Reason)}
 	}
 	s.mu.Lock()
 	s.active, s.nets = active, nets
@@ -703,6 +708,10 @@ func (s *Service) autoBlock(ctx context.Context, sus Suspect) {
 		}
 		s.o.Alerts.PushBlock(t, b.ExpiresAt, b.Patterns)
 	}
+	if fn := s.onAutoBlock.Load(); fn != nil {
+		(*fn)(BlockReport{Target: b.Target(), Rule: strings.TrimPrefix(b.Reason, ReasonRulePrefix),
+			ExpiresInMS: b.ExpiresAt.Sub(now).Milliseconds(), Patterns: slices.Clone(b.Patterns)})
+	}
 }
 
 // blockMinutes returns the duration of an automatic block after recent earlier automatic blocks.
@@ -1074,7 +1083,8 @@ func ParseTarget(v string) (netip.Addr, netip.Prefix, error) {
 }
 
 // Block blocks an address manually. A manual block of an actively blocked address updates that block (same ID,
-// reason manual, new expiry and note) and reports replaced. Addresses that are never blocked give ErrNotBlockable.
+// reason manual, new expiry and note) and reports replaced. Addresses that are never blocked give ErrNotBlockable;
+// a target a fleet copy covers gives ErrFleetManaged while fleet copies are read-only here (SetFleetManaged).
 // With dryRun it validates and returns the block it would store. ip is the address of the requester (audit).
 func (s *Service) Block(ctx context.Context, actor authz.Principal, ip string, in BlockInput, dryRun bool) (b Block, replaced bool, err error) {
 	addr, net, err := in.validate()
@@ -1086,6 +1096,10 @@ func (s *Service) Block(ctx context.Context, actor authz.Principal, ip string, i
 	}
 	by := cmp.Or(actor.Label, string(actor.Kind))
 	s.opMu.Lock()
+	if s.isFleetManaged() && s.fleetCovers(addr, net) {
+		s.opMu.Unlock()
+		return Block{}, false, ErrFleetManaged
+	}
 	// under opMu: a releaseAllowed for a wider never-block set cannot run between this check and the insert
 	if allow := s.cfg.Load().allow; (net.IsValid() && allow.overlaps(net)) || (!net.IsValid() && allow.contains(addr)) {
 		s.opMu.Unlock()
@@ -1153,7 +1167,9 @@ func (s *Service) Unblock(ctx context.Context, actor authz.Principal, ip, id str
 }
 
 // UnblockWith is Unblock; after (nil = none) runs once the block is released, outside the scanner locks, and its
-// result is added to the details of the audit entry scanner.ip_unblocked. It never runs on a dry run or an error.
+// result is added to the details of the audit entry scanner.ip_unblocked. It never runs on a dry run or an error. A
+// fleet copy (reason fleet:*) is ErrFleetManaged while fleet copies are read-only here (SetFleetManaged), also on a
+// dry run.
 func (s *Service) UnblockWith(ctx context.Context, actor authz.Principal, ip, id string, dryRun bool, after func(Block) map[string]any) (Block, error) {
 	if s.repo == nil {
 		return Block{}, errors.New("scanner: no config store")
@@ -1163,6 +1179,9 @@ func (s *Service) UnblockWith(ctx context.Context, actor authz.Principal, ip, id
 	b, err := s.repo.Get(ctx, db, id)
 	if err == nil && !b.ReleasedAt.IsZero() {
 		err = hosts.ErrNotFound
+	}
+	if err == nil && IsFleetReason(b.Reason) && s.isFleetManaged() {
+		err = ErrFleetManaged
 	}
 	if err != nil || dryRun {
 		s.opMu.Unlock()

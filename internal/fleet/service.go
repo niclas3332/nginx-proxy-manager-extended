@@ -74,7 +74,12 @@ type ServiceOptions struct {
 	// MergeAllowHosts adds hostnames to the local allow_hosts and returns those that did not fit
 	// (scanner.MergeAllowHosts); it keeps the fleet list's hostnames when the role goes back to off. nil = dropped.
 	MergeAllowHosts func(ctx context.Context, names []string) (dropped []string, err error)
-	Log             *slog.Logger
+	// Scanner is this instance's scanner for the fleet blocks of a controller (never-block check, the controller's own
+	// copies). nil = no check and no copies on the controller.
+	Scanner FleetScanner
+	// BlockExpiryEvery is the period of the controller's fleet block expiry; default 30 s.
+	BlockExpiryEvery time.Duration
+	Log              *slog.Logger
 }
 
 // Service is the facade the REST operations and the server use.
@@ -84,6 +89,13 @@ type Service struct {
 	mu sync.Mutex
 	// shareMu serializes share choice updates (check and write).
 	shareMu sync.Mutex
+	// blockMu serializes fleet block changes (check and write).
+	blockMu sync.Mutex
+	// local queues the controller's own automatic blocks (ReportBlock runs under the scanner's lock).
+	local chan queuedReport
+	// warnMu guards the times of the last rate-limited warnings.
+	warnMu                      sync.Mutex
+	lastFullWarn, lastLocalWarn int64
 }
 
 // NewService returns a Service.
@@ -94,7 +106,15 @@ func NewService(o ServiceOptions) *Service {
 	if o.Log == nil {
 		o.Log = slog.Default()
 	}
-	return &Service{o: o}
+	if o.BlockExpiryEvery <= 0 {
+		o.BlockExpiryEvery = defaultBlockExpiry
+	}
+	s := &Service{o: o, local: make(chan queuedReport, maxBlockReports)}
+	if o.Controller != nil {
+		sink := blockSink(s.acceptBlocks)
+		o.Controller.blocks.Store(&sink)
+	}
+	return s
 }
 
 // Controller returns the controller side (may be nil).
@@ -139,8 +159,9 @@ func (s *Service) IsManaged(ctx context.Context, kind, id string) bool {
 func (s *Service) Run(ctx context.Context) {
 	var wg sync.WaitGroup
 	if s.o.Controller != nil {
-		wg.Add(1)
+		wg.Add(2)
 		go func() { defer wg.Done(); s.o.Controller.Run(ctx) }()
+		go func() { defer wg.Done(); s.runBlocks(ctx) }()
 	}
 	if s.o.Member != nil {
 		wg.Add(1)
