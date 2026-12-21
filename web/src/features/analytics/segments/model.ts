@@ -1,6 +1,7 @@
 // Saved analytics filters (segments): the conversion between a saved filter and the analytics URL state, and the
 // checks of the alert fields (the same ranges as internal/segments).
 import type { components } from "../../../api/schema";
+import type { InstanceRef } from "../../fleet/context";
 import type { Selection } from "../../fleet/lists";
 import { decodeCond, encodeCond, MAX_CONDS } from "../conds";
 import { BOTS, DEFAULT_STATE, parseScopedId, TRAFFIC, type AnalyticsState, type Bots, type RangeKey, type Traffic } from "../state";
@@ -8,6 +9,9 @@ import { BOTS, DEFAULT_STATE, parseScopedId, TRAFFIC, type AnalyticsState, type 
 export type Segment = components["schemas"]["SegmentOutBody"];
 export type SegmentInput = components["schemas"]["SegmentBody"];
 export type SegmentAlert = components["schemas"]["SegmentAlertBody"];
+
+/** A saved filter with the instance that stores it (null = this instance; on a controller fleet ones are always null). */
+export type OwnedSegment = Segment & { _instance?: InstanceRef };
 
 /** The default ranges a saved filter can have (SegmentBody.range). */
 export type SegmentRange = "24h" | "7d" | "30d" | "90d";
@@ -27,21 +31,28 @@ export function segmentRange(r: RangeKey): SegmentRange {
 /**
  * The host of a saved filter for the host filter of the analytics state. A fleet saved filter names a host of one
  * instance as "<instance ID>:<host ID>" ("local:<host ID>" for this controller); a local one takes a plain host ID of
- * this instance. "_" (default server) works for both. error: the host belongs to another instance and the saved
- * filter is not a fleet one.
+ * the instance that stores it (owner, null = this instance). "_" (default server) works for both. error: the host
+ * belongs to another instance and the saved filter is not a fleet one.
  */
-export function segmentHost(stateHost: string | undefined, fleet: boolean): { host?: string; error?: string } {
+export function segmentHost(stateHost: string | undefined, fleet: boolean, owner: InstanceRef = null): { host?: string; error?: string } {
   if (!stateHost) return {};
   if (stateHost === "_") return { host: "_" };
   const { instance, id } = parseScopedId(stateHost);
   if (fleet) return { host: `${instance ?? "local"}:${id}` };
-  if (instance !== null) return { error: "The host filter names a host of another instance. Turn on “Run on all instances” to save it." };
+  if (instance !== owner) return { error: "The host filter names a host of another instance. Turn on “Run on all instances” to save it." };
   return { host: id };
 }
 
-/** The filter fields of a saved filter from the analytics state (conditions, host, bots, traffic, range, compare). */
-export function stateToSegment(s: AnalyticsState, fleet: boolean): Pick<SegmentInput, "filters" | "host" | "bots" | "traffic" | "range" | "compare"> & { hostError?: string } {
-  const h = segmentHost(s.filters.host, fleet);
+/**
+ * The filter fields of a saved filter from the analytics state (conditions, host, bots, traffic, range, compare).
+ * owner: the instance a local saved filter is stored on (null = this instance).
+ */
+export function stateToSegment(
+  s: AnalyticsState,
+  fleet: boolean,
+  owner: InstanceRef = null,
+): Pick<SegmentInput, "filters" | "host" | "bots" | "traffic" | "range" | "compare"> & { hostError?: string } {
+  const h = segmentHost(s.filters.host, fleet, owner);
   return {
     filters: s.conds.map(encodeCond),
     host: h.host ?? "",
@@ -55,9 +66,13 @@ export function stateToSegment(s: AnalyticsState, fleet: boolean): Pick<SegmentI
 
 /**
  * The analytics state of a saved filter: its conditions (bad ones dropped), host, bots, traffic, default range and
- * comparison. group and metric come from base (the view the filter is applied on).
+ * comparison. group and metric come from base (the view the filter is applied on). The plain host ID of a local saved
+ * filter of another instance (seg._instance) becomes "<instance ID>:<host ID>", as the analytics URL names it.
  */
-export function segmentToState(seg: Pick<Segment, "filters" | "host" | "bots" | "traffic" | "range" | "compare">, base: AnalyticsState = DEFAULT_STATE): AnalyticsState {
+export function segmentToState(
+  seg: Pick<Segment, "filters" | "host" | "bots" | "traffic" | "range" | "compare"> & { fleet?: boolean; _instance?: InstanceRef },
+  base: AnalyticsState = DEFAULT_STATE,
+): AnalyticsState {
   const conds = [];
   for (const f of seg.filters ?? []) {
     const c = decodeCond(f);
@@ -67,7 +82,8 @@ export function segmentToState(seg: Pick<Segment, "filters" | "host" | "bots" | 
   if (seg.host) {
     // "local:<id>" is a host of this instance: the plain ID, as the analytics URL has it.
     const { instance, id } = parseScopedId(seg.host);
-    filters.host = seg.host === "_" ? "_" : instance === null ? id : seg.host;
+    const owner = seg.fleet ? null : (seg._instance ?? null);
+    filters.host = seg.host === "_" ? "_" : instance !== null ? seg.host : owner !== null ? `${owner}:${id}` : id;
   }
   return {
     range: (SEGMENT_RANGES as string[]).includes(seg.range) ? (seg.range as RangeKey) : DEFAULT_SEGMENT_RANGE,
@@ -82,12 +98,14 @@ export function segmentToState(seg: Pick<Segment, "filters" | "host" | "bots" | 
 }
 
 /**
- * The instance selector for a saved filter on a fleet controller: a fleet one runs on every instance ("all"; its host
- * filter narrows it on the page), a local one is this instance's only ("local"). undefined = leave the selector.
+ * The instance selector for a saved filter on a fleet controller: a fleet one runs on every instance, so it keeps the
+ * selector (All adds up every instance, one selected instance shows that one; its host filter narrows it on the
+ * page); a local one belongs to the instance that stores it ("local" = this controller, else its ID). undefined =
+ * leave the selector.
  */
-export function segmentSelection(seg: Pick<Segment, "fleet">, isController: boolean): Selection | undefined {
-  if (!isController) return undefined;
-  return seg.fleet ? "all" : "local";
+export function segmentSelection(seg: Pick<OwnedSegment, "fleet" | "_instance">, isController: boolean): Selection | undefined {
+  if (!isController || seg.fleet) return undefined;
+  return seg._instance ? seg._instance : "local";
 }
 
 // ---- Alert ----

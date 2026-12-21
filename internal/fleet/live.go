@@ -72,6 +72,7 @@ var LiveOps = []LiveOp{
 	{ID: "list-threat-addresses", Path: "/api/v1/threats/addresses", Timeout: liveAnalyticsTimeout},
 	{ID: "get-threat-address", Path: "/api/v1/threats/addresses/{ip}", Timeout: liveAnalyticsTimeout},
 	{ID: "nginx-status", Path: "/api/v1/nginx/status", Timeout: liveTimeout},
+	{ID: "list-analytics-segments", Path: "/api/v1/analytics/segments", Timeout: liveTimeout},
 }
 
 // LivePostOps are the read operations with a JSON body that post-fleet-live fans out (Method POST).

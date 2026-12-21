@@ -12,9 +12,11 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel,
 import { Input } from "../../../components/ui/input";
 import { toast } from "../../../components/ui/toast";
 import { problemCode, toProblem } from "../../../lib/problem";
-import { useFleetInstances } from "../../fleet/lists";
+import { InstanceBanners } from "../../fleet/InstanceBanners";
+import { rowKey, useFleetInstances, useSelection, type ListInstance } from "../../fleet/lists";
+import { useReadOnlyInstances } from "../../fleet/listUtil";
 import { SEGMENT_PARAM, type AnalyticsState, type ChangeState } from "../state";
-import { deleteSegment, segmentBody, updateSegment, useSegments } from "./api";
+import { deleteSegment, segmentBody, updateSegment, useSegments, type FleetSegment } from "./api";
 import { alertText, MAX_SEGMENT_NAME, segmentRangeNames, segmentSelection, segmentToState, type Segment, type SegmentRange } from "./model";
 import { SegmentDialog } from "./SegmentDialog";
 
@@ -34,7 +36,13 @@ function summary(s: Segment): string {
   return parts.join(" · ");
 }
 
-function RenameDialog({ segment, onClose }: { segment: Segment; onClose: () => void }) {
+/** The instance of a local saved filter of another instance, next to its name (All on a controller). */
+function InstanceName({ s, show }: { s: FleetSegment; show: boolean }) {
+  if (!show || s.fleet) return null;
+  return <span className="shrink-0 truncate text-xs text-muted">{s._instanceName}</span>;
+}
+
+function RenameDialog({ segment, onClose }: { segment: FleetSegment; onClose: () => void }) {
   const [name, setName] = useState(segment.name);
   const [problem, setProblem] = useState<Problem | null>(null);
   const [error, setError] = useState("");
@@ -49,7 +57,7 @@ function RenameDialog({ segment, onClose }: { segment: Segment; onClose: () => v
     setProblem(null);
     setPending(true);
     try {
-      await updateSegment(segment.id, { ...segmentBody(segment), name: n });
+      await updateSegment(segment.id, { ...segmentBody(segment), name: n }, segment._instance);
       toast({ title: `Renamed to “${n}”` });
       onClose();
     } catch (e) {
@@ -87,29 +95,37 @@ function RenameDialog({ segment, onClose }: { segment: Segment; onClose: () => v
   );
 }
 
-/** Every saved filter with Apply, Edit, Rename and Delete. */
+/**
+ * Every saved filter with Apply, Edit, Rename and Delete (changes go to the instance that stores it; instances that
+ * cannot take a change now keep only Apply). showInstance: name the instance of local saved filters (All).
+ */
 function ManageDialog({
   open,
   onOpenChange,
   list,
+  instances,
+  showInstance,
   onApply,
   onEdit,
   onRename,
 }: {
   open: boolean;
   onOpenChange: (o: boolean) => void;
-  list: Segment[];
-  onApply: (s: Segment) => void;
-  onEdit: (s: Segment) => void;
-  onRename: (s: Segment) => void;
+  list: FleetSegment[];
+  instances: ListInstance[] | null;
+  showInstance: boolean;
+  onApply: (s: FleetSegment) => void;
+  onEdit: (s: FleetSegment) => void;
+  onRename: (s: FleetSegment) => void;
 }) {
   const [problem, setProblem] = useState<Problem | null>(null);
   const [pending, setPending] = useState(false);
-  const remove = async (s: Segment) => {
+  const readOnly = useReadOnlyInstances(instances);
+  const remove = async (s: FleetSegment) => {
     setProblem(null);
     setPending(true);
     try {
-      await deleteSegment(s.id);
+      await deleteSegment(s.id, s._instance);
       toast({ title: `Saved filter “${s.name}” deleted` });
     } catch (e) {
       setProblem(toProblem(e));
@@ -120,17 +136,27 @@ function ManageDialog({
   };
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent wide title="Saved filters" description="Shared by every admin of this instance. Changes are recorded in the audit log.">
+      <DialogContent
+        wide
+        title="Saved filters"
+        description={
+          showInstance
+            ? "Shared by every admin of the instance that stores them; fleet ones are stored on this controller. Changes are recorded in the audit log of that instance."
+            : "Shared by every admin of this instance. Changes are recorded in the audit log."
+        }
+      >
+        <InstanceBanners instances={instances} what="saved filters" />
         {list.length === 0 ? (
           <p className="text-sm text-muted">No saved filters yet.</p>
         ) : (
           <ul className="divide-y divide-line">
             {list.map((s) => (
-              <li key={s.id} className="flex flex-wrap items-center gap-x-3 gap-y-2 py-3 first:pt-0 last:pb-0">
+              <li key={rowKey(s)} className="flex flex-wrap items-center gap-x-3 gap-y-2 py-3 first:pt-0 last:pb-0">
                 <div className="min-w-0 flex-1">
                   <p className="flex items-center gap-2 text-sm font-medium">
                     <span className="truncate">{s.name}</span>
                     {s.fleet && <FleetBadge />}
+                    <InstanceName s={s} show={showInstance} />
                   </p>
                   <p className="mt-0.5 text-[13px] text-muted">{summary(s)}</p>
                   {s.alert?.enabled && (
@@ -144,26 +170,30 @@ function ManageDialog({
                   <Button size="sm" variant="secondary" onClick={() => onApply(s)}>
                     Apply
                   </Button>
-                  <Button size="sm" variant="ghost" onClick={() => onEdit(s)}>
-                    Edit
-                  </Button>
-                  <Button size="sm" variant="ghost" onClick={() => onRename(s)}>
-                    Rename
-                  </Button>
-                  <ConfirmDialog
-                    trigger={
-                      <Button size="sm" variant="ghost" className="text-danger">
-                        Delete
+                  {!readOnly.has(s._instance ?? "local") && (
+                    <>
+                      <Button size="sm" variant="ghost" onClick={() => onEdit(s)}>
+                        Edit
                       </Button>
-                    }
-                    title={`Delete saved filter “${s.name}”?`}
-                    description={s.pinned || s.alert?.enabled ? "Its dashboard card and its alert go away too. An open alert is resolved." : "The filters of the views stay as they are."}
-                    confirmLabel="Delete"
-                    destructive
-                    onConfirm={() => remove(s)}
-                    pending={pending}
-                    problem={problem}
-                  />
+                      <Button size="sm" variant="ghost" onClick={() => onRename(s)}>
+                        Rename
+                      </Button>
+                      <ConfirmDialog
+                        trigger={
+                          <Button size="sm" variant="ghost" className="text-danger">
+                            Delete
+                          </Button>
+                        }
+                        title={`Delete saved filter “${s.name}”?`}
+                        description={s.pinned || s.alert?.enabled ? "Its dashboard card and its alert go away too. An open alert is resolved." : "The filters of the views stay as they are."}
+                        confirmLabel="Delete"
+                        destructive
+                        onConfirm={() => remove(s)}
+                        pending={pending}
+                        problem={problem}
+                      />
+                    </>
+                  )}
                 </div>
               </li>
             ))}
@@ -176,12 +206,15 @@ function ManageDialog({
 
 /**
  * "Saved" next to the filter builder: apply a saved filter (filters, own traffic, range; on a fleet controller a local
- * one switches to this instance, a fleet one to All), save the current filters, and manage them. It also opens
- * ?segment=<id> (links from the dashboard and from alert notifications) and removes the parameter.
+ * one switches to the instance that stores it, a fleet one keeps the selector), save the current filters, and manage
+ * them. Under All it lists the saved filters of every instance. It also opens ?segment=<id> (links from the dashboard
+ * and from alert notifications) and removes the parameter.
  */
 export function SegmentsMenu({ state, onChange }: { state: AnalyticsState; onChange: ChangeState }) {
-  const { query, allowed, canWrite } = useSegments();
+  const { query, instances, allowed, canWrite } = useSegments();
   const fleet = useFleetInstances();
+  const sel = useSelection();
+  const showInstance = fleet.isController && sel.value === "all";
   const [sp] = useSearchParams();
   const param = sp.get(SEGMENT_PARAM);
   const [saving, setSaving] = useState(false);
@@ -189,7 +222,7 @@ export function SegmentsMenu({ state, onChange }: { state: AnalyticsState; onCha
   const [editing, setEditing] = useState<string | null>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
   const list = query.data;
-  const apply = (s: Segment, replace = false) => onChange(segmentToState(s, state), { instance: segmentSelection(s, fleet.isController), replace });
+  const apply = (s: FleetSegment, replace = false) => onChange(segmentToState(s, state), { instance: segmentSelection(s, fleet.isController), replace });
 
   // ?segment=<id>: applied once the list is there (and the instance list, which decides the selector).
   const ready = !fleet.loading && (!allowed || list !== undefined || query.isError);
@@ -205,8 +238,8 @@ export function SegmentsMenu({ state, onChange }: { state: AnalyticsState; onCha
   }, [param, ready, list, allowed, state, onChange, fleet.isController]);
 
   if (!allowed) return null;
-  const edited = editing ? list?.find((s) => s.id === editing) : undefined;
-  const renamed = renaming ? list?.find((s) => s.id === renaming) : undefined;
+  const edited = editing ? list?.find((s) => rowKey(s) === editing) : undefined;
+  const renamed = renaming ? list?.find((s) => rowKey(s) === renaming) : undefined;
 
   return (
     <>
@@ -225,8 +258,9 @@ export function SegmentsMenu({ state, onChange }: { state: AnalyticsState; onCha
           {query.isError && <DropdownMenuItem disabled>Could not load the saved filters.</DropdownMenuItem>}
           {list?.length === 0 && <DropdownMenuItem disabled>No saved filters yet.</DropdownMenuItem>}
           {list?.map((s) => (
-            <DropdownMenuItem key={s.id} onSelect={() => apply(s)} title={summary(s)}>
+            <DropdownMenuItem key={rowKey(s)} onSelect={() => apply(s)} title={summary(s)}>
               <span className="min-w-0 flex-1 truncate">{s.name}</span>
+              <InstanceName s={s} show={showInstance} />
               {s.pinned && <Pin aria-label="On the dashboard" />}
               {s.alert?.enabled && <Bell aria-label="Has an alert" />}
               {s.fleet && <FleetBadge />}
@@ -256,12 +290,14 @@ export function SegmentsMenu({ state, onChange }: { state: AnalyticsState; onCha
         open={managing}
         onOpenChange={setManaging}
         list={list ?? []}
+        instances={instances}
+        showInstance={showInstance}
         onApply={(s) => {
           setManaging(false);
           apply(s);
         }}
-        onEdit={(s) => setEditing(s.id)}
-        onRename={(s) => setRenaming(s.id)}
+        onEdit={(s) => setEditing(rowKey(s))}
+        onRename={(s) => setRenaming(rowKey(s))}
       />
     </>
   );

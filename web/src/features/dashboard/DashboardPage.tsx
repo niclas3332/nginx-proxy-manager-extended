@@ -39,7 +39,7 @@ import { openErrorIncidentsQuery } from "../errors/api";
 import { formatRate, hostKey, type ErrorIncident } from "../errors/model";
 import { InstanceBanners } from "../fleet/InstanceBanners";
 import { instancePath, listPath } from "../fleet/instance";
-import { selectionRef, useFleetInstances, useLiveFleet, useMergedList, useSelection, type Tagged } from "../fleet/lists";
+import { rowKey, selectionRef, useFleetInstances, useLiveFleet, useMergedList, useSelection, type Tagged } from "../fleet/lists";
 import { sumSeries, sumSummary, sumTop } from "../fleet/merge";
 import { healthProblems, stateLabel, stateTone } from "../fleet/model";
 import { hostsQuery, type Host } from "../hosts/api";
@@ -592,16 +592,19 @@ function AttentionCard({ canCerts, canHosts, canLogs }: { canCerts: boolean; can
 
 // ---- Pinned saved filters ----
 
-/** A card per saved filter pinned to the dashboard (analytics:read on all resources). */
+/** A card per saved filter pinned to the dashboard (analytics:read on all resources), of every selected instance. */
 function PinnedSegments() {
-  const { query, allowed } = useSegments();
+  const { query, instances, allowed } = useSegments();
   const pinned = (query.data ?? []).filter((s) => s.pinned);
   if (!allowed || pinned.length === 0) return null;
   return (
-    <div className="grid gap-6 md:grid-cols-2">
-      {pinned.map((s) => (
-        <SegmentCard key={s.id} segment={s} />
-      ))}
+    <div className="space-y-3">
+      <InstanceBanners instances={instances} what="saved filters" />
+      <div className="grid gap-6 md:grid-cols-2">
+        {pinned.map((s) => (
+          <SegmentCard key={rowKey(s)} segment={s} />
+        ))}
+      </div>
     </div>
   );
 }

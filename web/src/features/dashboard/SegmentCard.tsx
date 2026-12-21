@@ -11,8 +11,9 @@ import { cn } from "../../lib/cn";
 import { deltaPercent, formatNumber } from "../../lib/format";
 import { toProblem } from "../../lib/problem";
 import { InstanceBanners } from "../fleet/InstanceBanners";
-import { useSegmentSplit, type Split } from "../analytics/segments/api";
-import { alertText, segmentRangeNames, type Segment, type SegmentRange } from "../analytics/segments/model";
+import { useFleetInstances, useSelection } from "../fleet/lists";
+import { useSegmentSplit, type FleetSegment, type Split } from "../analytics/segments/api";
+import { alertText, segmentRangeNames, segmentSelection, type SegmentRange } from "../analytics/segments/model";
 import { MINUTE_MS, SEGMENT_PARAM } from "../analytics/state";
 
 const compact = new Intl.NumberFormat("en-GB", { notation: "compact", maximumFractionDigits: 1 });
@@ -130,14 +131,19 @@ function SmallChart({ split }: { split: Split }) {
 
 /**
  * The dashboard card of a pinned saved filter: requests, visitors, the status split and a small chart over its range,
- * compared with the period before when the filter says so. Under All a fleet saved filter adds up every instance.
- * Clicking opens the request list with the saved filter.
+ * compared with the period before when the filter says so. A fleet saved filter follows the selector (All adds up
+ * every instance), a local one shows the instance that stores it (named under All). Clicking opens the request list
+ * with the saved filter on that selection.
  */
-export function SegmentCard({ segment }: { segment: Segment }) {
+export function SegmentCard({ segment }: { segment: FleetSegment }) {
   const now = useMinute();
+  const fleet = useFleetInstances();
+  const sel = useSelection();
   const split = useSegmentSplit(segment, now);
-  // The request list applies the saved filter (and picks the instance selector for it).
-  const to = `/analytics/requests?${SEGMENT_PARAM}=${encodeURIComponent(segment.id)}`;
+  // The request list applies the saved filter on the instance it shows here (the selector stays in the link).
+  const on = segmentSelection(segment, fleet.isController) ?? sel.value;
+  const to = `/analytics/requests?${on === "all" ? "" : `instance=${encodeURIComponent(on)}&`}${SEGMENT_PARAM}=${encodeURIComponent(segment.id)}`;
+  const named = fleet.isController && sel.value === "all" && !segment.fleet;
   const d = split.data;
   return (
     <Card>
@@ -150,6 +156,7 @@ export function SegmentCard({ segment }: { segment: Segment }) {
                 Fleet
               </Badge>
             )}
+            {named && <span className="truncate text-xs font-normal text-muted">{segment._instanceName}</span>}
           </span>
         }
         description={

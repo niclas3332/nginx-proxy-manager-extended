@@ -12,12 +12,14 @@ import { Switch } from "../../../components/ui/switch";
 import { toast } from "../../../components/ui/toast";
 import { fieldErrors, problemCode, toProblem } from "../../../lib/problem";
 import { StaleNote, useStaleGuard } from "../../../lib/useStaleGuard";
+import type { InstanceRef } from "../../fleet/context";
 import { useFleetInstances, useSelection } from "../../fleet/lists";
+import { RunsOnField, useDefaultRunsOn } from "../../fleet/RunsOn";
 import { useHostName } from "../api";
 import { condText } from "../labels";
 import { parseScopedId, type AnalyticsState } from "../state";
 import { AlertFields } from "./AlertFields";
-import { createSegment, updateSegment } from "./api";
+import { createSegment, updateSegment, type FleetSegment } from "./api";
 import {
   alertBody,
   alertErrors,
@@ -94,10 +96,18 @@ function SwitchRow({ id, label, help, checked, onChange }: { id: string; label: 
 
 const shownFields = ["name", "range", "traffic", "alert.metric", "alert.op", "alert.threshold", "alert.window_minutes", "alert.min_requests"];
 
-function SegmentForm({ state, segment, onDone }: { state: AnalyticsState; segment?: Segment; onDone: (s: Segment) => void }) {
+function SegmentForm({ state, segment, onDone }: { state: AnalyticsState; segment?: FleetSegment; onDone: (s: Segment) => void }) {
   const fleet = useFleetInstances();
   const sel = useSelection();
-  const remoteHost = !!state.filters.host && parseScopedId(state.filters.host).instance !== null;
+  const hostInstance = state.filters.host ? parseScopedId(state.filters.host).instance : null;
+  const remoteHost = hostInstance !== null;
+  const defaultTarget = useDefaultRunsOn();
+  // Where a local saved filter is stored: an edited one stays where it is; a new one goes to the selected instance
+  // (All: "Save on", the instance of the host filter first). Fleet saved filters are stored on this controller.
+  const [target, setTarget] = useState<InstanceRef>(segment ? segment._instance : sel.value === "all" && hostInstance !== null ? hostInstance : defaultTarget);
+  const owner = segment ? segment._instance : target;
+  // Only this controller stores fleet saved filters.
+  const fleetSwitch = (fleet.isController && (!segment || segment._instance === null)) || !!segment?.fleet;
   const form = useForm<SegmentFormValues>({
     defaultValues: segment
       ? editValues(segment)
@@ -118,6 +128,7 @@ function SegmentForm({ state, segment, onDone }: { state: AnalyticsState; segmen
   const ids = useId();
   const serverErrors = problem ? fieldErrors(problem) : {};
   const useCurrent = useWatch({ control: form.control, name: "useCurrent" });
+  const asFleet = useWatch({ control: form.control, name: "fleet" });
   const shown = segment && !useCurrent ? segmentToState(segment) : state;
 
   const submit = form.handleSubmit(async (v) => {
@@ -132,14 +143,14 @@ function SegmentForm({ state, segment, onDone }: { state: AnalyticsState; segmen
     // The filters: those of the view (new, or "replace"), else the stored ones (their host in the form of v.fleet).
     let filters: Pick<SegmentInput, "filters" | "host" | "bots">;
     if (!segment || v.useCurrent) {
-      const f = stateToSegment(state, v.fleet);
+      const f = stateToSegment(state, v.fleet, v.fleet ? null : owner);
       if (f.hostError) {
         setProblem({ status: 422, code: "invalid_input", detail: f.hostError });
         bad = true;
       }
       filters = { filters: f.filters, host: f.host, bots: f.bots };
     } else {
-      const h = segmentHost(segmentToState(segment).filters.host, v.fleet);
+      const h = segmentHost(segmentToState(segment).filters.host, v.fleet, v.fleet ? null : owner);
       if (h.error) {
         setProblem({ status: 422, code: "invalid_input", detail: h.error });
         bad = true;
@@ -154,14 +165,15 @@ function SegmentForm({ state, segment, onDone }: { state: AnalyticsState; segmen
       pinned: v.pinned,
       compare: v.compare,
       ...filters,
-      ...(fleet.isController || segment?.fleet ? { fleet: v.fleet } : {}),
+      ...(fleetSwitch ? { fleet: v.fleet } : {}),
     };
     // A switched-off alert keeps its settings when the saved filter had one.
     if (v.alert.enabled) body.alert = alertBody(v.alert);
     else if (segment?.alert) body.alert = { ...segment.alert, enabled: false };
     setPending(true);
     try {
-      const saved = segment ? await updateSegment(segment.id, body) : await createSegment(body);
+      const on = v.fleet ? null : owner;
+      const saved = segment ? await updateSegment(segment.id, body, segment._instance) : await createSegment(body, on);
       form.reset(v);
       toast({ title: segment ? `Saved filter “${saved.name}” updated` : `Filter saved as “${saved.name}”` });
       onDone(saved);
@@ -215,7 +227,7 @@ function SegmentForm({ state, segment, onDone }: { state: AnalyticsState; segmen
         name="compare"
         render={({ field }) => <SwitchRow id={`${ids}-cmp`} label="Compare with the previous period" help="The card and the views show the range of the same length before." checked={field.value} onChange={field.onChange} />}
       />
-      {(fleet.isController || segment?.fleet) && (
+      {fleetSwitch && (
         <Controller
           control={form.control}
           name="fleet"
@@ -223,13 +235,15 @@ function SegmentForm({ state, segment, onDone }: { state: AnalyticsState; segmen
             <SwitchRow
               id={`${ids}-fleet`}
               label="Run on all instances"
-              help="Under All the views, the card and the alert add up every instance. Off: only this instance."
+              help={`Under All the views, the card and the alert add up every instance. Off: only ${fleet.nameOf(segment ? segment._instance : target)}.`}
               checked={field.value}
               onChange={field.onChange}
             />
           )}
         />
       )}
+      {!segment && !asFleet && <RunsOnField value={target} onChange={setTarget} />}
+      {segment && segment._instance !== null && <p className="text-[13px] text-muted">Stored on {segment._instanceName}.</p>}
       <AlertFields form={form} serverErrors={serverErrors} />
       <ProblemAlert problem={problem} fields={shownFields} />
       <DialogFooter>
@@ -258,7 +272,7 @@ export function SegmentDialog({
   open: boolean;
   onOpenChange: (open: boolean) => void;
   state: AnalyticsState;
-  segment?: Segment;
+  segment?: FleetSegment;
   onSaved?: (s: Segment) => void;
 }) {
   return (

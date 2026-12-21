@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { DEFAULT_STATE, parseState, toSearch, type AnalyticsState } from "../state";
-import { alertErrors, DEFAULT_ALERT, segmentHost, segmentToState, stateToSegment, type Segment } from "./model";
+import { alertErrors, DEFAULT_ALERT, segmentHost, segmentSelection, segmentToState, stateToSegment, type Segment } from "./model";
 
 const seg = (over: Partial<Segment>): Segment => ({
   id: "s1",
@@ -94,5 +94,17 @@ describe("alert fields", () => {
     expect(alertErrors({ ...DEFAULT_ALERT, window_minutes: 1440 })).toEqual({});
     expect(alertErrors({ ...DEFAULT_ALERT, metric: "share_3xx" }).metric).toBeTruthy();
     expect(alertErrors({ ...DEFAULT_ALERT, op: "equal" }).op).toBeTruthy();
+  });
+});
+
+describe("saved filters of another fleet instance", () => {
+  it("keep their host on that instance and open there", () => {
+    const remote = { ...seg({ host: "h1" }), _instance: "inst-b" };
+    expect(segmentToState(remote).filters.host).toBe("inst-b:h1");
+    expect(segmentHost("inst-b:h1", false, "inst-b")).toEqual({ host: "h1" });
+    expect(segmentHost("h1", false, "inst-b").error).toBeTruthy();
+    expect(segmentSelection(remote, true)).toBe("inst-b");
+    expect(segmentSelection(seg({}), true)).toBe("local");
+    expect(segmentSelection(seg({ fleet: true }), true)).toBeUndefined();
   });
 });

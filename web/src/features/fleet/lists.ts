@@ -83,6 +83,7 @@ const livePaths = {
   "list-threat-addresses": "/api/v1/threats/addresses",
   "get-threat-address": "/api/v1/threats/addresses/{ip}",
   "nginx-status": "/api/v1/nginx/status",
+  "list-analytics-segments": "/api/v1/analytics/segments",
 } as const;
 
 export type LiveOpId = keyof typeof livePaths;
