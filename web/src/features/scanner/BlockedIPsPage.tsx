@@ -4,7 +4,6 @@ import { useMemo, useState, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router";
 import { unwrap } from "../../api/client";
 import { qk } from "../../api/keys";
-import { ConfirmDialog } from "../../components/ConfirmDialog";
 import { EmptyState } from "../../components/EmptyState";
 import { PageHeader } from "../../components/PageHeader";
 import { ProblemAlert } from "../../components/ProblemAlert";
@@ -38,13 +37,14 @@ import {
   useScannerBlocks,
   useScannerSettings,
   useScannerStatus,
-  useUnblockIP,
   type ScannerBlock,
   type ScannerStatus,
   type ScannerSuspect,
 } from "./api";
 import { AllowButton } from "./AllowDialog";
+import { UnblockButton } from "./UnblockButton";
 import { AllowListTab } from "./AllowListTab";
+import { invalidateBlockState } from "./invalidateBlockState";
 import { BlockDialog } from "./BlockDialog";
 import { CrowdSecTab } from "./CrowdSecTab";
 import { IPCheck } from "./IPCheck";
@@ -208,50 +208,6 @@ function CrowdSecNote({ addresses, parts }: { addresses: number; parts?: { name:
 /** Whether CrowdSec is on per instance ("local" or the instance ID); instances without an answer are not listed. */
 type CrowdSecOn = Map<string, boolean>;
 
-/**
- * crowdsec null = not known (rows of several instances): the text names the case. A fleet block row is ended on the
- * fleet controller (by its ID, on every instance); a managed instance cannot release it.
- */
-function UnblockButton({ b, crowdsec }: { b: ScannerBlock; crowdsec: boolean | null }) {
-  const unblock = useUnblockIP();
-  // The fleet controller ends a fleet block by its ID (also a row of another instance); a managed instance cannot.
-  const controller = useFleetInstances().query.data?.role === "controller";
-  if (b.fleet && !controller) {
-    return (
-      <Button variant="secondary" size="sm" disabled title="Managed by the fleet controller: end it there.">
-        Managed by the fleet controller
-      </Button>
-    );
-  }
-  return (
-    <ConfirmDialog
-      trigger={
-        <Button variant="secondary" size="sm" aria-label={b.fleet ? `Unblock ${b.ip} on all instances` : `Unblock ${b.ip}`}>
-          {b.fleet ? "Unblock on all instances" : "Unblock"}
-        </Button>
-      }
-      title={b.fleet ? `Unblock ${b.ip} on all instances?` : `Unblock ${b.ip}?`}
-      description={
-        b.fleet
-          ? "This is a fleet block. This controller ends it now and every instance releases it at its next sync."
-          : crowdsec !== false
-          ? "The scanner blocker releases this address from its next request on, and its scanner score starts from zero. With the CrowdSec machine login, npme also removes the CrowdSec decisions of exactly this address; other CrowdSec bans stay, check the CrowdSec tab."
-          : "nginx answers this address again from its next request on, and its scanner score starts from zero."
-      }
-      confirmLabel={b.fleet ? "Unblock on all instances" : "Unblock"}
-      onConfirm={() =>
-        unblock.mutateAsync({ id: b.id, fleet: b.fleet }).then((r) => {
-          if (r.crowdsec?.error) toast({ title: "Address unblocked", description: `${b.ip}. ${r.crowdsec.error}`, tone: "warn" });
-          else if (r.crowdsec) toast({ title: `Unblocked. CrowdSec blocks removed: ${r.crowdsec.deleted}.`, description: b.ip });
-          else toast({ title: b.fleet ? "Fleet block ended" : "Address unblocked", description: b.ip });
-        })
-      }
-      pending={unblock.isPending}
-      problem={unblock.error ? toProblem(unblock.error) : null}
-    />
-  );
-}
-
 type BlockRow = Tagged<ScannerBlock>;
 type BlockEntry = FleetEntry<ScannerBlock>;
 
@@ -277,18 +233,10 @@ const crowdsecText = (c: { deleted: number; error?: string } | undefined) =>
  */
 function MultiBlockActions({ e, readOnly }: { e: BlockEntry; readOnly: Set<string> }) {
   const can = useCan();
-  const qc = useQueryClient();
   const skipUnblock = useInstanceSkip("scanner:write", readOnly);
   const skipAllow = useInstanceSkip("settings:write", readOnly);
   const ip = e.row.ip;
-  const refresh = () => {
-    for (const r of e.rows) {
-      void invalidateFor(r._instance, qk.scanner);
-      void invalidateFor(r._instance, qk.scannerSettings);
-      void invalidateFor(r._instance, ["crowdsec"]);
-    }
-    void qc.invalidateQueries({ queryKey: qk.scanner });
-  };
+  const refresh = () => void invalidateBlockState(e.rows.map((r) => r._instance));
   return (
     <span className="inline-flex gap-2">
       {can("scanner:write", "*") &&

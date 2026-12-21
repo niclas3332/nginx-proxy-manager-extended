@@ -1,4 +1,3 @@
-import { useQueryClient } from "@tanstack/react-query";
 import { RotateCw, ShieldCheck } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { Link } from "react-router";
@@ -18,7 +17,7 @@ import { formatDateTime, formatRelative } from "../../lib/format";
 import { toProblem } from "../../lib/problem";
 import { useCan } from "../auth/useMe";
 import { InstanceBanners } from "../fleet/InstanceBanners";
-import { InstanceProvider, invalidateFor, listPath as listPathOf, useInstance, useListPath, type InstanceRef } from "../fleet/instance";
+import { InstanceProvider, listPath as listPathOf, useInstance, useListPath, type InstanceRef } from "../fleet/instance";
 import { useFleetInstances, useLivePages, type ListInstance, type Tagged } from "../fleet/lists";
 import { instanceNames, instancesLabel } from "../fleet/fleetGroup";
 import { InstancesCell, PerInstanceToggle, useFleetGrouping, type FleetEntry } from "../fleet/FleetGrouping";
@@ -27,6 +26,7 @@ import { scenarioLabel } from "../rules/model";
 import { useReadOnlyInstances } from "../fleet/listUtil";
 import { skipText, useCrowdSecDecisions, type DecisionScope, type DecisionType } from "../settings/crowdsec";
 import { AllowButton } from "./AllowDialog";
+import { invalidateBlockState } from "./invalidateBlockState";
 import { machineHint, RemoveDecisionButton, useMachineLogin } from "./RemoveDecision";
 
 type Decision = components["schemas"]["CrowdsecDecisionBody"];
@@ -70,17 +70,10 @@ const appliedText = (d: Decision) => (d.applied ? "yes" : d.skip_reason ? `no: $
  */
 function MultiDecisionActions({ e, readOnly }: { e: FleetEntry<Decision>; readOnly: Set<string> }) {
   const can = useCan();
-  const qc = useQueryClient();
   const skipRemove = useInstanceSkip("scanner:write", readOnly);
   const skipAllow = useInstanceSkip("settings:write", readOnly);
   const d = e.row;
-  const refresh = () => {
-    for (const r of e.rows) {
-      void invalidateFor(r._instance, ["crowdsec"]);
-      void invalidateFor(r._instance, qk.scanner);
-    }
-    void qc.invalidateQueries({ queryKey: ["crowdsec"] });
-  };
+  const refresh = () => void invalidateBlockState(e.rows.map((r) => r._instance));
   return (
     <span className="inline-flex gap-2">
       {can("settings:write", "*") && allowable(d) && (

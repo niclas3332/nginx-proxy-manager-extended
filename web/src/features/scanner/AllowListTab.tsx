@@ -1,4 +1,3 @@
-import { useQueryClient } from "@tanstack/react-query";
 import { Plus, RotateCw } from "lucide-react";
 import { useState } from "react";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
@@ -7,7 +6,6 @@ import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { SkeletonRows } from "../../components/ui/skeleton";
 import { unwrap } from "../../api/client";
-import { qk } from "../../api/keys";
 import { DataTableRows, DataTableToolbar, NoMatch, SortTH, useDataTable } from "../../components/ui/data-table";
 import { Table, TBody, TD, TH, THead, TR } from "../../components/ui/table";
 import { toast } from "../../components/ui/toast";
@@ -15,7 +13,7 @@ import { formatDateTime, formatRelative } from "../../lib/format";
 import { toProblem } from "../../lib/problem";
 import { useCan } from "../auth/useMe";
 import { InstanceBanners } from "../fleet/InstanceBanners";
-import { InstanceProvider, invalidateFor } from "../fleet/instance";
+import { InstanceProvider } from "../fleet/instance";
 import { useFleetInstances, useLiveFleet, useSelection, type ListInstance, type Tagged } from "../fleet/lists";
 import { instanceNames, instancesLabel } from "../fleet/fleetGroup";
 import { InstancesCell, PerInstanceToggle, useFleetGrouping, type FleetEntry } from "../fleet/FleetGrouping";
@@ -24,6 +22,7 @@ import { useReadOnlyInstances } from "../fleet/listUtil";
 import { ShareCard } from "../fleet/ShareCard";
 import { allowListKey, useRemoveAllowEntry, type AllowEntry } from "./api";
 import { AllowDialog } from "./AllowDialog";
+import { invalidateBlockState } from "./invalidateBlockState";
 
 type Row = Tagged<AllowEntry>;
 
@@ -126,7 +125,6 @@ const allowKey = (e: AllowEntry) => `${e.source}|${e.hostname || e.cidr}`;
 /** Remove of a local entry held by several instances: the user picks the instances. */
 function MultiRemove({ e, readOnly }: { e: FleetEntry<AllowEntry>; readOnly: Set<string> }) {
   const skip = useInstanceSkip("settings:write", readOnly);
-  const qc = useQueryClient();
   const name = e.row.hostname || e.row.cidr;
   return (
     <InstanceChooserButton
@@ -140,13 +138,7 @@ function MultiRemove({ e, readOnly }: { e: FleetEntry<AllowEntry>; readOnly: Set
       run={async (row, client) => {
         unwrap(await client.DELETE("/api/v1/scanner/allow-list", { params: { query: row.hostname ? { hostname: row.hostname } : { cidr: row.cidr } } }));
       }}
-      onFinished={() => {
-        for (const r of e.rows) {
-          void invalidateFor(r._instance, qk.scanner);
-          void invalidateFor(r._instance, qk.scannerSettings);
-        }
-        void qc.invalidateQueries({ queryKey: allowListKey });
-      }}
+      onFinished={() => void invalidateBlockState(e.rows.map((r) => r._instance))}
     />
   );
 }
