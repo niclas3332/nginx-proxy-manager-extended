@@ -60,3 +60,18 @@ export function hostPageOfKey(key: string | undefined): string | null {
   if (!id) return null;
   return instancePath(head === "local" ? null : head, `/hosts/${encodeURIComponent(id)}`);
 }
+
+/** A host whose domains the browser can open: every kind with HTTP domains except honeypots (opening one bans the address). */
+export function hasSiteLinks(kind: string): boolean {
+  return kind !== "stream" && kind !== "honeypot";
+}
+
+/**
+ * The URL that opens a domain of a host in the browser: https when the host has a certificate, else http, always on
+ * the public ports 80/443; null for a wildcard domain (no single site to open) or an empty one.
+ */
+export function siteUrl(domain: string, https: boolean): string | null {
+  const d = domain.trim();
+  if (!d || d.includes("*")) return null;
+  return `${https ? "https" : "http"}://${d}/`;
+}

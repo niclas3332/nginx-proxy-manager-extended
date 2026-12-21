@@ -40,7 +40,9 @@ import { worstState, type Monitor, type UptimeState } from "../uptime/model";
 import { StateDot, stateLabel as uptimeLabel } from "../uptime/StateBadge";
 import { useHostDNSCleanup } from "./HostDNSDelete";
 import { hostsQuery, useDeleteHost, useSetHostEnabled, type Host } from "./api";
+import { DomainLink, MoreDomains } from "./DomainLinks";
 import { hostLinkIcons, useHostLinks } from "./HostLinks";
+import { hasSiteLinks } from "./links";
 import { kindMeta } from "./kinds";
 import { domainTabs, hostDomainGroup, hostDomainSet, isKind, sourceOf, targetOf, toForm, type Kind } from "./model";
 
@@ -485,8 +487,16 @@ export function HostsPage() {
           </TD>
         )}
         <TD className="max-w-28 min-[400px]:max-w-36 sm:max-w-64">
-          <span className="block truncate font-mono text-[12.5px]">{from[0] ?? "–"}</span>
-          {from.length > 1 && <span className="text-xs text-muted">+{from.length - 1} more</span>}
+          {from.length === 0 ? (
+            <span className="text-[12.5px]">–</span>
+          ) : (
+            <DomainLink domain={from[0]} https={!!h.certificate_id} linkable={hasSiteLinks(kind)} className="text-[12.5px]" />
+          )}
+          {from.length > 1 && (
+            <div>
+              <MoreDomains domains={from.slice(1)} https={!!h.certificate_id} linkable={hasSiteLinks(kind)} />
+            </div>
+          )}
         </TD>
         <TD className="hidden max-w-64 md:table-cell">
           <span className={cn("block truncate text-[12.5px]", kind === "proxy" || kind === "redirect" || kind === "stream" ? "font-mono" : "text-muted")}>

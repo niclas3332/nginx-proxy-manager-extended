@@ -12,6 +12,7 @@ import { toProblem } from "../../lib/problem";
 import { useCan } from "../auth/useMe";
 import { InstanceProvider, type InstanceRef } from "../fleet/instance";
 import { useHost, type Host } from "./api";
+import { HostDomainLinks } from "./DomainLinks";
 import { HostForm } from "./HostForm";
 import { kindMeta } from "./kinds";
 import { isKind, type Kind } from "./model";
@@ -91,7 +92,12 @@ function EditBody({ id, onClose }: { id: string; onClose: () => void }) {
         if (kind === "admin" && !can("settings:write", "host", "*")) {
           return <p className="text-sm text-muted">Changing the admin host needs the settings:write permission.</p>;
         }
-        return <HostForm key={h.id} host={h} kind={kind} onCancel={onClose} onDone={onClose} />;
+        return (
+          <>
+            <HostDomainLinks host={h} className="mb-4" />
+            <HostForm key={h.id} host={h} kind={kind} onCancel={onClose} onDone={onClose} />
+          </>
+        );
       }}
     </QueryState>
   );

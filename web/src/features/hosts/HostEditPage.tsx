@@ -18,6 +18,7 @@ import { toProblem } from "../../lib/problem";
 import { ProblemAlert } from "../../components/ProblemAlert";
 import { HostUptimeSection } from "../uptime/HostUptimeSection";
 import { useHost, useHosts } from "./api";
+import { HostDomainLinks } from "./DomainLinks";
 import { HostForm } from "./HostForm";
 import { HostLinks } from "./HostLinks";
 import { kindMeta } from "./kinds";
@@ -275,7 +276,10 @@ function EditHost({ id }: { id: string }) {
                   </>
                 }
               />
-              <HostLinks host={h} className="-mt-2 mb-5" />
+              <div className="-mt-2 mb-5 space-y-2">
+                <HostDomainLinks host={h} />
+                <HostLinks host={h} />
+              </div>
               {kind !== "stream" && can("hosts:read", "host", h.id) && <DomainExpiryLine hostId={h.id} />}
               {kind === "admin" && !can("settings:write", "host", "*") ? (
                 <NeedsSettingsWrite />
