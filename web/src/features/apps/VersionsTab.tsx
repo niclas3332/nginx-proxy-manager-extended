@@ -9,6 +9,7 @@ import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Dialog, DialogContent } from "../../components/ui/dialog";
 import { SkeletonRows } from "../../components/ui/skeleton";
+import { DataTableRows, DataTableToolbar, NoMatch, SortTH, useDataTable } from "../../components/ui/data-table";
 import { Table, TBody, TD, TH, THead, TR } from "../../components/ui/table";
 import { toast } from "../../components/ui/toast";
 import { formatDateTime, formatNumber, formatRelative } from "../../lib/format";
@@ -115,24 +116,46 @@ function VersionsTable({ app, versions }: { app: App; versions: AppVersion[] }) 
   // The open dialog follows the refetched version (status building → ready).
   const shownLog = logOf && (versions.find((v) => v.id === logOf.id) ?? logOf);
 
+  const table = useDataTable(versions, {
+    search: (v) => [`#${v.number}`, v.label, v.status, sourceLabel(v), v.created_by],
+    filters: [
+      { key: "status", label: "Status", value: (v) => v.status, kind: "chips" },
+      { key: "source", label: "Source", value: sourceLabel },
+    ],
+    sorts: {
+      number: { value: (v) => v.number, desc: true },
+      status: (v) => v.status,
+      source: sourceLabel,
+      size: { value: (v) => v.size_bytes, desc: true },
+      created: { value: (v) => (v.created_at ? Date.parse(v.created_at) : null), desc: true },
+      by: (v) => v.created_by,
+    },
+    url: "v.",
+  });
+
   return (
     <>
+      {versions.length > 3 && <DataTableToolbar table={table} label="Search versions" placeholder="Search number, label, source or creator" />}
+      {table.empty ? <NoMatch table={table} what="versions" /> : (
       <Table>
         <THead>
           <tr>
-            <TH>#</TH>
-            <TH>Status</TH>
-            <TH className="hidden md:table-cell">Source</TH>
-            <TH className="hidden sm:table-cell">Size</TH>
-            <TH className="hidden sm:table-cell">Created</TH>
-            <TH className="hidden lg:table-cell">By</TH>
+            <SortTH table={table} sortKey="number">#</SortTH>
+            <SortTH table={table} sortKey="status">Status</SortTH>
+            <SortTH table={table} sortKey="source" className="hidden md:table-cell">Source</SortTH>
+            <SortTH table={table} sortKey="size" className="hidden sm:table-cell">Size</SortTH>
+            <SortTH table={table} sortKey="created" className="hidden sm:table-cell">Created</SortTH>
+            <SortTH table={table} sortKey="by" className="hidden lg:table-cell">By</SortTH>
             <TH>
               <span className="sr-only">Actions</span>
             </TH>
           </tr>
         </THead>
         <TBody>
-          {versions.map((v) => (
+          <DataTableRows
+            table={table}
+            colSpan={7}
+            row={(v) => (
             <TR key={v.id}>
               <TD className="align-top font-mono text-[13px] font-medium whitespace-nowrap">#{v.number}</TD>
               <TD className="max-w-48 align-top sm:max-w-72">
@@ -205,9 +228,11 @@ function VersionsTable({ app, versions }: { app: App; versions: AppVersion[] }) 
                 </span>
               </TD>
             </TR>
-          ))}
+            )}
+          />
         </TBody>
       </Table>
+      )}
       {shownLog && <BuildLogDialog app={app} version={shownLog} onClose={() => setLogOf(null)} />}
       <ConfirmDialog
         open={deleting !== null}

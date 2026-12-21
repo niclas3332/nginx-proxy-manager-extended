@@ -5,6 +5,7 @@ import { EmptyState } from "../../components/EmptyState";
 import { QueryState } from "../../components/QueryState";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
+import { DataTableRows, DataTableToolbar, NoMatch, SortTH, useDataTable } from "../../components/ui/data-table";
 import { Table, TBody, TD, TH, THead, TR } from "../../components/ui/table";
 import { toast } from "../../components/ui/toast";
 import { formatBytes, formatDateTime, formatNumber, formatRelative } from "../../lib/format";
@@ -47,25 +48,45 @@ function VersionsTable({ site, versions }: { site: Site; versions: SiteVersion[]
       },
     );
 
+  const table = useDataTable(versions, {
+    search: (v) => [`#${v.number}`, v.label, sourceLabel(v), v.created_by],
+    filters: [{ key: "source", label: "Source", value: sourceLabel }],
+    sorts: {
+      number: { value: (v) => v.number, desc: true },
+      label: (v) => v.label,
+      source: sourceLabel,
+      files: { value: (v) => v.files, desc: true },
+      size: { value: (v) => v.size_bytes, desc: true },
+      created: { value: (v) => Date.parse(v.created_at), desc: true },
+      by: (v) => v.created_by,
+    },
+    url: "v.",
+  });
+
   return (
     <>
+      {versions.length > 3 && <DataTableToolbar table={table} label="Search versions" placeholder="Search number, label, source or creator" />}
+      {table.empty ? <NoMatch table={table} what="versions" /> : (
       <Table>
         <THead>
           <tr>
-            <TH>#</TH>
-            <TH>Label</TH>
-            <TH className="hidden md:table-cell">Source</TH>
-            <TH className="hidden lg:table-cell">Files</TH>
-            <TH className="hidden sm:table-cell">Size</TH>
-            <TH className="hidden sm:table-cell">Created</TH>
-            <TH className="hidden lg:table-cell">By</TH>
+            <SortTH table={table} sortKey="number">#</SortTH>
+            <SortTH table={table} sortKey="label">Label</SortTH>
+            <SortTH table={table} sortKey="source" className="hidden md:table-cell">Source</SortTH>
+            <SortTH table={table} sortKey="files" className="hidden lg:table-cell">Files</SortTH>
+            <SortTH table={table} sortKey="size" className="hidden sm:table-cell">Size</SortTH>
+            <SortTH table={table} sortKey="created" className="hidden sm:table-cell">Created</SortTH>
+            <SortTH table={table} sortKey="by" className="hidden lg:table-cell">By</SortTH>
             <TH>
               <span className="sr-only">Actions</span>
             </TH>
           </tr>
         </THead>
         <TBody>
-          {versions.map((v) => (
+          <DataTableRows
+            table={table}
+            colSpan={8}
+            row={(v) => (
             <TR key={v.id}>
               <TD className="font-mono text-[13px] font-medium whitespace-nowrap">#{v.number}</TD>
               <TD className="max-w-40 sm:max-w-64">
@@ -111,9 +132,11 @@ function VersionsTable({ site, versions }: { site: Site; versions: SiteVersion[]
                 </span>
               </TD>
             </TR>
-          ))}
+            )}
+          />
         </TBody>
       </Table>
+      )}
       <ConfirmDialog
         open={deleting !== null}
         onOpenChange={(o) => {

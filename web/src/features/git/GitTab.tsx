@@ -5,6 +5,7 @@ import { QueryState } from "../../components/QueryState";
 import { Badge, type BadgeTone } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Card, CardContent, CardHeader } from "../../components/ui/card";
+import { DataTableRows, DataTableToolbar, NoMatch, SortTH, useDataTable } from "../../components/ui/data-table";
 import { Table, TBody, TD, TH, THead, TR } from "../../components/ui/table";
 import { formatRelative } from "../../lib/format";
 import { useCan } from "../auth/useMe";
@@ -16,8 +17,71 @@ import { SourceCard, SourceEditForm } from "./SourceCard";
 
 const buildTones: Record<string, BadgeTone> = { succeeded: "ok", failed: "danger", running: "accent", queued: "accent", cancelled: "neutral", superseded: "neutral" };
 
-function LatestBuilds({ source }: { source: GitSource }) {
+type SourceBuild = NonNullable<ReturnType<typeof useSourceBuilds>["data"]>[number];
+
+/** The latest builds of the source with sortable columns and a status filter. */
+function LatestBuildsTable({ list }: { list: SourceBuild[] }) {
   const path = useInstancePath();
+  const table = useDataTable(list, {
+    filters: [{ key: "status", label: "Status", value: (b) => b.status, kind: "chips" }],
+    sorts: {
+      number: { value: (b) => b.number, desc: true },
+      branch: (b) => b.branch,
+      status: (b) => b.status,
+      queued: { value: (b) => (b.queued_at ? Date.parse(b.queued_at) : null), desc: true },
+    },
+  });
+  return (
+    <>
+      {list.length > 3 && <DataTableToolbar table={table} label="Search builds" />}
+      {table.empty ? (
+        <NoMatch table={table} what="builds" />
+      ) : (
+        <Table>
+          <THead>
+            <TR>
+              <SortTH table={table} sortKey="number">#</SortTH>
+              <SortTH table={table} sortKey="branch">Branch</SortTH>
+              <TH>Commit</TH>
+              <SortTH table={table} sortKey="status">Status</SortTH>
+              <SortTH table={table} sortKey="queued">Queued</SortTH>
+              <TH className="w-10" />
+            </TR>
+          </THead>
+          <TBody>
+            <DataTableRows
+              table={table}
+              colSpan={6}
+              row={(b) => (
+                <TR key={b.id}>
+                  <TD>{b.number}</TD>
+                  <TD>
+                    <span className="font-mono text-[13px] break-all">{b.branch}</span>
+                  </TD>
+                  <TD>
+                    <span className="font-mono text-[13px]">{b.commit.sha.slice(0, 7)}</span> <span className="text-muted">{b.commit.subject}</span>
+                  </TD>
+                  <TD>
+                    <Badge tone={buildTones[b.status] ?? "neutral"}>{b.status}</Badge>
+                    {b.status === "failed" && b.stage && <span className="ml-1.5 text-[13px] text-muted">at {b.stage}</span>}
+                  </TD>
+                  <TD>{b.queued_at ? formatRelative(b.queued_at) : "–"}</TD>
+                  <TD>
+                    <Link to={path(`/builds/${b.id}`)} className="text-accent hover:underline" aria-label={`Open build ${b.number}`}>
+                      <ExternalLink className="size-4" aria-hidden />
+                    </Link>
+                  </TD>
+                </TR>
+              )}
+            />
+          </TBody>
+        </Table>
+      )}
+    </>
+  );
+}
+
+function LatestBuilds({ source }: { source: GitSource }) {
   const listPath = useListPath();
   const builds = useSourceBuilds(source.id);
   return (
@@ -29,41 +93,7 @@ function LatestBuilds({ source }: { source: GitSource }) {
             list.length === 0 ? (
               <p className="text-sm text-muted">No build yet.</p>
             ) : (
-              <Table>
-                <THead>
-                  <TR>
-                    <TH>#</TH>
-                    <TH>Branch</TH>
-                    <TH>Commit</TH>
-                    <TH>Status</TH>
-                    <TH>Queued</TH>
-                    <TH className="w-10" />
-                  </TR>
-                </THead>
-                <TBody>
-                  {list.map((b) => (
-                    <TR key={b.id}>
-                      <TD>{b.number}</TD>
-                      <TD>
-                        <span className="font-mono text-[13px] break-all">{b.branch}</span>
-                      </TD>
-                      <TD>
-                        <span className="font-mono text-[13px]">{b.commit.sha.slice(0, 7)}</span> <span className="text-muted">{b.commit.subject}</span>
-                      </TD>
-                      <TD>
-                        <Badge tone={buildTones[b.status] ?? "neutral"}>{b.status}</Badge>
-                        {b.status === "failed" && b.stage && <span className="ml-1.5 text-[13px] text-muted">at {b.stage}</span>}
-                      </TD>
-                      <TD>{b.queued_at ? formatRelative(b.queued_at) : "–"}</TD>
-                      <TD>
-                        <Link to={path(`/builds/${b.id}`)} className="text-accent hover:underline" aria-label={`Open build ${b.number}`}>
-                          <ExternalLink className="size-4" aria-hidden />
-                        </Link>
-                      </TD>
-                    </TR>
-                  ))}
-                </TBody>
-              </Table>
+              <LatestBuildsTable list={list} />
             )
           }
         </QueryState>

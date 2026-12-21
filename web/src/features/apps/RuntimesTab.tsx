@@ -9,6 +9,7 @@ import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Card, CardContent, CardHeader } from "../../components/ui/card";
 import { SkeletonRows } from "../../components/ui/skeleton";
+import { DataTableRows, DataTableToolbar, NoMatch, SortTH, useDataTable } from "../../components/ui/data-table";
 import { Table, TBody, TD, TH, THead, TR } from "../../components/ui/table";
 import { toast } from "../../components/ui/toast";
 import { formatDateTime, formatRelative } from "../../lib/format";
@@ -17,7 +18,9 @@ import { useCan } from "../auth/useMe";
 import { InstanceBanners } from "../fleet/InstanceBanners";
 import { InstanceProvider, useInstance, useInstancePath, type InstanceRef } from "../fleet/instance";
 import { useReadOnlyInstances } from "../fleet/listUtil";
-import { useLiveFleet, type Tagged } from "../fleet/lists";
+import { useLiveFleet, type ListInstance, type Tagged } from "../fleet/lists";
+import { instanceNames, instancesLabel } from "../fleet/fleetGroup";
+import { EditPerInstanceButton, InstancesCell, PerInstanceToggle, useFleetGrouping } from "../fleet/FleetGrouping";
 import { RunsOnField } from "../fleet/RunsOn";
 import { runtimesLiveKey, useDeleteRuntime, useInstallRuntime, useRuntimes, type AvailableRuntime, type Runtime } from "./api";
 import { formatBytes, runtimeLabel } from "./model";
@@ -111,12 +114,15 @@ function RowActions({ r, busy, readOnly, onInstall, onDelete }: { r: Row; busy: 
  */
 function InstalledTable({
   list,
+  instances = null,
   showInstance,
   readOnly,
   busy,
   install,
 }: {
   list: Row[];
+  /** The instances asked (All on a controller): the same version on several shows once with All instances or N of M. */
+  instances?: ListInstance[] | null;
   showInstance: boolean;
   readOnly: Set<string>;
   busy: (instance: InstanceRef) => boolean;
@@ -130,24 +136,56 @@ function InstalledTable({
       { kind: r.kind as Kind, version: r.version, instance: r._instance },
       { onSuccess: () => toast({ title: "Installing the runtime", description: `${runtimeLabel(r)} downloads in the background.` }) },
     );
+  const g = useFleetGrouping(list, (r) => `${key(r)}|${r.status}`, instances);
+  const versionSort = (r: Row) => `${r.kind}@${r.version.split(".").map((p) => p.padStart(6, "0")).join(".")}`;
+  const table = useDataTable(g.entries, {
+    search: (e) => [runtimeLabel(e.row), e.row.version, e.rows.flatMap((r) => r.used_by ?? []), showInstance ? instanceNames(e) : null],
+    filters: [
+      { key: "kind", label: "Runtime", value: (e) => e.row.kind, labelOf: (k) => (k === "node" ? "Node.js" : k === "php" ? "PHP" : k), kind: "chips" },
+      { key: "status", label: "Status", value: (e) => e.row.status },
+      { key: "use", label: "Use", value: (e) => (e.rows.some((r) => (r.used_by?.length ?? 0) > 0) ? "used" : "unused"), options: [{ value: "used", label: "Used by an app" }, { value: "unused", label: "Not used" }] },
+      ...(showInstance ? [g.instanceFilter] : []),
+    ],
+    sorts: {
+      runtime: { value: (e) => versionSort(e.row), desc: true },
+      instance: (e) => (e.all ? "" : instancesLabel(e, g.total)),
+      status: (e) => e.row.status,
+      size: { value: (e) => e.row.size_bytes, desc: true },
+      used: { value: (e) => e.rows.reduce((n, r) => n + (r.used_by?.length ?? 0), 0), desc: true },
+    },
+    groups: [{ key: "kind", label: "Group by runtime", value: (e) => (e.row.kind === "node" ? "Node.js" : "PHP") }, ...(showInstance ? [g.instanceGroup] : [])],
+  });
   return (
     <>
+      {(list.length > 5 || showInstance) && (
+        <DataTableToolbar table={table} label="Search runtimes" placeholder="Search version or app">
+          {showInstance && <PerInstanceToggle grouping={g} />}
+        </DataTableToolbar>
+      )}
+      {table.empty ? <NoMatch table={table} what="runtimes" /> : (
       <Table>
         <THead>
           <tr>
-            <TH>Runtime</TH>
-            {showInstance && <TH>Instance</TH>}
-            <TH>Status</TH>
-            <TH className="hidden sm:table-cell">Size</TH>
-            <TH className="hidden sm:table-cell">Used by</TH>
+            <SortTH table={table} sortKey="runtime">Runtime</SortTH>
+            {showInstance && <SortTH table={table} sortKey="instance">Instance</SortTH>}
+            <SortTH table={table} sortKey="status">Status</SortTH>
+            <SortTH table={table} sortKey="size" className="hidden sm:table-cell">Size</SortTH>
+            <SortTH table={table} sortKey="used" className="hidden sm:table-cell">Used by</SortTH>
             <TH>
               <span className="sr-only">Actions</span>
             </TH>
           </tr>
         </THead>
         <TBody>
-          {list.map((r) => (
-            <InstanceProvider key={`${r._instance ?? "local"}:${key(r)}`} value={r._instance}>
+          <DataTableRows
+            table={table}
+            colSpan={5 + (showInstance ? 1 : 0)}
+            row={(e) => {
+              const r = e.row;
+              const multi = e.rows.length > 1;
+              const usedBy = [...new Set(e.rows.flatMap((x) => (x.used_by ?? []).map((n) => (multi ? `${n} (${x._instanceName})` : n))))];
+              return (
+            <InstanceProvider key={multi ? `group:${e.key}` : `${r._instance ?? "local"}:${key(r)}`} value={r._instance}>
               <TR>
                 <TD>
                   <span className="block font-medium">{runtimeLabel(r)}</span>
@@ -159,7 +197,7 @@ function InstalledTable({
                 </TD>
                 {showInstance && (
                   <TD className="max-w-28 sm:max-w-40">
-                    <span className="block truncate text-[13px]">{r._instanceName}</span>
+                    <InstancesCell entry={e} total={g.total} />
                   </TD>
                 )}
                 <TD className="max-w-72">
@@ -168,27 +206,30 @@ function InstalledTable({
                   {r.status === "wrong_arch" && <span className="mt-1 block text-xs text-muted">Installed for {r.arch}: install it again for this machine.</span>}
                   {/* Narrow screens have no "Used by" column. */}
                   <span className="mt-1 block sm:hidden">
-                    <UsedBy names={r.used_by ?? []} />
+                    <UsedBy names={usedBy} />
                   </span>
                 </TD>
                 <TD className="hidden text-[13px] whitespace-nowrap tabular-nums sm:table-cell">{r.size_bytes > 0 ? formatBytes(r.size_bytes) : "–"}</TD>
                 <TD className="hidden max-w-48 sm:table-cell">
-                  <UsedBy names={r.used_by ?? []} />
+                  <UsedBy names={usedBy} />
                 </TD>
                 <TD className="text-right whitespace-nowrap">
-                  <RowActions
+                  {multi ? <EditPerInstanceButton grouping={g} name={runtimeLabel(r)} /> : <RowActions
                     r={r}
                     busy={busy(r._instance)}
                     readOnly={readOnly.has(r._instance ?? "local")}
                     onInstall={() => again(r)}
                     onDelete={() => setDeleting(r)}
-                  />
+                  />}
                 </TD>
               </TR>
             </InstanceProvider>
-          ))}
+              );
+            }}
+          />
         </TBody>
       </Table>
+      )}
       <ConfirmDialog
         open={deleting !== null}
         onOpenChange={(o) => {
@@ -423,7 +464,7 @@ export function AllRuntimesTab() {
           ) : rows.length === 0 ? (
             <p className="text-sm text-muted">No runtime is installed yet. Install a Node.js or PHP version below, then create an app.</p>
           ) : (
-            <InstalledTable list={rows} showInstance readOnly={readOnly} busy={busy} install={install} />
+            <InstalledTable list={rows} instances={live.instances} showInstance readOnly={readOnly} busy={busy} install={install} />
           )}
         </CardContent>
       </Card>

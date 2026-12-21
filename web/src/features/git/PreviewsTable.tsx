@@ -2,6 +2,7 @@ import { ExternalLink, Rocket, Trash2 } from "lucide-react";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
 import { Badge, type BadgeTone } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
+import { DataTableRows, DataTableToolbar, NoMatch, SortTH, useDataTable } from "../../components/ui/data-table";
 import { Table, TBody, TD, TH, THead, TR } from "../../components/ui/table";
 import { toast } from "../../components/ui/toast";
 import { formatRelative } from "../../lib/format";
@@ -46,19 +47,31 @@ export function PreviewsTable({
   const activateApp = useActivateAppVersion();
   const promote = kind === "site" ? activateSite : activateApp;
   const canPromote = can(`${familyOf(kind)}:deploy`, kind, targetId);
+  const table = useDataTable(previews, {
+    search: (p) => [p.branch, p.urls ?? [], p.status],
+    filters: [{ key: "status", label: "Status", value: (p) => p.status || null, kind: "chips" }],
+    sorts: { branch: (p) => p.branch, status: (p) => p.status, updated: { value: (p) => (p.updated_at ? Date.parse(p.updated_at) : null), desc: true } },
+    initial: { sort: { key: "updated", dir: "desc" } },
+  });
   return (
+    <>
+    {previews.length > 3 && <DataTableToolbar table={table} label="Search previews" placeholder="Search branch or address" />}
+    {table.empty ? <NoMatch table={table} what="previews" /> : (
     <Table>
       <THead>
         <TR>
-          <TH>Branch</TH>
+          <SortTH table={table} sortKey="branch">Branch</SortTH>
           <TH>Address</TH>
-          <TH>Status</TH>
-          <TH>Updated</TH>
+          <SortTH table={table} sortKey="status">Status</SortTH>
+          <SortTH table={table} sortKey="updated">Updated</SortTH>
           <TH className="w-12" />
         </TR>
       </THead>
       <TBody>
-        {previews.map((p) => (
+        <DataTableRows
+          table={table}
+          colSpan={5}
+          row={(p) => (
           <TR key={p.slug}>
             <TD>
               <span className="font-mono text-[13px] break-all">
@@ -162,8 +175,11 @@ export function PreviewsTable({
               </div>
             </TD>
           </TR>
-        ))}
+          )}
+        />
       </TBody>
     </Table>
+    )}
+    </>
   );
 }
