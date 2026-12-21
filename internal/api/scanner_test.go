@@ -118,7 +118,7 @@ func TestScannerRulesOps(t *testing.T) {
 		return decode(t, rec)
 	}
 	m := do("GET", "/api/v1/scanner/rules", "", 200)
-	if rules := m["rules"].([]any); len(rules) != 6 || m["source"] != "local" {
+	if rules := m["rules"].([]any); len(rules) != 8 || m["source"] != "local" { // F6 Task 18: + request_rate, rate_limit
 		t.Fatalf("rules %v", m)
 	}
 	if m := do("PUT", "/api/v1/scanner/rules/overrides", `{"off":["default_server"]}`, 409); m["code"] != "fleet_not_managed" {

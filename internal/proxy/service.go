@@ -127,6 +127,7 @@ type Service struct {
 	listening map[string]bool // stream listens ("tcp/53") of the last config that was activated; guarded by mu
 	onApplied func(hosts.State)
 	ev        events.Publisher
+	limits    nginx.Limits // the global DoS defaults every render uses (SetLimits); guarded by mu
 	// fleet hooks (fleet.go)
 	fleetMu       sync.RWMutex
 	managed       func(ctx context.Context, kind, id string) bool
@@ -219,7 +220,7 @@ func (s *Service) runMany(ctx context.Context, a Actor, dryRun bool, fn func(tx 
 	}
 	var stateBefore hosts.State
 	if a.HideSnippets {
-		if stateBefore, err = s.repo.LoadState(ctx, tx); err != nil {
+		if stateBefore, err = s.loadState(ctx, tx); err != nil {
 			return "", err
 		}
 	}
@@ -230,7 +231,7 @@ func (s *Service) runMany(ctx context.Context, a Actor, dryRun bool, fn func(tx 
 	if err != nil {
 		return "", err
 	}
-	st, err := s.repo.LoadState(ctx, tx)
+	st, err := s.loadState(ctx, tx)
 	if err != nil {
 		return "", err
 	}
@@ -298,12 +299,73 @@ func (s *Service) record(ctx context.Context, a Actor, ch change) {
 	}
 }
 
+// loadState loads the stored state with the global DoS defaults. Callers hold s.mu.
+func (s *Service) loadState(ctx context.Context, q hosts.DBTX) (hosts.State, error) {
+	st, err := s.repo.LoadState(ctx, q)
+	st.Limits = s.limits
+	return st, err
+}
+
+// InitLimits sets the global DoS defaults without rendering: at start-up, before the first Apply.
+func (s *Service) InitLimits(l nginx.Limits) {
+	s.mu.Lock()
+	s.limits = l
+	s.mu.Unlock()
+}
+
+// Limits returns the global DoS defaults in use.
+func (s *Service) Limits() nginx.Limits {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.limits
+}
+
+// SetLimits sets the global DoS defaults (the scanner rule request_rate) and, when they changed, renders the stored
+// state with them, tests it with nginx -t and activates it (nothing is audited: the settings change is). When the
+// render or the test fails, the old defaults and the old config stay and the error is returned (nginx.reload_failed is
+// raised like for Apply).
+func (s *Service) SetLimits(ctx context.Context, l nginx.Limits) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.limits == l {
+		return nil
+	}
+	old := s.limits
+	s.limits = l
+	st, err := s.loadState(ctx, s.s.DB)
+	if err != nil {
+		s.limits = old
+		return err
+	}
+	p, err := s.ap.Prepare(ctx, st)
+	if err != nil {
+		s.limits = old
+		if ctx.Err() == nil {
+			stage := "config_test"
+			if _, ok := errors.AsType[*nginx.RenderError](err); ok {
+				stage = "render"
+			}
+			s.reloadFailed("limits", stage, nil)
+		}
+		return err
+	}
+	if err := p.Activate(); err != nil {
+		p.Discard()
+		if ctx.Err() == nil {
+			s.reloadFailed("limits", "reload", nil)
+		}
+		return fmt.Errorf("%w: %w", ErrActivateFailed, err)
+	}
+	s.ev.Resolve(events.NginxReloadFailed, "nginx")
+	return nil
+}
+
 // Apply renders the stored state and activates it (startup, after a Cloudflare refresh).
 func (s *Service) Apply(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	st, err := s.repo.LoadState(ctx, s.s.DB)
+	st, err := s.loadState(ctx, s.s.DB)
 	if err != nil {
 		return err
 	}
@@ -338,7 +400,7 @@ func (s *Service) Apply(ctx context.Context) error {
 func (s *Service) TestCertificate(ctx context.Context, id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	st, err := s.repo.LoadState(ctx, s.s.DB)
+	st, err := s.loadState(ctx, s.s.DB)
 	if err != nil {
 		return err
 	}
@@ -506,7 +568,7 @@ func (s *Service) GuardSites(ctx context.Context, fn func(ctx context.Context, t
 		return err
 	}
 	defer func() { _ = tx.Rollback() }() // no-op after Commit
-	st, err := s.repo.LoadState(ctx, tx)
+	st, err := s.loadState(ctx, tx)
 	if err != nil {
 		return err
 	}
@@ -548,14 +610,14 @@ func (s *Service) ChangeApps(ctx context.Context, action string, fn func(ctx con
 		return err
 	}
 	defer func() { _ = tx.Rollback() }() // no-op after Commit
-	st, err := s.repo.LoadState(ctx, tx)
+	st, err := s.loadState(ctx, tx)
 	if err != nil {
 		return err
 	}
 	if err := fn(ctx, tx, st); err != nil {
 		return err
 	}
-	if st, err = s.repo.LoadState(ctx, tx); err != nil {
+	if st, err = s.loadState(ctx, tx); err != nil {
 		return err
 	}
 	var appHosts []string
@@ -601,14 +663,14 @@ func (s *Service) PlanApps(ctx context.Context, fn func(ctx context.Context, tx 
 		return "", err
 	}
 	defer func() { _ = tx.Rollback() }()
-	before, err := s.repo.LoadState(ctx, tx)
+	before, err := s.loadState(ctx, tx)
 	if err != nil {
 		return "", err
 	}
 	if err := fn(ctx, tx, before); err != nil {
 		return "", err
 	}
-	st, err := s.repo.LoadState(ctx, tx)
+	st, err := s.loadState(ctx, tx)
 	if err != nil {
 		return "", err
 	}

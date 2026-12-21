@@ -687,6 +687,9 @@ func (p *planner) host(dh Host) {
 	if dh.CrowdSecAppSec != nil {
 		h.CrowdSecAppSec = *dh.CrowdSecAppSec
 	}
+	if dh.Limits != nil {
+		h.Limits = dh.Limits.model()
+	}
 	later := false // the host uses a site or app this import creates
 	if ds := dh.Site; ds != nil {
 		id, pending := p.target(it, KindSite, ds.Site)
@@ -760,6 +763,9 @@ func (p *planner) host(dh Host) {
 		}
 		if dh.CrowdSecAppSec == nil {
 			h.CrowdSecAppSec = old.CrowdSecAppSec
+		}
+		if dh.Limits == nil {
+			h.Limits = old.Limits
 		}
 	}
 	p.conflicts(it, h, old.ID)

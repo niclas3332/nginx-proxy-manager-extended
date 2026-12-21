@@ -1853,6 +1853,29 @@ Blocks are stored in the configuration database and survive a restart: at start 
 
 If the block directory cannot be created at start, npme logs `scanner: blocks are not applied (check NPME_RUN_DIR)` and nginx cannot read the marker files. If npme starts but the directory is not readable for nginx, nginx logs a `[crit] ... stat() "<NPME_RUN_DIR>/blocks/<address>" failed` line for every request and blocks do not work. Request error lines go to the error log socket and not to `docker logs`, so look for the npme line first; the nginx lines only raise `npme_error_log_lines_total{result="ignored"}`. Check that `NPME_RUN_DIR` is writable for the `npme` user.
 
+### Request limits (DoS protection)
+
+nginx limits how fast one address may send requests, so a single client cannot flood a host. The global defaults are the scanner rule `request_rate` (`PUT /api/v1/settings/scanner`, field `request_rate`; in a [fleet](#fleet-multiple-instances) part of the shared blocking rules, with local overrides like the other rules):
+
+| Setting | Default | Range |
+|---|---|---|
+| `request_rate.enabled` | on | off: only the own values of hosts apply, the total is off |
+| `request_rate.rate` (requests per second per address and host) | 50 | 1 to 10000 |
+| `request_rate.burst` (requests above the rate an address may send at once) | 1000 | 0 to 100000 |
+| `request_rate.upstream_concurrency` (concurrent requests to the upstream of each proxy and app host) | 0 (off) | 0 or 1 to 10000 |
+| `request_rate.conn_per_address` (concurrent connections per address and host) | 0 (off) | 0 or 1 to 10000 |
+| `request_rate.total` (`enabled`, `rate`, `burst`: requests per second per address across every limited host) | off, 200, 2000 | rate 1 to 10000, burst 0 to 100000 |
+| `rate_limit.enabled` (block an address that keeps hitting the limit) | on | |
+| `rate_limit.threshold` (answers 429 to one address within one minute) | 500 | 50 to 100000 |
+
+Each proxy, site and app host has the field `limits` with `rate`, `upstream_concurrency` (proxy and app hosts only) and `conn_per_address`. Each one is `{"mode": "inherit"}` (default: the global value), `{"mode": "off"}` (no limit) or `{"mode": "own", "value": N}` (the rate also takes `burst`). The total has no per-host setting. All rates in use (the global rate and the own rates of the hosts) may be at most 16 different values; a 17th answers 422 `invalid_input` ("Too many different request rates").
+
+Above the rate plus the burst nginx answers **429** with `Retry-After: 1`; above a connection limit it answers **503**. The upstream limit applies only to requests that go to the upstream (not to ACME challenges, the deploy endpoint or git webhooks). The access log names the limit in the field `blk` (`rate` or `conn`), and the Blocked IPs rules (`GET /api/v1/scanner/rules`, field `limits`) count the limited requests per host for 24 hours (in memory).
+
+An address that gets `rate_limit.threshold` answers 429 within one minute is blocked like a scanner (reason `rule:rate_limit`, with escalation). Answers 503 of a connection limit never lead to a block: they protect the upstream, and an innocent client can hit them while the app is slow.
+
+Not limited: every address of [What is never blocked](#what-is-never-blocked) (npme writes them to `<NPME_RUN_DIR>/ratelimit-exempt.conf`, within about 10 seconds of a change), the admin host, status pages, TCP/UDP streams and the HTTPS default server. The plain-HTTP default server uses the global rate and the total. A change of the global values re-renders the nginx config (an nginx test and a reload); if nginx rejects it, the old limits stay and `nginx.reload_failed` is raised. Like HSTS, a location-level `add_header` in a snippet drops the `Retry-After` header of that location.
+
 ### Event and privacy
 
 Automatic blocks are reported in one aggregated event, not one per address:

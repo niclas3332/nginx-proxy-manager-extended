@@ -1,0 +1,61 @@
+{{define "limits"}}
+{{- with .Limits}}
+
+    # DoS protection: requests per second per address and host (one zone per rate), the instance-wide total per address
+    # and the connection limits. Addresses of the never-block set ($npme_rl_exempt) get an empty key: never limited.
+{{- if .ExemptFile}}
+    include {{.ExemptFile}};
+{{- else}}
+    geo $npme_rl_exempt { default 0; }
+{{- end}}
+    map $npme_rl_exempt $npme_rl_addr { 1 ""; default $binary_remote_addr; }
+    map $npme_rl_exempt $npme_rl_key { 1 ""; default "$binary_remote_addr$npme_hid"; }
+{{- range .Zones}}
+    limit_req_zone $npme_rl_key zone={{.Name}}:20m rate={{.Rate}}r/s;
+{{- end}}
+{{- if .TotalRate}}
+    limit_req_zone $npme_rl_addr zone=npme_rl_total:20m rate={{.TotalRate}}r/s;
+{{- end}}
+{{- if .ConnAddr}}
+    limit_conn_zone $npme_rl_key zone=npme_conn_addr:20m;
+{{- end}}
+{{- if .ConnHost}}
+    limit_conn_zone $npme_hid zone=npme_conn_host:1m;
+{{- end}}
+    limit_req_status 429;
+    limit_conn_status 503;
+    limit_req_log_level warn;
+    limit_conn_log_level warn;
+    # the access log field blk: rate (429 of a request rate) or conn (503 of a connection limit)
+    map "$limit_req_status:$limit_conn_status" $npme_limited { ~^REJECTED: rate; ~:REJECTED$ conn; default ""; }
+    map $limit_req_status $npme_retry_after { REJECTED 1; default ""; }
+{{- else}}
+
+    # no limit in use: the access log field blk carries only the block checks
+    map "" $npme_limited { default ""; }
+{{- end}}
+{{- end}}
+
+{{define "limitsrv"}}
+{{- if .RateZone}}
+    limit_req zone={{.RateZone}}{{if .RateBurst}} burst={{.RateBurst}} nodelay{{end}};
+{{- end}}
+{{- if .Total}}
+    limit_req zone=npme_rl_total{{if .TotalBurst}} burst={{.TotalBurst}} nodelay{{end}};
+{{- end}}
+{{- if .Limited}}
+    add_header Retry-After $npme_retry_after always;
+{{- end}}
+{{- if .ConnAddr}}
+    limit_conn npme_conn_addr {{.ConnAddr}};
+{{- end}}
+{{- end}}
+
+{{define "upstreamconn"}}
+{{- if .UpstreamConn}}
+        limit_conn npme_conn_host {{.UpstreamConn}};
+{{- if .ConnAddr}}
+        limit_conn npme_conn_addr {{.ConnAddr}};
+{{- end}}
+{{- end}}
+{{- end}}

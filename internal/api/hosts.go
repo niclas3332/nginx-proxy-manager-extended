@@ -81,6 +81,20 @@ type tlsBody struct {
 	HSTSSubdomains bool `json:"hsts_subdomains" required:"false" doc:"Add includeSubDomains to HSTS. Needs hsts."`
 }
 
+// hostLimitBody is one DoS limit of a host.
+type hostLimitBody struct {
+	Mode  string `json:"mode,omitempty" enum:"inherit,off,own" doc:"inherit (default): the global default of the rule request_rate (get-scanner-rules); off: no limit; own: value (and burst)"`
+	Value int    `json:"value,omitempty" minimum:"0" maximum:"10000" doc:"Only with mode own: requests per second (rate) or connections (upstream_concurrency, conn_per_address), 1..10000"`
+	Burst int    `json:"burst,omitempty" minimum:"0" maximum:"100000" doc:"Only with mode own of the rate: requests above the rate an address may send at once (0..100000)"`
+}
+
+// hostLimitsBody are the DoS limits of a host (proxy, site and app hosts).
+type hostLimitsBody struct {
+	Rate                *hostLimitBody `json:"rate,omitempty" doc:"Requests per second per address on this host (nginx answers 429 with Retry-After: 1 above the rate plus the burst). Omitted: inherit."`
+	UpstreamConcurrency *hostLimitBody `json:"upstream_concurrency,omitempty" doc:"Concurrent requests to the upstream of this host (proxy and app hosts; nginx answers 503 above it; not ACME, deploy and git webhook requests). Omitted: inherit."`
+	ConnPerAddress      *hostLimitBody `json:"conn_per_address,omitempty" doc:"Concurrent connections per address on this host (nginx answers 503 above it). Omitted: inherit."`
+}
+
 // HostFields are the fields of a host that a client can write.
 type HostFields struct {
 	Name         string        `json:"name" minLength:"1" example:"Shop"`
@@ -98,11 +112,12 @@ type HostFields struct {
 	TLS           tlsBody     `json:"tls,omitempty" doc:"Not allowed for stream hosts"`
 	Network       networkBody `json:"network"`
 	// ProxyProfileIDs: omitted or null means all enabled profiles; an empty list means none.
-	ProxyProfileIDs []string `json:"proxy_profile_ids,omitempty" nullable:"true" doc:"Omitted or null: all enabled proxy profiles. Empty list: none."`
-	Privacy         string   `json:"privacy,omitempty" doc:"Analytics privacy level: \"\" (use the global setting), full, anonymize_after, anonymous, no_ip or off. Stream hosts: only \"\"."`
-	SecurityHeaders string   `json:"security_headers,omitempty" enum:"none,basic,strict" doc:"Security headers nginx adds to every response (replacing the upstream's own). none (default); basic: X-Content-Type-Options nosniff, X-Frame-Options SAMEORIGIN, Referrer-Policy strict-origin-when-cross-origin; strict: X-Content-Type-Options nosniff, X-Frame-Options DENY, Referrer-Policy no-referrer, Permissions-Policy (camera, microphone, geolocation, payment, usb off), Cross-Origin-Opener-Policy same-origin, X-Permitted-Cross-Domain-Policies none. No Content-Security-Policy (add one with a snippet). Kinds proxy, site and app. Update: omitted means none."`
-	DeployEndpoint  bool     `json:"deploy_endpoint" required:"false" doc:"Accept deploys at https://<domain>/api/deploy (POST, Bearer token with sites:deploy or apps:deploy, HTTPS only) and git webhooks at https://<domain>/api/hooks/git/<webhook id> (POST, HTTPS only). Kinds proxy, site, app and dead; needs certificate_id; not allowed on a preview host."`
-	CrowdSecAppSec  bool     `json:"crowdsec_appsec,omitempty" doc:"Check every request with the CrowdSec AppSec component first (method, URI and headers; never the body): AppSec rejects → 403; AppSec unreachable, an error or no answer within 500 ms → allowed (fail open). The AppSec URL is set in the CrowdSec settings. Kinds proxy, site and app; not with an access list that is satisfied by any rule (satisfy any). Update: omitted means off."`
+	ProxyProfileIDs []string        `json:"proxy_profile_ids,omitempty" nullable:"true" doc:"Omitted or null: all enabled proxy profiles. Empty list: none."`
+	Privacy         string          `json:"privacy,omitempty" doc:"Analytics privacy level: \"\" (use the global setting), full, anonymize_after, anonymous, no_ip or off. Stream hosts: only \"\"."`
+	SecurityHeaders string          `json:"security_headers,omitempty" enum:"none,basic,strict" doc:"Security headers nginx adds to every response (replacing the upstream's own). none (default); basic: X-Content-Type-Options nosniff, X-Frame-Options SAMEORIGIN, Referrer-Policy strict-origin-when-cross-origin; strict: X-Content-Type-Options nosniff, X-Frame-Options DENY, Referrer-Policy no-referrer, Permissions-Policy (camera, microphone, geolocation, payment, usb off), Cross-Origin-Opener-Policy same-origin, X-Permitted-Cross-Domain-Policies none. No Content-Security-Policy (add one with a snippet). Kinds proxy, site and app. Update: omitted means none."`
+	DeployEndpoint  bool            `json:"deploy_endpoint" required:"false" doc:"Accept deploys at https://<domain>/api/deploy (POST, Bearer token with sites:deploy or apps:deploy, HTTPS only) and git webhooks at https://<domain>/api/hooks/git/<webhook id> (POST, HTTPS only). Kinds proxy, site, app and dead; needs certificate_id; not allowed on a preview host."`
+	CrowdSecAppSec  bool            `json:"crowdsec_appsec,omitempty" doc:"Check every request with the CrowdSec AppSec component first (method, URI and headers; never the body): AppSec rejects → 403; AppSec unreachable, an error or no answer within 500 ms → allowed (fail open). The AppSec URL is set in the CrowdSec settings. Kinds proxy, site and app; not with an access list that is satisfied by any rule (satisfy any). Update: omitted means off."`
+	Limits          *hostLimitsBody `json:"limits,omitempty" doc:"DoS limits of the host (kinds proxy, site and app; upstream_concurrency not on site hosts): each one inherits the global default of the scanner rule request_rate, is off, or has an own value. Addresses that are never blocked (loopback, trusted proxies, allow list, fleet, private while never_block_private) are never limited. More than 16 different request rates in the whole config → 422 invalid_input. Update: omitted means inherit."`
 }
 
 // hostInputBody is the body of create and update. ID and timestamps are not writable.
@@ -186,6 +201,7 @@ func hostModel(b hostInputBody, enabled bool) hosts.Host {
 		SecurityHeaders: securityHeadersModel(b.SecurityHeaders),
 		DeployEndpoint:  b.DeployEndpoint,
 		CrowdSecAppSec:  b.CrowdSecAppSec,
+		Limits:          hostLimitsModel(b.Limits),
 	}
 	if st := b.Site; st != nil {
 		h.Site = &hosts.SiteConfig{SiteID: st.SiteID, SPA: st.SPA, CacheAssets: st.CacheAssets == nil || *st.CacheAssets, Previews: st.Previews}
@@ -211,6 +227,44 @@ func hostModel(b hostInputBody, enabled bool) hosts.Host {
 		h.Stream = &hosts.StreamConfig{Port: s.Port, Protocol: s.Protocol, Host: s.ForwardHost, ForwardPort: s.ForwardPort}
 	}
 	return h
+}
+
+// hostLimitsModel maps the REST limits to the stored ones: omitted or inherit is "".
+func hostLimitsModel(b *hostLimitsBody) hosts.HostLimits {
+	if b == nil {
+		return hosts.HostLimits{}
+	}
+	one := func(l *hostLimitBody) hosts.LimitSetting {
+		if l == nil {
+			return hosts.LimitSetting{}
+		}
+		s := hosts.LimitSetting{Mode: l.Mode, Value: l.Value, Burst: l.Burst}
+		if s.Mode == hosts.LimitInherit {
+			s.Mode = ""
+		}
+		return s
+	}
+	return hosts.HostLimits{Rate: one(b.Rate), UpstreamConcurrency: one(b.UpstreamConcurrency), ConnPerAddress: one(b.ConnPerAddress)}
+}
+
+// hostLimitsResponse returns the limits of a proxy, site or app host with every mode named (nil for other kinds);
+// a site host has no upstream_concurrency.
+func hostLimitsResponse(h hosts.Host) *hostLimitsBody {
+	if h.Kind != hosts.KindProxy && h.Kind != hosts.KindSite && h.Kind != hosts.KindApp {
+		return nil
+	}
+	one := func(s hosts.LimitSetting) *hostLimitBody {
+		b := &hostLimitBody{Mode: s.Mode, Value: s.Value, Burst: s.Burst}
+		if s.IsInherit() {
+			b.Mode = hosts.LimitInherit
+		}
+		return b
+	}
+	b := &hostLimitsBody{Rate: one(h.Limits.Rate), ConnPerAddress: one(h.Limits.ConnPerAddress)}
+	if h.Kind != hosts.KindSite {
+		b.UpstreamConcurrency = one(h.Limits.UpstreamConcurrency)
+	}
+	return b
 }
 
 // securityHeadersModel maps the REST preset to the stored one: none (or omitted) is "".
@@ -256,6 +310,7 @@ func hostResponse(p authz.Principal, h hosts.Host) hostBody {
 			SecurityHeaders: securityHeadersBody(h.SecurityHeaders),
 			DeployEndpoint:  h.DeployEndpoint,
 			CrowdSecAppSec:  h.CrowdSecAppSec,
+			Limits:          hostLimitsResponse(h),
 		},
 	}
 	if st := h.Site; st != nil {

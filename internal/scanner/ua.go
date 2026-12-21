@@ -83,6 +83,7 @@ func (s *Service) SetOnUserAgents(fn func(patterns []string)) {
 func (s *Service) storeLocked(c *config) {
 	s.cfg.Store(c)
 	s.pushUALocked()
+	s.pushLimitsLocked()
 	if s.watcher != nil { // Set never blocks; a new name is resolved within a second and rebuilds the config then
 		s.watcher.Set(WatchLocal, c.set.AllowHosts)
 		s.watcher.Set(WatchShared, s.sharedHosts)

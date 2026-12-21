@@ -2,6 +2,7 @@
 {{- template "previewmaps" .}}
 server {
     set $npme_blk "";
+    set $npme_hid "{{.HID}}";
 {{- range .Listens}}
     listen {{.}};
 {{- end}}
@@ -34,6 +35,7 @@ server {
 
     location / {
 {{- template "previewgate" .}}
+{{- template "upstreamconn" .}}
         try_files $uri $uri/ /index.php$is_args$args;
     }
 
@@ -41,6 +43,7 @@ server {
     location ~ \.php$ {
 {{- template "previewgate" .}}
         if (!-f {{.Marker}}) { return 503; }
+{{- template "upstreamconn" .}}
         try_files $uri =404;
         fastcgi_pass {{.Target}};
         fastcgi_param QUERY_STRING $query_string;
@@ -85,6 +88,7 @@ server {
     location / {
 {{- template "previewgate" .}}
         if (!-f {{.Marker}}) { return 503; }
+{{- template "upstreamconn" .}}
         proxy_pass http://{{.Target}};
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;

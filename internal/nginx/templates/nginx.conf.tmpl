@@ -50,7 +50,7 @@ http {
     variables_hash_max_size 4096;
     server_names_hash_bucket_size 512;
     large_client_header_buffers 4 32k;
-    log_format npme_json escape=json '{"msec":"$msec","host_id":"$npme_host","host":"$host","method":"$request_method","uri":"$request_uri","status":"$status","proto":"$server_protocol","bytes_sent":"$bytes_sent","request_length":"$request_length","request_time":"$request_time","upstream_time":"$upstream_response_time","upstream_addr":"$upstream_addr","upstream_status":"$upstream_status","remote_addr":"$remote_addr","realip_remote_addr":"$realip_remote_addr","ua":"$http_user_agent","referer":"$http_referer","tls":"$ssl_protocol","cache":"$upstream_cache_status","request_id":"$request_id","pid":"$pid","connection":"$connection","cf_ray":"$http_cf_ray","cf_country":"$http_cf_ipcountry","trusted_proxy":"$npme_trusted_proxy","ctype":"$sent_http_content_type","fwd":"$npme_fwd","fwd_ip":"$npme_fwd_ip","blk":"$npme_blk","uab":"$npme_ua_hit"}';
+    log_format npme_json escape=json '{"msec":"$msec","host_id":"$npme_host","host":"$host","method":"$request_method","uri":"$request_uri","status":"$status","proto":"$server_protocol","bytes_sent":"$bytes_sent","request_length":"$request_length","request_time":"$request_time","upstream_time":"$upstream_response_time","upstream_addr":"$upstream_addr","upstream_status":"$upstream_status","remote_addr":"$remote_addr","realip_remote_addr":"$realip_remote_addr","ua":"$http_user_agent","referer":"$http_referer","tls":"$ssl_protocol","cache":"$upstream_cache_status","request_id":"$request_id","pid":"$pid","connection":"$connection","cf_ray":"$http_cf_ray","cf_country":"$http_cf_ipcountry","trusted_proxy":"$npme_trusted_proxy","ctype":"$sent_http_content_type","fwd":"$npme_fwd","fwd_ip":"$npme_fwd_ip","blk":"$npme_blk$npme_limited","uab":"$npme_ua_hit"}';
 {{- if .AccessLogSocket}}
     access_log syslog:server=unix:{{.AccessLogSocket}},nohostname,tag=npme npme_json;
 {{- else}}
@@ -150,9 +150,11 @@ http {
     # no user-agent check: the access log field uab stays empty
     map "" $npme_ua_hit { default ""; }
 {{- end}}
+{{- template "limits" .}}
 
     server {
         set $npme_blk "";
+        set $npme_hid default;
         listen {{.HTTPPort}} default_server;
 {{- if .IPv6}}
         listen [::]:{{.HTTPPort}} default_server;
@@ -183,6 +185,17 @@ http {
             return 444;
         }
 {{- end}}
+{{- with .DefaultLimits}}
+{{- if .RateZone}}
+        limit_req zone={{.RateZone}}{{if .RateBurst}} burst={{.RateBurst}} nodelay{{end}};
+{{- end}}
+{{- if .Total}}
+        limit_req zone=npme_rl_total{{if .TotalBurst}} burst={{.TotalBurst}} nodelay{{end}};
+{{- end}}
+{{- if .Limited}}
+        add_header Retry-After $npme_retry_after always;
+{{- end}}
+{{- end}}
 {{template "acme" .}}
 
         location / {
@@ -192,6 +205,7 @@ http {
 
     server {
         set $npme_blk "";
+        set $npme_hid default;
         listen {{.HTTPSPort}} ssl default_server;
 {{- if .IPv6}}
         listen [::]:{{.HTTPSPort}} ssl default_server;
@@ -217,6 +231,7 @@ http {
     # connection. A QUIC handshake for these names is rejected, so the browser uses TCP.
     server {
         set $npme_blk "";
+        set $npme_hid default;
         listen {{.HTTPSPort}} quic;
 {{- if .IPv6}}
         listen [::]:{{.HTTPSPort}} quic;

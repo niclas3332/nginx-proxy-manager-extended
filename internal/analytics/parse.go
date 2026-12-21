@@ -43,7 +43,8 @@ type Line struct {
 	// entry); empty without Fwd. Raw header text: Normalize keeps it only when it is an IP address.
 	FwdIP string `json:"fwd_ip"`
 	// Blk names the nginx block check that refused the request with 444: "scanner", "crowdsec" or "ua" (a blocked user
-	// agent); empty otherwise. Lines without it parse as before.
+	// agent), or the DoS limit that refused it: "rate" (429 of a request rate) or "conn" (503 of a connection limit);
+	// empty otherwise. Lines without it parse as before.
 	Blk string `json:"blk"`
 	// UAB is the blocked user-agent pattern that matched (with Blk "ua"); empty otherwise.
 	UAB string `json:"uab"`

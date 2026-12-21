@@ -52,7 +52,55 @@ type Settings struct {
 	NoUserAgent ToggleRule `json:"no_user_agent"`
 	// UserAgents refuses requests of known scanner user agents (nginx answers 444) and scores them.
 	UserAgents UARule `json:"user_agents"`
+	// RequestRate are nginx's DoS limits (rule request_rate): the global defaults of every proxy, site and app host.
+	RequestRate RateRule `json:"request_rate"`
+	// RateLimitBan blocks an address that keeps hitting the request rate (rule rate_limit).
+	RateLimitBan RateBanRule `json:"rate_limit"`
 }
+
+// RateRule is the request rate rule: Rate requests per second per address and host with Burst (Enabled), and the
+// defaults of the host limits UpstreamConcurrency (concurrent requests to a host's upstream) and ConnPerAddress
+// (connections per address and host), 0 = off. Total is the instance-wide rate per address across every limited host.
+// A host can inherit, turn off or replace each of them (hosts.HostLimits); the total has no per-host setting.
+type RateRule struct {
+	Enabled             bool      `json:"enabled"`
+	Rate                int       `json:"rate"`
+	Burst               int       `json:"burst"`
+	UpstreamConcurrency int       `json:"upstream_concurrency"`
+	ConnPerAddress      int       `json:"conn_per_address"`
+	Total               TotalRule `json:"total"`
+}
+
+// TotalRule is the instance-wide request rate per address (off by default).
+type TotalRule struct {
+	Enabled bool `json:"enabled"`
+	Rate    int  `json:"rate"`
+	Burst   int  `json:"burst"`
+}
+
+// RateBanRule is the flood ban: Threshold answers 429 of the request rate to one address within one minute block it.
+type RateBanRule struct {
+	Enabled   bool `json:"enabled"`
+	Threshold int  `json:"threshold"`
+}
+
+// Limits returns the global DoS defaults nginx renders: nothing while the rule is off (own host values still apply).
+func (r RateRule) Limits() hosts.GlobalLimits {
+	if !r.Enabled {
+		return hosts.GlobalLimits{}
+	}
+	l := hosts.GlobalLimits{Enabled: true, Rate: r.Rate, Burst: r.Burst, UpstreamConcurrency: r.UpstreamConcurrency, ConnPerAddress: r.ConnPerAddress}
+	if r.Total.Enabled {
+		l.Total, l.TotalRate, l.TotalBurst = true, r.Total.Rate, r.Total.Burst
+	}
+	return l
+}
+
+// DefaultRateRule and DefaultRateBanRule are the defaults of the rules request_rate and rate_limit.
+var (
+	DefaultRateRule    = RateRule{Enabled: true, Rate: 50, Burst: 1000, Total: TotalRule{Rate: 200, Burst: 2000}}
+	DefaultRateBanRule = RateBanRule{Enabled: true, Threshold: 500}
+)
 
 // HostSweepRule is the host sweep rule: Hosts different hosts of one address inside WindowMinutes block it.
 type HostSweepRule struct {
@@ -97,6 +145,8 @@ func DefaultSettings() Settings {
 		DefaultServer:   ToggleRule{Enabled: true},
 		NoUserAgent:     ToggleRule{Enabled: false},
 		UserAgents:      UARule{Enabled: true, BuiltinOff: []string{}, BuiltinBan: []string{}, Custom: []UAEntry{}},
+		RequestRate:     DefaultRateRule,
+		RateLimitBan:    DefaultRateBanRule,
 	}
 }
 

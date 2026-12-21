@@ -23,10 +23,12 @@ const (
 	RuleDefaultServer = "default_server"
 	RuleNoUserAgent   = "no_user_agent"
 	RuleUserAgents    = "user_agents"
+	RuleRequestRate   = "request_rate"
+	RuleRateLimit     = "rate_limit"
 )
 
 // RuleIDs are the rules in the order of the API.
-var RuleIDs = []string{RuleAttackPaths, RuleMany404s, RuleHostSweep, RuleDefaultServer, RuleNoUserAgent, RuleUserAgents}
+var RuleIDs = []string{RuleAttackPaths, RuleMany404s, RuleHostSweep, RuleDefaultServer, RuleNoUserAgent, RuleUserAgents, RuleRequestRate, RuleRateLimit}
 
 // tieOrder decides between rules with the same number of hits when the rule of a block is chosen.
 var tieOrder = []string{RuleAttackPaths, RuleUserAgents, RuleDefaultServer, RuleNoUserAgent, RuleMany404s, RuleHostSweep}
@@ -88,6 +90,20 @@ type Rules struct {
 	DefaultServer     ToggleRule    `json:"default_server"`
 	NoUserAgent       ToggleRule    `json:"no_user_agent"`
 	UserAgents        UARule        `json:"user_agents"`
+	RequestRate       RateRule      `json:"request_rate"`
+	RateLimitBan      RateBanRule   `json:"rate_limit"`
+}
+
+// UnmarshalJSON starts from the defaults of the rules request_rate and rate_limit, so a copy of rules from before them
+// (a fleet copy, a controller of an older version) keeps them on with their defaults.
+func (r *Rules) UnmarshalJSON(b []byte) error {
+	type plain Rules
+	p := plain{RequestRate: DefaultRateRule, RateLimitBan: DefaultRateBanRule}
+	if err := json.Unmarshal(b, &p); err != nil {
+		return err
+	}
+	*r = Rules(p)
+	return nil
 }
 
 // Rules returns the rule fields of s (slices cloned).
@@ -97,6 +113,7 @@ func (s Settings) Rules() Rules {
 		Escalate: s.Escalate, NotFoundThreshold: s.NotFoundThreshold, BuiltinPatterns: s.BuiltinPatterns,
 		CustomPatterns: slices.Clone(s.CustomPatterns), IPv6PrefixBlock: s.IPv6PrefixBlock, HostSweep: s.HostSweep,
 		DefaultServer: s.DefaultServer, NoUserAgent: s.NoUserAgent, UserAgents: s.UserAgents.clone(),
+		RequestRate: s.RequestRate, RateLimitBan: s.RateLimitBan,
 	}
 }
 
@@ -106,6 +123,7 @@ func (s Settings) WithRules(r Rules) Settings {
 	s.Escalate, s.NotFoundThreshold, s.BuiltinPatterns = r.Escalate, r.NotFoundThreshold, r.BuiltinPatterns
 	s.CustomPatterns, s.IPv6PrefixBlock = slices.Clone(r.CustomPatterns), r.IPv6PrefixBlock
 	s.HostSweep, s.DefaultServer, s.NoUserAgent, s.UserAgents = r.HostSweep, r.DefaultServer, r.NoUserAgent, r.UserAgents.clone()
+	s.RequestRate, s.RateLimitBan = r.RequestRate, r.RateLimitBan
 	return s
 }
 
@@ -154,7 +172,42 @@ func (r *Rules) Normalize() error {
 	if r.HostSweep.WindowMinutes < 1 || r.HostSweep.WindowMinutes > 60 {
 		return &hosts.ValidationError{Field: "host_sweep.window_minutes", Reason: "must be between 1 and 60"}
 	}
+	if err := r.RequestRate.validate(); err != nil {
+		return err
+	}
+	if t := r.RateLimitBan.Threshold; t < minBanThreshold || t > maxBanThreshold {
+		return &hosts.ValidationError{Field: "rate_limit.threshold", Reason: fmt.Sprintf("must be between %d and %d", minBanThreshold, maxBanThreshold)}
+	}
 	return r.UserAgents.normalize()
+}
+
+// Bounds of the flood ban threshold (429 answers per minute).
+const (
+	minBanThreshold = 50
+	maxBanThreshold = 100000
+)
+
+// validate checks the bounds of the request rate rule (the same as the own values of a host, hosts.MaxLimit*).
+func (r RateRule) validate() error {
+	check := func(field string, v, lo, hi int) error {
+		if v < lo || v > hi {
+			return &hosts.ValidationError{Field: "request_rate." + field, Reason: fmt.Sprintf("must be between %d and %d", lo, hi)}
+		}
+		return nil
+	}
+	for _, c := range []struct {
+		field     string
+		v, lo, hi int
+	}{
+		{"rate", r.Rate, 1, hosts.MaxLimitRate}, {"burst", r.Burst, 0, hosts.MaxLimitBurst},
+		{"upstream_concurrency", r.UpstreamConcurrency, 0, hosts.MaxLimitConns}, {"conn_per_address", r.ConnPerAddress, 0, hosts.MaxLimitConns},
+		{"total.rate", r.Total.Rate, 1, hosts.MaxLimitRate}, {"total.burst", r.Total.Burst, 0, hosts.MaxLimitBurst},
+	} {
+		if err := check(c.field, c.v, c.lo, c.hi); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // normalize checks the built-in names and the custom entries of the user-agent rule.
@@ -244,6 +297,10 @@ func effective(local Settings, fleet *Rules, off []string) Settings {
 			s.NoUserAgent.Enabled = false
 		case RuleUserAgents:
 			s.UserAgents.Enabled = false
+		case RuleRequestRate:
+			s.RequestRate.Enabled = false
+		case RuleRateLimit:
+			s.RateLimitBan.Enabled = false
 		}
 	}
 	return s
@@ -264,6 +321,10 @@ func ruleOn(s Settings, id string) bool {
 		return s.NoUserAgent.Enabled
 	case RuleUserAgents:
 		return s.UserAgents.Enabled
+	case RuleRequestRate:
+		return s.RequestRate.Enabled
+	case RuleRateLimit:
+		return s.RateLimitBan.Enabled
 	}
 	return false
 }
@@ -365,6 +426,15 @@ type RulesView struct {
 	Overrides  []string
 	Items      []RuleView
 	Since      time.Time // the counters start here: the service start or 24 hours ago
+	// Limits are the requests per host that nginx limited in the last 24 hours (in memory since the start): answers 429
+	// of a request rate and 503 of a connection limit. Hosts without one are left out; the default server has host ID "".
+	Limits []HostLimitView
+}
+
+// HostLimitView are the limited requests of one host in the last 24 hours.
+type HostLimitView struct {
+	HostID                         string
+	RateLimited24h, ConnLimited24h int
 }
 
 // SetFleetRules sets the fleet's rules (a copy of the controller's); nil = this instance's own rules. Safe before Load.
@@ -545,6 +615,7 @@ func (s *Service) Rules(ctx context.Context) (RulesView, error) {
 			Hits24h: s.stats.sum(id, now), Blocks24h: blocks[ReasonRulePrefix+id],
 		})
 	}
+	v.Limits = s.limited.view(now)
 	s.mu.Unlock()
 	return v, nil
 }

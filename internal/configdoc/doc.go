@@ -19,6 +19,7 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/lockfile"
 )
 
@@ -122,7 +123,8 @@ type Certificate struct {
 // Host is one nginx host of kind proxy, redirect, dead or stream, and in YAML v2 also site (Site), app (App) and
 // status. Enabled absent means true. ProxyProfiles absent means all enabled profiles, an empty list none.
 // SecurityHeaders (none, basic or strict; proxy, site and app hosts) absent keeps the stored preset; CrowdSecAppSec
-// absent keeps the stored value too. SnippetOmitted:
+// absent keeps the stored value too, and so does Limits (the DoS limits; inside it an absent limit inherits).
+// SnippetOmitted:
 // the export left out the snippets (server and location snippets); the import then keeps the stored ones.
 type Host struct {
 	Name            string          `yaml:"name"`
@@ -143,8 +145,53 @@ type Host struct {
 	DeployEndpoint  bool            `yaml:"deploy_endpoint,omitempty"`
 	SecurityHeaders *string         `yaml:"security_headers,omitempty"`
 	CrowdSecAppSec  *bool           `yaml:"crowdsec_appsec,omitempty"`
+	Limits          *HostLimits     `yaml:"limits,omitempty"`
 	Snippet         string          `yaml:"snippet,omitempty"`
 	SnippetOmitted  bool            `yaml:"snippet_omitted,omitempty"`
+}
+
+// HostLimits are the DoS limits of a proxy, site or app host (the REST field limits); an absent limit inherits.
+type HostLimits struct {
+	Rate                *LimitSetting `yaml:"rate,omitempty"`
+	UpstreamConcurrency *LimitSetting `yaml:"upstream_concurrency,omitempty"`
+	ConnPerAddress      *LimitSetting `yaml:"conn_per_address,omitempty"`
+}
+
+// LimitSetting is one DoS limit: mode inherit, off or own (with value, and burst for the rate).
+type LimitSetting struct {
+	Mode  string `yaml:"mode"`
+	Value int    `yaml:"value,omitempty"`
+	Burst int    `yaml:"burst,omitempty"`
+}
+
+// exportLimits returns the document form of l; nil when every limit inherits (written only when set, so documents of
+// hosts without limits stay as before).
+func exportLimits(l hosts.HostLimits) *HostLimits {
+	if l.IsZero() {
+		return nil
+	}
+	one := func(s hosts.LimitSetting) *LimitSetting {
+		if s.IsInherit() {
+			return nil
+		}
+		return &LimitSetting{Mode: s.Mode, Value: s.Value, Burst: s.Burst}
+	}
+	return &HostLimits{Rate: one(l.Rate), UpstreamConcurrency: one(l.UpstreamConcurrency), ConnPerAddress: one(l.ConnPerAddress)}
+}
+
+// model returns the stored form of the limits (inherit is "").
+func (l HostLimits) model() hosts.HostLimits {
+	one := func(s *LimitSetting) hosts.LimitSetting {
+		if s == nil {
+			return hosts.LimitSetting{}
+		}
+		m := hosts.LimitSetting{Mode: s.Mode, Value: s.Value, Burst: s.Burst}
+		if m.Mode == hosts.LimitInherit {
+			m.Mode = ""
+		}
+		return m
+	}
+	return hosts.HostLimits{Rate: one(l.Rate), UpstreamConcurrency: one(l.UpstreamConcurrency), ConnPerAddress: one(l.ConnPerAddress)}
 }
 
 // ProxyConfig forwards requests to an upstream.

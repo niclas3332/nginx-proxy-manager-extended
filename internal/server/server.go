@@ -207,6 +207,8 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	// P18 g3a: range blocks (geo file, an nginx reload), CrowdSec captcha markers and the captcha and AppSec sockets
 	blockNetFile := filepath.Join(runDir, "blocks-net.conf")
 	uaBlockFile := filepath.Join(runDir, "blocks-ua.conf") // F6: blocked user agents (map file, an nginx reload)
+	// F6 Task 18: the addresses nginx never rate limits (the scanner's never-block set; geo file, an nginx reload)
+	rlExemptFile := filepath.Join(runDir, "ratelimit-exempt.conf")
 	captchaDir := filepath.Join(runDir, "blocks-captcha")
 	captchaSocket := filepath.Join(runDir, "captcha", "captcha.sock")
 	appsecSocket := filepath.Join(runDir, "appsec", "appsec.sock")
@@ -287,6 +289,8 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		ctl     *nginx.Controller // nil with NPME_NGINX=off
 		applier proxy.Applier
 		uaFile  *uablock.File // nil with NPME_NGINX=off or when the file cannot be written (no user-agent check)
+		// rlExempt is nil with NPME_NGINX=off or when the file cannot be written (then every address is rate limited)
+		rlExempt *blocknet.File
 	)
 	// Blocked user agents (F6): the scanner hands the effective patterns to the file; it is written (empty) here, again
 	// with the patterns before nginx starts, then with a reload at most every 2 s after a change. A file that cannot be
@@ -306,6 +310,23 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 			uaFile = nil
 		} else {
 			opts.UABlockFile = uaBlockFile
+		}
+		// DoS limits (F6 Task 18): the scanner hands its never-block set to the exempt file; written here (the set of the
+		// last run), again before nginx starts, then with a reload within 10 s after a change.
+		rlExempt = blocknet.NewVar(rlExemptFile, "npme_rl_exempt", func() error {
+			if ctl == nil || ctl.Supervisor == nil {
+				return nil
+			}
+			if err := ctl.Supervisor.Reload(); err != nil && !errors.Is(err, nginx.ErrNotRunning) {
+				return err
+			}
+			return nil
+		}, log)
+		if err := rlExempt.Load(); err != nil {
+			log.Error("rate limits: the exempt file cannot be written (check NPME_RUN_DIR); never-blocked addresses are rate limited too", "file", rlExemptFile, "error", err)
+			rlExempt = nil
+		} else {
+			opts.RateExemptFile = rlExemptFile
 		}
 	}
 	if cfg.Nginx {
@@ -475,6 +496,10 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	if uaFile != nil {
 		scan.SetOnUserAgents(uaFile.Set) // Load and every later change hand the effective patterns to the file
 	}
+	if rlExempt != nil {
+		// every change of the never-block set: written within 10 s, without the reload gap of the range blocks
+		scan.SetOnNeverBlock(func(l []netip.Prefix) { rlExempt.SetNow(blocknet.SourceScanner, l) })
+	}
 	if err := scan.Load(ctx); errors.Is(err, scanner.ErrBlockDir) {
 		log.Error("scanner: blocks are not applied (check NPME_RUN_DIR)", "dir", blockDir, "error", err)
 	} else if err != nil {
@@ -500,6 +525,22 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 			log.Error("blocked user agents: the user-agent file cannot be written (check NPME_RUN_DIR)", "file", uaBlockFile, "error", err)
 		}
 	}
+	if rlExempt != nil {
+		// the never-block set of this start, before nginx reads the file
+		if err := rlExempt.Flush(); err != nil {
+			log.Error("rate limits: the exempt file cannot be written (check NPME_RUN_DIR)", "file", rlExemptFile, "error", err)
+		}
+	}
+	// the global DoS defaults of this start (rule request_rate) are part of the first render; later changes (a local
+	// save, the fleet's rules, an override) re-render through runLimits
+	svc.InitLimits(scan.EffectiveSettings().RequestRate.Limits())
+	limitsChanged := make(chan struct{}, 1)
+	scan.SetOnLimits(func(scanner.RateRule) {
+		select {
+		case limitsChanged <- struct{}{}:
+		default: // a change is already pending: runLimits reads the latest rule
+		}
+	})
 	scan.SetOnSettingsSaved(csSvc.Nudge) // an allow-list change lifts CrowdSec blocks at once (non-blocking send)
 	// Own traffic (F6): the scanner's own never-block addresses plus the analytics own list (its host names through the
 	// host watcher, owner analytics.own) classify requests as own before the first access log line; both hooks
@@ -789,6 +830,10 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	if uaFile != nil {
 		bg.Go(func() { uaFile.Run(bgCtx) }) // user-agent file writes and reloads, every 2 s at most
 	}
+	if rlExempt != nil {
+		bg.Go(func() { rlExempt.Run(bgCtx) }) // exempt file writes and reloads, every 10 s at most
+	}
+	bg.Go(func() { runLimits(bgCtx, limitsChanged, scan, svc, log) })
 	storeWG.Go(func() { accessLogFile.Run(storeCtx) }) // after the access log reader: the queued lines are written out
 	anWG.Go(func() { an.Run(anCtx) })
 	storeWG.Go(func() { errs.RunStore(storeCtx) })
@@ -834,7 +879,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 			})
 		}
 		prepareNginxUser(runDir, nginxDir, certsDir, acmeDir, []string{accessLogSocket, errorLogSocket},
-			[]string{blockDir, csBlockDir, captchaDir, appMarkerDir}, []string{blockNetFile, uaBlockFile}, log)
+			[]string{blockDir, csBlockDir, captchaDir, appMarkerDir}, []string{blockNetFile, uaBlockFile, rlExemptFile}, log)
 		applyErr := startNginx(ctx, bgCtx, &bg, svc, ctl, log)
 		if ctx.Err() == nil {
 			// the first apply after a restore tells the Backups page whether nginx took the restored config (Ruling I-1)
@@ -2015,4 +2060,19 @@ func (b backupOrphans) Usage(ctx context.Context, root string) (int64, bool) {
 }
 func (b backupOrphans) Remove(ctx context.Context, root string) error {
 	return b.s.RemoveForeign(ctx, root)
+}
+
+// runLimits re-renders nginx with the global DoS defaults in use (scanner rule request_rate) after every change of
+// them until ctx ends. A config nginx rejects keeps the old one (proxy.Service.SetLimits) and is logged.
+func runLimits(ctx context.Context, changed <-chan struct{}, scan *scanner.Service, svc *proxy.Service, log *slog.Logger) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-changed:
+		}
+		if err := svc.SetLimits(ctx, scan.EffectiveSettings().RequestRate.Limits()); err != nil && ctx.Err() == nil {
+			log.Error("rate limits: nginx did not take the new limits; the old ones stay", "error", err)
+		}
+	}
 }

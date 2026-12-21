@@ -3141,7 +3141,7 @@ export interface paths {
         get?: never;
         /**
          * Turn shared blocking rules off on this instance
-         * @description Replaces the list of rules turned off on this instance while it uses the rules shared by the fleet controller (attack_paths turns off every path pattern, many_404s the 404 threshold, the others their rule). Without shared rules: 409 fleet_not_managed. An unknown rule ID is 422 invalid_input. Recorded in the audit log as scanner.rule_overrides_updated. Needs settings:write on all resources.
+         * @description Replaces the list of rules turned off on this instance while it uses the rules shared by the fleet controller (attack_paths turns off every path pattern, many_404s the 404 threshold, request_rate the global DoS defaults and the total (own host values stay), rate_limit the flood ban, the others their rule). Without shared rules: 409 fleet_not_managed. An unknown rule ID is 422 invalid_input. Recorded in the audit log as scanner.rule_overrides_updated. Needs settings:write on all resources.
          */
         put: operations["update-scanner-rule-overrides"];
         post?: never;
@@ -3583,7 +3583,7 @@ export interface paths {
         get: operations["get-scanner-settings"];
         /**
          * Change the scanner blocker settings
-         * @description Replaces all settings and returns the saved settings (patterns lowercased, allow_cidrs canonical); with dry_run=true it only validates them and saves nothing. A rule object (host_sweep, default_server, no_user_agent, user_agents) that is left out keeps its stored value. While this instance uses the rules shared by the fleet controller, a change of a rule field is 409 fleet_managed (never_block_private and allow_cidrs stay editable). Takes effect at once. Recorded in the audit log as settings.scanner_updated.
+         * @description Replaces all settings and returns the saved settings (patterns lowercased, allow_cidrs canonical); with dry_run=true it only validates them and saves nothing. A rule object (host_sweep, default_server, no_user_agent, user_agents, request_rate, rate_limit) that is left out keeps its stored value. A change of request_rate re-renders the nginx config in the background (nginx -t and a reload; a config nginx rejects keeps the old one and raises nginx.reload_failed). While this instance uses the rules shared by the fleet controller, a change of a rule field is 409 fleet_managed (never_block_private and allow_cidrs stay editable). Takes effect at once. Recorded in the audit log as settings.scanner_updated.
          */
         put: operations["update-scanner-settings"];
         post?: never;
@@ -7987,6 +7987,8 @@ export interface components {
             readonly $schema?: string;
             /** @description Name of the controller that shares the rules (source fleet) */
             controller: string;
+            /** @description Hosts whose requests nginx limited since since (most first; counted in memory): answers 429 of a request rate and 503 of a connection limit */
+            limits: components["schemas"]["ScannerHostLimitBody"][] | null;
             /** @description Rules turned off on this instance (they apply only while the shared rules are used) */
             overrides: string[] | null;
             rules: components["schemas"]["ScannerRuleBody"][] | null;
@@ -8372,6 +8374,8 @@ export interface components {
              * @example proxy
              */
             kind: string;
+            /** @description DoS limits of the host (kinds proxy, site and app; upstream_concurrency not on site hosts): each one inherits the global default of the scanner rule request_rate, is off, or has an own value. Addresses that are never blocked (loopback, trusted proxies, allow list, fleet, private while never_block_private) are never limited. More than 16 different request rates in the whole config → 422 invalid_input. Update: omitted means inherit. */
+            limits?: components["schemas"]["HostLimitsBody"];
             /** @example Shop */
             name: string;
             network: components["schemas"]["NetworkBody"];
@@ -8438,6 +8442,8 @@ export interface components {
              * @example proxy
              */
             kind: string;
+            /** @description DoS limits of the host (kinds proxy, site and app; upstream_concurrency not on site hosts): each one inherits the global default of the scanner rule request_rate, is off, or has an own value. Addresses that are never blocked (loopback, trusted proxies, allow list, fleet, private while never_block_private) are never limited. More than 16 different request rates in the whole config → 422 invalid_input. Update: omitted means inherit. */
+            limits?: components["schemas"]["HostLimitsBody"];
             /** @example Shop */
             name: string;
             network: components["schemas"]["NetworkBody"];
@@ -8465,6 +8471,31 @@ export interface components {
         };
         HostKeyStruct: {
             fingerprint: string;
+        };
+        HostLimitBody: {
+            /**
+             * Format: int64
+             * @description Only with mode own of the rate: requests above the rate an address may send at once (0..100000)
+             */
+            burst?: number;
+            /**
+             * @description inherit (default): the global default of the rule request_rate (get-scanner-rules); off: no limit; own: value (and burst)
+             * @enum {string}
+             */
+            mode?: "inherit" | "off" | "own";
+            /**
+             * Format: int64
+             * @description Only with mode own: requests per second (rate) or connections (upstream_concurrency, conn_per_address), 1..10000
+             */
+            value?: number;
+        };
+        HostLimitsBody: {
+            /** @description Concurrent connections per address on this host (nginx answers 503 above it). Omitted: inherit. */
+            conn_per_address?: components["schemas"]["HostLimitBody"];
+            /** @description Requests per second per address on this host (nginx answers 429 with Retry-After: 1 above the rate plus the burst). Omitted: inherit. */
+            rate?: components["schemas"]["HostLimitBody"];
+            /** @description Concurrent requests to the upstream of this host (proxy and app hosts; nginx answers 503 above it; not ACME, deploy and git webhook requests). Omitted: inherit. */
+            upstream_concurrency?: components["schemas"]["HostLimitBody"];
         };
         HostSiteBody: {
             /** @description Default true. Let browsers cache hashed assets (for example /assets/index-BXk2a9Zq.js) for a year; everything else is revalidated. */
@@ -10673,6 +10704,20 @@ export interface components {
             /** @description expired, allow_list (the address became never-blocked: allow list, private networks or a trusted proxy), or the user or token that unblocked the address; empty while not released */
             released_by: string;
         };
+        ScannerHostLimitBody: {
+            /**
+             * Format: int64
+             * @description Answers 503 of a connection limit
+             */
+            conn_limited_24h: number;
+            /** @description The host; empty for the default server (a Host no host serves) */
+            host_id: string;
+            /**
+             * Format: int64
+             * @description Answers 429 of a request rate
+             */
+            rate_limited_24h: number;
+        };
         ScannerHostSweepBody: {
             enabled: boolean;
             /**
@@ -10688,6 +10733,46 @@ export interface components {
              */
             window_minutes: number;
         };
+        ScannerRateBanBody: {
+            /** @description Default on */
+            enabled: boolean;
+            /**
+             * Format: int64
+             * @description Answers 429 of a request rate to one address within one minute that block it (50..100000)
+             * @example 500
+             */
+            threshold: number;
+        };
+        ScannerRequestRateBody: {
+            /**
+             * Format: int64
+             * @description Requests above the rate an address may send at once (0..100000)
+             * @example 1000
+             */
+            burst: number;
+            /**
+             * Format: int64
+             * @description Concurrent connections per address and host: 0 (off, default) or 1..10000; above it nginx answers 503
+             * @example 0
+             */
+            conn_per_address: number;
+            /** @description Use the global defaults below (default on). Off: only own host values apply and the total is off. */
+            enabled: boolean;
+            /**
+             * Format: int64
+             * @description Requests per second per address and host (1..10000); above rate plus burst nginx answers 429 with Retry-After: 1
+             * @example 50
+             */
+            rate: number;
+            /** @description The instance-wide request rate per address across every limited host (no per-host setting) */
+            total: components["schemas"]["ScannerTotalRateBody"];
+            /**
+             * Format: int64
+             * @description Concurrent requests to the upstream of each proxy and app host: 0 (off, default) or 1..10000; above it nginx answers 503
+             * @example 0
+             */
+            upstream_concurrency: number;
+        };
         ScannerRuleBody: {
             /**
              * Format: int64
@@ -10698,11 +10783,11 @@ export interface components {
             enabled: boolean;
             /**
              * Format: int64
-             * @description Hits of the rule since since (counted in memory: a restart starts at zero)
+             * @description Hits of the rule since since (counted in memory: a restart starts at zero); request_rate: the requests nginx limited (429 and 503), rate_limit: the addresses that reached the threshold
              */
             hits_24h: number;
             /** @enum {string} */
-            id: "attack_paths" | "many_404s" | "host_sweep" | "default_server" | "no_user_agent" | "user_agents";
+            id: "attack_paths" | "many_404s" | "host_sweep" | "default_server" | "no_user_agent" | "user_agents" | "request_rate" | "rate_limit";
             /** @description The rule is turned off on this instance (only while the shared rules are used) */
             off_here: boolean;
         };
@@ -10719,6 +10804,8 @@ export interface components {
             no_user_agent: components["schemas"]["ScannerToggleBody"];
             /** Format: int64 */
             not_found_threshold: number;
+            rate_limit: components["schemas"]["ScannerRateBanBody"];
+            request_rate: components["schemas"]["ScannerRequestRateBody"];
             /** Format: int64 */
             threshold: number;
             user_agents: components["schemas"]["ScannerUARuleBody"];
@@ -10784,6 +10871,10 @@ export interface components {
              * @example 0
              */
             not_found_threshold: number;
+            /** @description Rule rate_limit: an address that gets threshold answers 429 of a request rate within one minute is blocked (reason rule:rate_limit). Answers 503 of a connection limit never count. Absent on a change: the stored rule stays. */
+            rate_limit?: components["schemas"]["ScannerRateBanBody"];
+            /** @description Rule request_rate: nginx's DoS limits, the global defaults of every proxy, site and app host that inherits them (a host can turn each one off or set its own value). A change re-renders the nginx config (nginx -t and a reload). Absent on a change: the stored rule stays. */
+            request_rate?: components["schemas"]["ScannerRequestRateBody"];
             /**
              * Format: int64
              * @description Pattern hits in the window that block an address (1..1000)
@@ -10864,6 +10955,10 @@ export interface components {
              * @example 0
              */
             not_found_threshold: number;
+            /** @description Rule rate_limit: an address that gets threshold answers 429 of a request rate within one minute is blocked (reason rule:rate_limit). Answers 503 of a connection limit never count. Absent on a change: the stored rule stays. */
+            rate_limit?: components["schemas"]["ScannerRateBanBody"];
+            /** @description Rule request_rate: nginx's DoS limits, the global defaults of every proxy, site and app host that inherits them (a host can turn each one off or set its own value). A change re-renders the nginx config (nginx -t and a reload). Absent on a change: the stored rule stays. */
+            request_rate?: components["schemas"]["ScannerRequestRateBody"];
             /** @description Rules turned off on this instance while it uses the shared rules (update-scanner-rule-overrides) */
             rule_overrides: string[] | null;
             /** @description true when the stored settings could not be read: the blocker is off until valid settings are saved */
@@ -10904,6 +10999,22 @@ export interface components {
         };
         ScannerToggleBody: {
             enabled: boolean;
+        };
+        ScannerTotalRateBody: {
+            /**
+             * Format: int64
+             * @description 0..100000
+             * @example 2000
+             */
+            burst: number;
+            /** @description Default off */
+            enabled: boolean;
+            /**
+             * Format: int64
+             * @description Requests per second per address across all limited hosts (1..10000)
+             * @example 200
+             */
+            rate: number;
         };
         ScannerUAEntryBody: {
             /** @description The first refused request blocks the address at once */
@@ -12281,7 +12392,7 @@ export interface components {
              * @example https://example.com/api/v1/schemas/UpdateScannerRuleOverridesInputBody.json
              */
             readonly $schema?: string;
-            /** @description Rule IDs to turn off on this instance: attack_paths, many_404s, host_sweep, default_server, no_user_agent, user_agents */
+            /** @description Rule IDs to turn off on this instance: attack_paths, many_404s, host_sweep, default_server, no_user_agent, user_agents, request_rate, rate_limit */
             off: string[] | null;
         };
         UpdateScannerRuleOverridesOutputBody: {
@@ -12363,6 +12474,10 @@ export interface components {
              * @example 0
              */
             not_found_threshold: number;
+            /** @description Rule rate_limit: an address that gets threshold answers 429 of a request rate within one minute is blocked (reason rule:rate_limit). Answers 503 of a connection limit never count. Absent on a change: the stored rule stays. */
+            rate_limit?: components["schemas"]["ScannerRateBanBody"];
+            /** @description Rule request_rate: nginx's DoS limits, the global defaults of every proxy, site and app host that inherits them (a host can turn each one off or set its own value). A change re-renders the nginx config (nginx -t and a reload). Absent on a change: the stored rule stays. */
+            request_rate?: components["schemas"]["ScannerRequestRateBody"];
             /** @description Rules turned off on this instance while it uses the shared rules (update-scanner-rule-overrides) */
             rule_overrides: string[] | null;
             /** @description true when the stored settings could not be read: the blocker is off until valid settings are saved */

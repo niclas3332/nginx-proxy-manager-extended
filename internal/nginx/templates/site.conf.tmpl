@@ -2,6 +2,7 @@
 {{- template "previewmaps" .}}
 server {
     set $npme_blk "";
+    set $npme_hid "{{.HID}}";
 {{- range .Listens}}
     listen {{.}};
 {{- end}}

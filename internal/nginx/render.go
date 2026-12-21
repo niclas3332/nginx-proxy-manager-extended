@@ -75,6 +75,10 @@ type Options struct {
 	// have --with-http_stub_status_module, see HasStubStatus): npme reads connections and requests from it for the
 	// System page. "" = no status server.
 	StubStatusSocket string
+	// RateExemptFile is the absolute path of the file of the addresses that are never rate limited (geo
+	// $npme_rl_exempt, written by npme before nginx starts from the scanner's never-block set), included in http{} while a
+	// limit is in use. "" = every address is limited.
+	RateExemptFile string
 	// HTTP3: nginx has the HTTP/3 module (nginx -V lists --with-http_v3_module). Every TLS server of a host with HTTP/2
 	// on (never the admin host) then also listens for QUIC on the HTTPS port and advertises it with Alt-Svc.
 	HTTP3 bool
@@ -107,7 +111,7 @@ var (
 
 // Validate checks the options as Render does. GenDir must be set (any absolute path of a generation).
 func (o Options) Validate() error {
-	for name, p := range map[string]string{"GenDir": o.GenDir, "RunDir": o.RunDir, "CertsDir": o.CertsDir, "ACMEWebroot": o.ACMEWebroot, "StreamModule": o.StreamModule, "MimeTypes": o.MimeTypes, "AdminSocket": o.AdminSocket, "StatusSocket": o.StatusSocket, "SitesDir": o.SitesDir, "DeploySocket": o.DeploySocket, "FleetSocket": o.FleetSocket, "AppsDir": o.AppsDir, "AppMarkerDir": o.AppMarkerDir, "AccessLogSocket": o.AccessLogSocket, "ErrorLogSocket": o.ErrorLogSocket, "BlockDir": o.BlockDir, "CrowdSecBlockDir": o.CrowdSecBlockDir, "BlockNetFile": o.BlockNetFile, "UABlockFile": o.UABlockFile, "CaptchaDir": o.CaptchaDir, "CaptchaSocket": o.CaptchaSocket, "AppSecSocket": o.AppSecSocket, "StubStatusSocket": o.StubStatusSocket} {
+	for name, p := range map[string]string{"GenDir": o.GenDir, "RunDir": o.RunDir, "CertsDir": o.CertsDir, "ACMEWebroot": o.ACMEWebroot, "StreamModule": o.StreamModule, "MimeTypes": o.MimeTypes, "AdminSocket": o.AdminSocket, "StatusSocket": o.StatusSocket, "SitesDir": o.SitesDir, "DeploySocket": o.DeploySocket, "FleetSocket": o.FleetSocket, "AppsDir": o.AppsDir, "AppMarkerDir": o.AppMarkerDir, "AccessLogSocket": o.AccessLogSocket, "ErrorLogSocket": o.ErrorLogSocket, "BlockDir": o.BlockDir, "CrowdSecBlockDir": o.CrowdSecBlockDir, "BlockNetFile": o.BlockNetFile, "UABlockFile": o.UABlockFile, "CaptchaDir": o.CaptchaDir, "CaptchaSocket": o.CaptchaSocket, "AppSecSocket": o.AppSecSocket, "StubStatusSocket": o.StubStatusSocket, "RateExemptFile": o.RateExemptFile} {
 		if p != "" && !pathOptRe.MatchString(p) {
 			return fmt.Errorf("nginx options: %s contains characters that are not allowed in a config path", name)
 		}
@@ -148,7 +152,7 @@ func (o Options) Validate() error {
 	if o.CrowdSecBlockDir != "" && !filepath.IsAbs(o.CrowdSecBlockDir) {
 		return errors.New("nginx options: CrowdSecBlockDir must be an absolute path")
 	}
-	for name, p := range map[string]string{"BlockNetFile": o.BlockNetFile, "UABlockFile": o.UABlockFile, "CaptchaDir": o.CaptchaDir, "CaptchaSocket": o.CaptchaSocket, "AppSecSocket": o.AppSecSocket, "StubStatusSocket": o.StubStatusSocket} {
+	for name, p := range map[string]string{"BlockNetFile": o.BlockNetFile, "UABlockFile": o.UABlockFile, "CaptchaDir": o.CaptchaDir, "CaptchaSocket": o.CaptchaSocket, "AppSecSocket": o.AppSecSocket, "StubStatusSocket": o.StubStatusSocket, "RateExemptFile": o.RateExemptFile} {
 		if p != "" && !filepath.IsAbs(p) {
 			return fmt.Errorf("nginx options: %s must be an absolute path", name)
 		}
@@ -194,6 +198,10 @@ type mainView struct {
 	// server_name: see the guard server in nginx.conf.tmpl.
 	H3Guard string
 	PIDFile string // PIDFile(RunDir)
+	// Limits are the zones and maps of the DoS limits (nil = no limit in use); DefaultLimits the limits of the plain-HTTP
+	// default server.
+	Limits        *limitsView
+	DefaultLimits serverLimits
 }
 
 // tlsView is the HTTPS part of a server block, set only for hosts with a ready certificate.
@@ -233,7 +241,51 @@ type locationView struct {
 	Cache      bool
 	HostID     string
 	Snippet    string
+	upstreamLimits
 }
+
+// upstreamLimits are the connection limits of a location that reaches the upstream: UpstreamConn concurrent requests
+// of the host (0 = none) and, repeated because a location's limit_conn replaces the server's, ConnAddr connections
+// per address.
+type upstreamLimits struct {
+	UpstreamConn int
+	ConnAddr     int
+}
+
+// serverLimits are the DoS limits of a server block: the request rate zone (RateZone "" = none) with its burst, the
+// instance-wide total per address, the connections per address (0 = none) and the upstream concurrency of its proxied
+// and app locations (in upstreamLimits).
+type serverLimits struct {
+	RateZone   string
+	RateBurst  int
+	Total      bool
+	TotalBurst int
+	upstreamLimits
+}
+
+// Limited reports whether a request rate limit applies (then the server sends Retry-After with a 429).
+func (l serverLimits) Limited() bool { return l.RateZone != "" || l.Total }
+
+// rateZone is one limit_req_zone keyed by address and host: one per distinct rate.
+type rateZone struct {
+	Name string
+	Rate int
+}
+
+// limitsView are the http{} directives of the DoS limits.
+type limitsView struct {
+	ExemptFile string
+	Zones      []rateZone
+	TotalRate  int // 0 = no total zone
+	ConnAddr   bool
+	ConnHost   bool
+}
+
+// MaxRateZones is the most distinct request rates (the shared default and the own rates of hosts) a config holds.
+const MaxRateZones = 16
+
+// rateZoneName is the zone of a request rate.
+func rateZoneName(rate int) string { return "npme_rl_" + strconv.Itoa(rate) }
 
 type serverView struct {
 	ID               string
@@ -263,6 +315,9 @@ type serverView struct {
 	// so a response never carries one twice; "" for hosts without an upstream (sites).
 	SecurityHeaders []header
 	HideDirective   string
+	// HID is the value of $npme_hid (the host ID; the key of the DoS limits).
+	HID string
+	serverLimits
 }
 
 // header is one response header nginx adds.
@@ -409,7 +464,10 @@ type renderer struct {
 	networks map[string]*hosts.Network
 	files    Files
 	geos     []geoView
-	h3Guard  []string // domains of hosts without a QUIC listen
+	h3Guard  []string     // domains of hosts without a QUIC listen
+	rates    map[int]bool // the request rates of the rendered limits (one zone each)
+	connAddr bool         // a server limits the connections per address
+	connHost bool         // a location limits the upstream concurrency
 }
 
 // Render turns the state into nginx config files. Disabled hosts are not rendered.
@@ -419,7 +477,10 @@ func Render(st hosts.State, o Options) (Files, error) {
 		return nil, err
 	}
 	o.Resolver = bracketIPv6(o.Resolver)
-	r := &renderer{st: st, o: o, files: Files{}, acls: map[string]*hosts.AccessList{}, networks: map[string]*hosts.Network{}}
+	if err := validGlobalLimits(st.Limits); err != nil {
+		return nil, err
+	}
+	r := &renderer{st: st, o: o, files: Files{}, acls: map[string]*hosts.AccessList{}, networks: map[string]*hosts.Network{}, rates: map[int]bool{}}
 	for i := range st.AccessLists {
 		r.acls[st.AccessLists[i].ID] = &st.AccessLists[i]
 	}
@@ -453,9 +514,18 @@ func Render(st hosts.State, o Options) (Files, error) {
 	if err != nil {
 		return nil, err
 	}
+	mv := mainView{Options: o, ACMERoot: o.ACMEWebroot, Geos: r.geos, TrustedProxies: trusted,
+		H3Guard: strings.Join(r.h3Guard, " "), PIDFile: PIDFile(o.RunDir)}
+	// the plain-HTTP default server uses the shared rate and the total
+	if gl := st.Limits; gl.Enabled {
+		mv.DefaultLimits.RateZone, mv.DefaultLimits.RateBurst = r.useRate(gl.Rate), gl.Burst
+	}
+	mv.DefaultLimits.Total, mv.DefaultLimits.TotalBurst = st.Limits.Total, st.Limits.TotalBurst
+	if mv.Limits, err = r.limitsView(); err != nil {
+		return nil, err
+	}
 	var buf bytes.Buffer
-	if err := tmpl.ExecuteTemplate(&buf, "nginx.conf.tmpl", mainView{Options: o, ACMERoot: o.ACMEWebroot, Geos: r.geos, TrustedProxies: trusted,
-		H3Guard: strings.Join(r.h3Guard, " "), PIDFile: PIDFile(o.RunDir)}); err != nil {
+	if err := tmpl.ExecuteTemplate(&buf, "nginx.conf.tmpl", mv); err != nil {
 		return nil, err
 	}
 	r.files["nginx.conf"] = buf.Bytes()
@@ -493,6 +563,7 @@ func (r *renderer) renderHost(h hosts.Host) error {
 	}
 	v := serverView{
 		ID:       h.ID,
+		HID:      h.ID,
 		Names:    strings.Join(h.Domains, " "),
 		Snippet:  r.snippet(h.Snippet),
 		Listens:  []string{strconv.Itoa(r.o.HTTPPort)},
@@ -506,6 +577,7 @@ func (r *renderer) renderHost(h hosts.Host) error {
 	}
 	if h.Kind == hosts.KindProxy || h.Kind == hosts.KindSite || h.Kind == hosts.KindApp {
 		v.CaptchaDir, v.CaptchaSocket = r.o.CaptchaDir, r.o.CaptchaSocket
+		v.serverLimits = r.hostLimits(h)
 	}
 	if h.CrowdSecAppSec {
 		if r.o.AppSecSocket == "" {
@@ -583,7 +655,8 @@ func (r *renderer) renderHost(h hosts.Host) error {
 		if len(v.SecurityHeaders) > 0 {
 			v.HideDirective = "proxy_hide_header"
 		}
-		main := locationView{Match: "/", Upstream: r.upstream(p.Scheme, p.Host, p.Port), Websockets: p.Websockets, ClearAuth: clearAuth, CFHeader: cf, HostID: h.ID}
+		main := locationView{Match: "/", Upstream: r.upstream(p.Scheme, p.Host, p.Port), Websockets: p.Websockets, ClearAuth: clearAuth, CFHeader: cf, HostID: h.ID,
+			upstreamLimits: v.upstreamLimits}
 		v.Locations = append(v.Locations, main)
 		if p.Caching {
 			c := main
@@ -592,7 +665,8 @@ func (r *renderer) renderHost(h hosts.Host) error {
 			v.Locations = append(v.Locations, c)
 		}
 		for _, l := range p.Locations {
-			lv := locationView{Match: l.Path, Upstream: main.Upstream, Websockets: p.Websockets, ClearAuth: clearAuth, CFHeader: cf, HostID: h.ID, Snippet: r.snippet(l.Snippet)}
+			lv := locationView{Match: l.Path, Upstream: main.Upstream, Websockets: p.Websockets, ClearAuth: clearAuth, CFHeader: cf, HostID: h.ID, Snippet: r.snippet(l.Snippet),
+				upstreamLimits: v.upstreamLimits}
 			if p.Caching {
 				lv.Match = "^~ " + l.Path // a prefix location must beat the static file regex
 			}
@@ -967,4 +1041,77 @@ func (r *renderer) accessList(h hosts.Host) (*aclView, bool, error) {
 		return nil, false, nil
 	}
 	return v, hasUsers && !al.PassAuth && (h.Kind == hosts.KindProxy || h.Kind == hosts.KindAdmin || h.Kind == hosts.KindApp), nil
+}
+
+// validGlobalLimits checks the global DoS defaults (the scanner normalizes them; this keeps garbage out of the config).
+func validGlobalLimits(l Limits) error {
+	bad := func(v, lo, hi int) bool { return v < lo || v > hi }
+	switch {
+	case l.Enabled && (bad(l.Rate, 1, hosts.MaxLimitRate) || bad(l.Burst, 0, hosts.MaxLimitBurst)),
+		bad(l.UpstreamConcurrency, 0, hosts.MaxLimitConns) || bad(l.ConnPerAddress, 0, hosts.MaxLimitConns),
+		l.Total && (bad(l.TotalRate, 1, hosts.MaxLimitRate) || bad(l.TotalBurst, 0, hosts.MaxLimitBurst)):
+		return errors.New("nginx options: the global limits are out of range")
+	}
+	return nil
+}
+
+// Limits are the global DoS defaults (the scanner rule request_rate) the config is rendered with (hosts.State.Limits).
+type Limits = hosts.GlobalLimits
+
+// useRate registers a request rate and returns its zone.
+func (r *renderer) useRate(rate int) string {
+	r.rates[rate] = true
+	return rateZoneName(rate)
+}
+
+// hostLimits returns the effective DoS limits of a proxy, site or app host: its own value, nothing for off, or the
+// global default for inherit (a global default that is off or 0 sets nothing). The total applies to every one of them.
+func (r *renderer) hostLimits(h hosts.Host) serverLimits {
+	gl, hl := r.st.Limits, h.Limits
+	var l serverLimits
+	switch {
+	case hl.Rate.Mode == hosts.LimitOwn:
+		l.RateZone, l.RateBurst = r.useRate(hl.Rate.Value), hl.Rate.Burst
+	case hl.Rate.IsInherit() && gl.Enabled:
+		l.RateZone, l.RateBurst = r.useRate(gl.Rate), gl.Burst
+	}
+	l.Total, l.TotalBurst = gl.Total, gl.TotalBurst
+	value := func(s hosts.LimitSetting, def int) int {
+		switch {
+		case s.Mode == hosts.LimitOwn:
+			return s.Value
+		case s.IsInherit():
+			return def
+		}
+		return 0
+	}
+	l.ConnAddr = value(hl.ConnPerAddress, gl.ConnPerAddress)
+	if h.Kind != hosts.KindSite {
+		l.UpstreamConn = value(hl.UpstreamConcurrency, gl.UpstreamConcurrency)
+	}
+	r.connAddr = r.connAddr || l.ConnAddr > 0
+	r.connHost = r.connHost || l.UpstreamConn > 0
+	return l
+}
+
+// limitsView returns the http{} part of the limits in use; nil when no zone is in use. More than MaxRateZones distinct
+// rates is a *hosts.ValidationError.
+func (r *renderer) limitsView() (*limitsView, error) {
+	if len(r.rates) > MaxRateZones {
+		return nil, &hosts.ValidationError{Field: "limits.rate.value", Reason: fmt.Sprintf(
+			"Too many different request rates: at most %d (the default rate and the own rates of the hosts); use a rate another host uses", MaxRateZones)}
+	}
+	total := 0
+	if r.st.Limits.Total {
+		total = r.st.Limits.TotalRate
+	}
+	if len(r.rates) == 0 && total == 0 && !r.connAddr && !r.connHost {
+		return nil, nil
+	}
+	v := &limitsView{ExemptFile: r.o.RateExemptFile, TotalRate: total, ConnAddr: r.connAddr, ConnHost: r.connHost}
+	for rate := range r.rates {
+		v.Zones = append(v.Zones, rateZone{Name: rateZoneName(rate), Rate: rate})
+	}
+	slices.SortFunc(v.Zones, func(a, b rateZone) int { return a.Rate - b.Rate })
+	return v, nil
 }

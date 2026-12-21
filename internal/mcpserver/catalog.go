@@ -31,7 +31,7 @@ type Tool struct {
 // Notes appended to tool descriptions as a last paragraph.
 const (
 	noteReplace   = "This replaces the whole object: read it with the matching get tool first, change the fields and send every field back. Omitted fields are reset, except secrets (passwords, DNS values, keys), which stay when omitted."
-	noteHost      = "For hosts this resets privacy to the global level, proxy_profile_ids to all enabled profiles, turns deploy_endpoint off, resets site (spa off, cache_assets on), resets app (websockets on), resets security_headers to none, turns crowdsec_appsec off and removes certificate_id, access_list_id and locations when omitted. privacy is required here: send \"\" to keep the global level."
+	noteHost      = "For hosts this resets privacy to the global level, proxy_profile_ids to all enabled profiles, turns deploy_endpoint off, resets site (spa off, cache_assets on), resets app (websockets on), resets security_headers to none, turns crowdsec_appsec off, resets limits to inherit and removes certificate_id, access_list_id and locations when omitted. privacy is required here: send \"\" to keep the global level."
 	noteDelete    = "This cannot be undone. Call it with dry_run=true first."
 	notePoll      = "ACME certificates are ordered in the background: poll get_certificate until status is valid or failed."
 	noteLongList  = "The list is long (180+ providers). Use get_dns_provider with a code when you know the provider."

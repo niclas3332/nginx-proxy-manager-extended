@@ -62,8 +62,50 @@ type Host struct {
 	SecurityHeaders string
 	// CrowdSecAppSec checks every request with the CrowdSec AppSec component before it is served (proxy, site and app
 	// hosts; stored in config_json).
-	CrowdSecAppSec       bool
+	CrowdSecAppSec bool
+	// Limits are the DoS limits of the host (proxy, site and app hosts; stored in config_json): each one inherits the
+	// global default (the scanner rule request_rate), is off, or has an own value.
+	Limits               HostLimits
 	CreatedAt, UpdatedAt time.Time
+}
+
+// Limit modes (LimitSetting.Mode). "" is inherit.
+const (
+	LimitInherit = "inherit"
+	LimitOff     = "off"
+	LimitOwn     = "own"
+)
+
+// Bounds of the host limits (own values) and of the global defaults.
+const (
+	MaxLimitRate  = 10000  // requests per second per address
+	MaxLimitBurst = 100000 // requests above the rate an address may send at once
+	MaxLimitConns = 10000  // connections (upstream concurrency, connections per address)
+)
+
+// LimitSetting is one DoS limit of a host: Mode inherit ("" too) uses the global default, off sets no limit, own uses
+// Value (and Burst for the request rate). Value and Burst are only set with own.
+type LimitSetting struct {
+	Mode  string `json:"mode,omitempty"`
+	Value int    `json:"value,omitempty"`
+	Burst int    `json:"burst,omitempty"`
+}
+
+// HostLimits are the DoS limits of a host: the request rate per address, the concurrent requests to the upstream
+// (proxy and app hosts) and the connections per address.
+type HostLimits struct {
+	Rate                LimitSetting `json:"rate"`
+	UpstreamConcurrency LimitSetting `json:"upstream_concurrency"`
+	ConnPerAddress      LimitSetting `json:"conn_per_address"`
+}
+
+// IsInherit reports whether s uses the global default.
+func (s LimitSetting) IsInherit() bool { return s.Mode == "" || s.Mode == LimitInherit }
+
+// IsZero reports whether every limit inherits without values (the default of every host).
+func (l HostLimits) IsZero() bool {
+	z := func(s LimitSetting) bool { return s.IsInherit() && s.Value == 0 && s.Burst == 0 }
+	return z(l.Rate) && z(l.UpstreamConcurrency) && z(l.ConnPerAddress)
 }
 
 // Security header presets (Host.SecurityHeaders; "" = none).
@@ -217,6 +259,22 @@ type State struct {
 	ReadyCerts map[string]bool
 	// Apps maps app IDs to their targets. An app host whose app has no port or version answers 503.
 	Apps map[string]AppTarget
+	// Limits are the global DoS defaults (not stored with the hosts: the proxy service sets them from the scanner rule
+	// request_rate before every render).
+	Limits GlobalLimits
+}
+
+// GlobalLimits are the global DoS defaults nginx renders (nginx.Limits). Enabled turns the shared request rate (Rate
+// requests per second per address and host, Burst) on for every host that inherits it; UpstreamConcurrency and
+// ConnPerAddress are the defaults of the host limits that inherit (0 = off); Total adds the instance-wide rate per
+// address (TotalRate, TotalBurst) to every rate-limited server.
+type GlobalLimits struct {
+	Enabled               bool
+	Rate, Burst           int
+	UpstreamConcurrency   int
+	ConnPerAddress        int
+	Total                 bool
+	TotalRate, TotalBurst int
 }
 
 // LocalCIDRs are the private, loopback and link-local ranges (a copy of adminnet.DefaultCIDRs).

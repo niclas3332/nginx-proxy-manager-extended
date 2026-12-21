@@ -159,3 +159,65 @@ func TestRenderedTLSConfigPasses(t *testing.T) {
 		t.Fatalf("nginx -t: %v", err)
 	}
 }
+
+// TestRenderedLimitsConfigPasses runs "nginx -t" on a config with every DoS limit in use: the shared rate, an own rate,
+// the total, connections per address and the upstream concurrency (proxy and Node/PHP app hosts), with the exempt file.
+func TestRenderedLimitsConfigPasses(t *testing.T) {
+	bin, err := exec.LookPath("nginx")
+	if err != nil {
+		if os.Getenv("NPME_TEST_NGINX") == "1" {
+			t.Fatalf("NPME_TEST_NGINX=1 but nginx is not on PATH: %v", err)
+		}
+		t.Skip("nginx is not on PATH (set NPME_TEST_NGINX=1 to require it)")
+	}
+	dir := t.TempDir()
+	o := Options{
+		GenDir: filepath.Join(dir, "gen"), RunDir: filepath.Join(dir, "run"), HTTPPort: 8080, HTTPSPort: 8443,
+		CertsDir: filepath.Join(dir, "certs"), ACMEWebroot: filepath.Join(dir, "acme"), SitesDir: filepath.Join(dir, "sites"),
+		AppsDir: filepath.Join(dir, "apps"), AppMarkerDir: filepath.Join(dir, "run", "apps"),
+		DeploySocket: filepath.Join(dir, "run", "deploy.sock"), RateExemptFile: filepath.Join(dir, "run", "ratelimit-exempt.conf"),
+	}
+	if err := os.MkdirAll(o.RunDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(o.RateExemptFile, []byte("geo $npme_rl_exempt {\n    default 0;\n    127.0.0.0/8 1;\n}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	px := proxyHost(idA, "10.0.0.5")
+	px.Proxy.Caching, px.Proxy.Locations = true, []hosts.Location{{Path: "/api"}}
+	px.Limits = hosts.HostLimits{Rate: hosts.LimitSetting{Mode: hosts.LimitOwn, Value: 5, Burst: 10},
+		ConnPerAddress: hosts.LimitSetting{Mode: hosts.LimitOwn, Value: 20}}
+	site := proxyHost(idB, "")
+	site.Kind, site.Proxy, site.Domains = hosts.KindSite, nil, []string{"site.example.com"}
+	site.Site, site.Limits.Rate = &hosts.SiteConfig{SiteID: "0190ab12-0000-7000-8000-000000000051"}, hosts.LimitSetting{Mode: hosts.LimitOff}
+	const nodeID, phpID = "0190ab12-0000-7000-8000-0000000000a1", "0190ab12-0000-7000-8000-0000000000a2"
+	node := proxyHost("0190ab12-0000-7000-8000-000000000010", "")
+	node.Kind, node.Proxy, node.Domains, node.App = hosts.KindApp, nil, []string{"node.example.com"}, &hosts.AppConfig{AppID: nodeID}
+	php := proxyHost("0190ab12-0000-7000-8000-000000000011", "")
+	php.Kind, php.Proxy, php.Domains, php.App = hosts.KindApp, nil, []string{"php.example.com"}, &hosts.AppConfig{AppID: phpID}
+	php.Limits.Rate = hosts.LimitSetting{Mode: hosts.LimitOwn, Value: 7} // burst 0: nginx refuses "burst=0"
+	st := hosts.State{
+		Hosts: []hosts.Host{px, site, node, php},
+		Apps: map[string]hosts.AppTarget{
+			nodeID: {Port: 20001, Runtime: "node", VersionID: "0190ab12-0000-7000-8000-0000000000f1"},
+			phpID:  {Port: 20002, Runtime: "php", VersionID: "0190ab12-0000-7000-8000-0000000000f2", UploadMaxMB: 32},
+		},
+		Limits: Limits{Enabled: true, Rate: 50, Burst: 1000, UpstreamConcurrency: 20, ConnPerAddress: 100, Total: true, TotalRate: 200, TotalBurst: 2000},
+	}
+	files, err := Render(st, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range files {
+		path := filepath.Join(o.GenDir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, content, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := (&ExecTester{Bin: bin, RunDir: o.RunDir}).Test(context.Background(), filepath.Join(o.GenDir, "nginx.conf")); err != nil {
+		t.Fatalf("nginx -t: %v", err)
+	}
+}

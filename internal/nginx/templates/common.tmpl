@@ -192,6 +192,7 @@ map ${{.Var}} ${{.RootVar}} {
     # CrowdSec AppSec: every request is checked first (method, URI and headers; never the body)
     auth_request /.npme-appsec;
 {{- end}}
+{{- template "limitsrv" .}}
 {{- end}}
 
 {{define "crowdsec"}}

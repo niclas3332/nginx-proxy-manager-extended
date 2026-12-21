@@ -308,6 +308,9 @@ func (h *Host) Validate() error {
 	if h.CrowdSecAppSec && !inList(string(h.Kind), "proxy", "site", "app") {
 		return invalid("crowdsec_appsec", "only proxy, site and app hosts can use CrowdSec AppSec")
 	}
+	if err := h.validLimits(); err != nil {
+		return err
+	}
 
 	// exactly the matching config
 	if (h.Kind == KindProxy) != (h.Proxy != nil) {
@@ -615,4 +618,48 @@ func (p *ProxyProfile) Validate() error {
 		return invalid("cidrs", "an enabled profile needs at least one CIDR")
 	}
 	return validCIDRs("cidrs", p.CIDRs)
+}
+
+// validLimits checks the DoS limits: only proxy, site and app hosts set them (every other kind inherits, which renders
+// nothing), a mode of inherit, off or own, values only with own and inside the bounds, and no upstream concurrency on a
+// site host (it has no upstream).
+func (h *Host) validLimits() error {
+	l := h.Limits
+	if l.IsZero() {
+		return nil
+	}
+	if !inList(string(h.Kind), "proxy", "site", "app") {
+		return invalid("limits", "only proxy, site and app hosts have limits")
+	}
+	if h.Kind == KindSite && !l.UpstreamConcurrency.IsInherit() {
+		return invalid("limits.upstream_concurrency", "a site host has no upstream")
+	}
+	check := func(field string, s LimitSetting, max int, burst bool) error {
+		if !inList(s.Mode, "", LimitInherit, LimitOff, LimitOwn) {
+			return invalid(field+".mode", "must be inherit, off or own")
+		}
+		if s.Mode != LimitOwn {
+			if s.Value != 0 || s.Burst != 0 {
+				return invalid(field, "value and burst are only allowed with mode own")
+			}
+			return nil
+		}
+		if s.Value < 1 || s.Value > max {
+			return invalid(field+".value", "must be between 1 and %d", max)
+		}
+		if !burst && s.Burst != 0 {
+			return invalid(field+".burst", "only the request rate has a burst")
+		}
+		if s.Burst < 0 || s.Burst > MaxLimitBurst {
+			return invalid(field+".burst", "must be between 0 and %d", MaxLimitBurst)
+		}
+		return nil
+	}
+	if err := check("limits.rate", l.Rate, MaxLimitRate, true); err != nil {
+		return err
+	}
+	if err := check("limits.upstream_concurrency", l.UpstreamConcurrency, MaxLimitConns, false); err != nil {
+		return err
+	}
+	return check("limits.conn_per_address", l.ConnPerAddress, MaxLimitConns, false)
 }

@@ -256,6 +256,7 @@ func exportHost(h hosts.Host, names map[string]string, targets *Names, secrets b
 			on := true
 			out.CrowdSecAppSec = &on
 		}
+		out.Limits = exportLimits(h.Limits)
 	}
 	if s := h.Site; s != nil {
 		name, _ := targets.targetName(h)

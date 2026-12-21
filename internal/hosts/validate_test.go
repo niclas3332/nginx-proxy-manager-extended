@@ -335,3 +335,56 @@ func TestValidateSecurityHeaders(t *testing.T) {
 		}
 	})
 }
+
+func TestValidateLimits(t *testing.T) {
+	site := func() *Host {
+		h := validProxy()
+		h.Kind, h.Proxy, h.Site = KindSite, nil, &SiteConfig{SiteID: "0190ab12-0000-7000-8000-000000000051"}
+		return h
+	}
+	tests := []struct {
+		name  string
+		host  func() *Host
+		lim   HostLimits
+		field string // "" = valid
+	}{
+		{"default", validProxy, HostLimits{}, ""},
+		{"own rate", validProxy, HostLimits{Rate: LimitSetting{Mode: LimitOwn, Value: 10000, Burst: 100000}}, ""},
+		{"off and inherit", validProxy, HostLimits{Rate: LimitSetting{Mode: LimitOff}, UpstreamConcurrency: LimitSetting{Mode: LimitInherit}}, ""},
+		{"rate 0", validProxy, HostLimits{Rate: LimitSetting{Mode: LimitOwn}}, "limits.rate.value"},
+		{"rate too high", validProxy, HostLimits{Rate: LimitSetting{Mode: LimitOwn, Value: 10001}}, "limits.rate.value"},
+		{"burst too high", validProxy, HostLimits{Rate: LimitSetting{Mode: LimitOwn, Value: 5, Burst: 100001}}, "limits.rate.burst"},
+		{"negative burst", validProxy, HostLimits{Rate: LimitSetting{Mode: LimitOwn, Value: 5, Burst: -1}}, "limits.rate.burst"},
+		{"value without own", validProxy, HostLimits{Rate: LimitSetting{Mode: LimitOff, Value: 5}}, "limits.rate"},
+		{"burst on inherit", validProxy, HostLimits{Rate: LimitSetting{Burst: 5}}, "limits.rate"},
+		{"unknown mode", validProxy, HostLimits{ConnPerAddress: LimitSetting{Mode: "max"}}, "limits.conn_per_address.mode"},
+		{"concurrency bounds", validProxy, HostLimits{UpstreamConcurrency: LimitSetting{Mode: LimitOwn, Value: 10001}}, "limits.upstream_concurrency.value"},
+		{"concurrency burst", validProxy, HostLimits{UpstreamConcurrency: LimitSetting{Mode: LimitOwn, Value: 5, Burst: 1}}, "limits.upstream_concurrency.burst"},
+		{"connections", validProxy, HostLimits{ConnPerAddress: LimitSetting{Mode: LimitOwn, Value: 10000}}, ""},
+		{"site rate", site, HostLimits{Rate: LimitSetting{Mode: LimitOwn, Value: 5}}, ""},
+		{"site concurrency", site, HostLimits{UpstreamConcurrency: LimitSetting{Mode: LimitOwn, Value: 5}}, "limits.upstream_concurrency"},
+		{"site concurrency off", site, HostLimits{UpstreamConcurrency: LimitSetting{Mode: LimitOff}}, "limits.upstream_concurrency"},
+		{"redirect", func() *Host {
+			h := validProxy()
+			h.Kind, h.Proxy, h.Redirect = KindRedirect, nil, &RedirectConfig{Scheme: "https", Domain: "b.example.com", Code: 301}
+			return h
+		}, HostLimits{Rate: LimitSetting{Mode: LimitOff}}, "limits"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := tt.host()
+			h.Limits = tt.lim
+			err := h.Validate()
+			if tt.field == "" {
+				if err != nil {
+					t.Fatalf("Validate: %v", err)
+				}
+				return
+			}
+			var ve *ValidationError
+			if !errors.As(err, &ve) || ve.Field != tt.field {
+				t.Fatalf("Validate = %v, want a ValidationError for %s", err, tt.field)
+			}
+		})
+	}
+}

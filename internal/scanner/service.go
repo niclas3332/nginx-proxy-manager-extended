@@ -136,6 +136,12 @@ type Service struct {
 	// Guarded by cfgMu.
 	onUA   func(patterns []string)
 	uaSent []string
+	// onNever gets the never-block prefixes (SetOnNeverBlock) and onLimits the request rate rule in use (SetOnLimits);
+	// neverSent and limitsSent are what they got last (nil = nothing yet). Guarded by cfgMu.
+	onNever    func([]netip.Prefix)
+	neverSent  []netip.Prefix
+	onLimits   func(RateRule)
+	limitsSent *RateRule
 
 	// opMu serializes every change of a block (database row, in-memory entry and marker files) and the file sync.
 	opMu sync.Mutex
@@ -169,6 +175,9 @@ type Service struct {
 	// swRefused are the refused addresses and names of both sweep trackers at the last tracker sweep.
 	swRefused uint64
 	stats     ruleStats
+	// rates counts the 429s of the request rate per address (flood ban), limited the limited requests per host.
+	rates   rateTracker
+	limited limitedStats
 
 	lastQueueWarn atomic.Int64
 	lastCapWarn   atomic.Int64
@@ -411,6 +420,10 @@ func (s *Service) signalRecheck() {
 // rule of its hits in r.Rule (rowRule), which the analytics row stores.
 func (s *Service) Observe(r *analytics.Request) {
 	c := s.cfg.Load()
+	if r.Blocked == analytics.BlockedRate || r.Blocked == analytics.BlockedConn {
+		s.observeLimited(c, r) // limited by nginx: nothing else to score
+		return
+	}
 	eff := &c.eff
 	var (
 		hits     []string
@@ -938,6 +951,7 @@ func (s *Service) forgetLocked(ip netip.Addr) {
 	s.tr.forget(ip)
 	s.sw.forget(ip)
 	s.fleetSw.forget(ip)
+	s.rates.forget(ip)
 }
 
 // Settings returns this instance's stored settings (without the fleet's rules; see EffectiveSettings) and whether

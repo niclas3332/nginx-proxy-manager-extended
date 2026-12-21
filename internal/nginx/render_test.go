@@ -2,6 +2,7 @@ package nginx
 
 import (
 	"errors"
+	"fmt"
 	"regexp"
 	"slices"
 	"strings"
@@ -394,7 +395,7 @@ func TestRenderAccessLog(t *testing.T) {
 	f := mustRender(t, st, o)
 	conf := string(f["nginx.conf"])
 	mustContain(t, "nginx.conf", conf, "log_format npme_json escape=json",
-		`"fwd":"$npme_fwd","fwd_ip":"$npme_fwd_ip","blk":"$npme_blk","uab":"$npme_ua_hit"}';`, `map $npme_fwd $npme_fwd_ip { cf $http_cf_connecting_ip; xff $npme_xff_last; default ""; }`,
+		`"fwd":"$npme_fwd","fwd_ip":"$npme_fwd_ip","blk":"$npme_blk$npme_limited","uab":"$npme_ua_hit"}';`, `map $npme_fwd $npme_fwd_ip { cf $http_cf_connecting_ip; xff $npme_xff_last; default ""; }`,
 		"access_log syslog:server=unix:/run/npme/log/access.sock,nohostname,tag=npme npme_json;",
 		"large_client_header_buffers 4 32k;", "server_names_hash_bucket_size 512;", `set $npme_host "";`)
 	if strings.Contains(conf, "access_log off") {
@@ -824,7 +825,7 @@ func TestUABlockRender(t *testing.T) {
 	mustContain(t, "nginx.conf", conf, "include /run/npme/blocks-ua.conf;",
 		`map $uri $npme_ua_exempt { ~^/\.well-known/acme-challenge/ 1; ~^/api/deploy$ 1; ~^/api/hooks/git/ 1; ~^/api/fleet/ 1; default 0; }`,
 		`map "$npme_ua_exempt:$npme_ua_match" $npme_ua_hit { "~^0:(?<npme_uam>.+)$" $npme_uam; default ""; }`,
-		`"fwd_ip":"$npme_fwd_ip","blk":"$npme_blk","uab":"$npme_ua_hit"}';`)
+		`"fwd_ip":"$npme_fwd_ip","blk":"$npme_blk$npme_limited","uab":"$npme_ua_hit"}';`)
 
 	flat := func(s string) string { return strings.Join(strings.Fields(s), " ") }
 	checks := "if (-f /run/npme/blocks/$remote_addr) { set $npme_blk scanner; return 444; } " +
@@ -865,4 +866,154 @@ func TestUABlockRender(t *testing.T) {
 		t.Errorf("user-agent check without UABlockFile:\n%s", text)
 	}
 	mustContain(t, "nginx.conf", string(f["nginx.conf"]), `map "" $npme_ua_hit { default ""; }`)
+}
+
+// TestLimitsRender: the DoS limits render per host from the global defaults and the host's inherit/off/own settings.
+func TestLimitsRender(t *testing.T) {
+	const idC, idD, idE = "0190ab12-0000-7000-8000-00000000000c", "0190ab12-0000-7000-8000-00000000000d",
+		"0190ab12-0000-7000-8000-00000000000e"
+	px := proxyHost(idA, "10.0.0.5")
+	px.Proxy.Locations, px.DeployEndpoint, px.CertificateID = []hosts.Location{{Path: "/api"}}, true, "cert-1"
+	site := proxyHost(idB, "")
+	site.Kind, site.Proxy, site.Domains = hosts.KindSite, nil, []string{"site.example.com"}
+	site.Site = &hosts.SiteConfig{SiteID: "0190ab12-0000-7000-8000-000000000051"}
+	app := proxyHost(idC, "")
+	app.Kind, app.Proxy, app.Domains = hosts.KindApp, nil, []string{"app2.example.com"}
+	app.App = &hosts.AppConfig{AppID: "0190ab12-0000-7000-8000-0000000000a1"}
+	admin := proxyHost(idD, "")
+	admin.Kind, admin.Proxy, admin.Domains, admin.CertificateID = hosts.KindAdmin, nil, []string{"npme.example.com"}, "cert-1"
+	status := proxyHost(idE, "")
+	status.Kind, status.Proxy, status.Domains = hosts.KindStatus, nil, []string{"status.example.com"}
+	st := hosts.State{Hosts: []hosts.Host{px, site, app, admin, status}, ReadyCerts: map[string]bool{"cert-1": true},
+		Apps:   map[string]hosts.AppTarget{app.App.AppID: {Port: 20001, Runtime: "node", VersionID: "0190ab12-0000-7000-8000-0000000000f1"}},
+		Limits: Limits{Enabled: true, Rate: 50, Burst: 1000}}
+	o := opts()
+	o.AdminSocket, o.StatusSocket, o.SitesDir, o.DeploySocket = "/run/npme/admin.sock", "/run/npme/status.sock", "/data/sites", "/run/npme/deploy.sock"
+	o.AppsDir, o.AppMarkerDir, o.RateExemptFile = "/data/apps", "/run/npme/apps", "/run/npme/ratelimit-exempt.conf"
+	render := func(st hosts.State) Files {
+		t.Helper()
+		return mustRender(t, st, o)
+	}
+	file := func(f Files, id string) string { return string(f["http/"+id+".conf"]) }
+	const rate50 = "limit_req zone=npme_rl_50 burst=1000 nodelay;"
+
+	// default: one zone of the shared rate on proxy, site and app hosts and the plain-HTTP default server
+	f := render(st)
+	conf := string(f["nginx.conf"])
+	mustContain(t, "nginx.conf", conf, "include /run/npme/ratelimit-exempt.conf;",
+		`map $npme_rl_exempt $npme_rl_addr { 1 ""; default $binary_remote_addr; }`,
+		`limit_req_zone $npme_rl_key zone=npme_rl_50:20m rate=50r/s;`, "limit_req_status 429;", "limit_conn_status 503;",
+		`map "$limit_req_status:$limit_conn_status" $npme_limited { ~^REJECTED: rate; ~:REJECTED$ conn; default ""; }`,
+		`map $limit_req_status $npme_retry_after { REJECTED 1; default ""; }`, `"blk":"$npme_blk$npme_limited"`)
+	if n := strings.Count(conf, "limit_req_zone"); n != 1 {
+		t.Errorf("nginx.conf: %d limit_req_zone, want 1:\n%s", n, conf)
+	}
+	if i := strings.Index(conf, "listen 8443 ssl default_server;"); i < 0 || !strings.Contains(conf[:i], rate50) || strings.Contains(conf[i:], "limit_req ") {
+		t.Errorf("the plain-HTTP default server (only) has the shared rate:\n%s", conf)
+	}
+	for _, id := range []string{idA, idB, idC} {
+		text := file(f, id)
+		mustContain(t, id, text, rate50, "add_header Retry-After $npme_retry_after always;", `set $npme_hid "`+id+`";`)
+		if strings.Contains(text, "limit_conn") {
+			t.Errorf("%s: connection limits without a setting:\n%s", id, text)
+		}
+	}
+	for _, id := range []string{idD, idE} {
+		if text := file(f, id); strings.Contains(text, "limit_req") || strings.Contains(text, "Retry-After") {
+			t.Errorf("%s (admin/status) is limited:\n%s", id, text)
+		}
+	}
+
+	// own rate 5 → a second zone; mode off → no limit_req on that host
+	own, off := st, st
+	own.Hosts = slices.Clone(st.Hosts)
+	own.Hosts[1].Limits.Rate = hosts.LimitSetting{Mode: hosts.LimitOwn, Value: 5, Burst: 2}
+	f = render(own)
+	mustContain(t, "nginx.conf", string(f["nginx.conf"]), "zone=npme_rl_5:20m rate=5r/s;", "zone=npme_rl_50:20m rate=50r/s;")
+	mustContain(t, "site", file(f, idB), "limit_req zone=npme_rl_5 burst=2 nodelay;")
+	own.Hosts[1].Limits.Rate.Burst = 0 // nginx refuses "burst=0": no burst at all
+	mustContain(t, "site", file(render(own), idB), "limit_req zone=npme_rl_5;")
+	off.Hosts = slices.Clone(st.Hosts)
+	off.Hosts[0].Limits.Rate = hosts.LimitSetting{Mode: hosts.LimitOff}
+	f = render(off)
+	if text := file(f, idA); strings.Contains(text, "limit_req") {
+		t.Errorf("mode off renders a limit_req:\n%s", text)
+	}
+
+	// a global upstream concurrency of 20 is inherited only in the proxied locations; own 5 wins; off drops it
+	conc := st
+	conc.Limits.UpstreamConcurrency = 20
+	f = render(conc)
+	text := file(f, idA)
+	if n := strings.Count(text, "limit_conn npme_conn_host 20;"); n != 2 { // location / and /api
+		t.Errorf("proxy host: %d upstream limits, want 2 (the proxied locations):\n%s", n, text)
+	}
+	for _, b := range locationBlocks(text) {
+		if (strings.Contains(b, "acme-challenge") || strings.Contains(b, "/api/deploy") || strings.Contains(b, "/api/hooks/git/")) && strings.Contains(b, "limit_conn") {
+			t.Errorf("an ACME/deploy/git hook location has the upstream limit:\n%s", b)
+		}
+	}
+	mustContain(t, "nginx.conf", string(f["nginx.conf"]), "limit_conn_zone $npme_hid zone=npme_conn_host:1m;")
+	mustContain(t, "app", file(f, idC), "limit_conn npme_conn_host 20;")
+	if strings.Contains(file(f, idB), "limit_conn") {
+		t.Errorf("a site host has an upstream limit:\n%s", file(f, idB))
+	}
+	conc.Hosts = slices.Clone(st.Hosts)
+	conc.Hosts[0].Limits.UpstreamConcurrency = hosts.LimitSetting{Mode: hosts.LimitOwn, Value: 5}
+	conc.Hosts[2].Limits.UpstreamConcurrency = hosts.LimitSetting{Mode: hosts.LimitOff}
+	f = render(conc)
+	if text := file(f, idA); strings.Count(text, "limit_conn npme_conn_host 5;") != 2 || strings.Contains(text, "npme_conn_host 20") {
+		t.Errorf("own concurrency 5 does not win:\n%s", text)
+	}
+	if text := file(f, idC); strings.Contains(text, "limit_conn") {
+		t.Errorf("concurrency off renders a limit:\n%s", text)
+	}
+
+	// the total: a zone keyed by address only and a second limit_req in every limited server, also with the rate off
+	tot := off
+	tot.Limits.Total, tot.Limits.TotalRate, tot.Limits.TotalBurst = true, 200, 2000
+	f = render(tot)
+	conf = string(f["nginx.conf"])
+	mustContain(t, "nginx.conf", conf, "limit_req_zone $npme_rl_addr zone=npme_rl_total:20m rate=200r/s;")
+	const total = "limit_req zone=npme_rl_total burst=2000 nodelay;"
+	if i := strings.Index(conf, "listen 8443 ssl default_server;"); i < 0 || !strings.Contains(conf[:i], total) {
+		t.Errorf("the plain-HTTP default server lacks the total:\n%s", conf)
+	}
+	for _, id := range []string{idA, idB, idC} {
+		mustContain(t, id, file(f, id), total, "add_header Retry-After $npme_retry_after always;")
+	}
+	if text := file(f, idA); strings.Contains(text, "npme_rl_50") {
+		t.Errorf("rate off still uses the shared rate:\n%s", text)
+	}
+	if text := file(f, idD) + file(f, idE); strings.Contains(text, "npme_rl_total") {
+		t.Errorf("admin or status host has the total:\n%s", text)
+	}
+
+	// nothing in use: no zone, the log field map stays
+	none := st
+	none.Limits = Limits{}
+	f = render(none)
+	if text := all(f); strings.Contains(text, "limit_req") || strings.Contains(text, "limit_conn") || strings.Contains(text, "ratelimit-exempt") {
+		t.Errorf("limits without a limit in use:\n%s", text)
+	}
+	mustContain(t, "nginx.conf", string(f["nginx.conf"]), `map "" $npme_limited { default ""; }`)
+
+	// 17 distinct rates (16 own + the shared one) → 422
+	many := st
+	many.Hosts = slices.Clone(st.Hosts)
+	for i := range 16 {
+		h := proxyHost(fmt.Sprintf("0190ab12-0000-7000-8000-0000000001%02d", i), "10.0.0.5")
+		h.Domains = []string{fmt.Sprintf("r%d.example.com", i)}
+		h.Limits.Rate = hosts.LimitSetting{Mode: hosts.LimitOwn, Value: 100 + i}
+		many.Hosts = append(many.Hosts, h)
+	}
+	_, err := Render(many, o)
+	var ve *hosts.ValidationError
+	if !errors.As(err, &ve) || !strings.Contains(ve.Reason, "Too many different request rates") {
+		t.Fatalf("17 rates: err = %v, want a ValidationError about too many rates", err)
+	}
+	many.Hosts = many.Hosts[:len(many.Hosts)-1] // 16 rates are fine
+	if _, err := Render(many, o); err != nil {
+		t.Fatalf("16 rates: %v", err)
+	}
 }
