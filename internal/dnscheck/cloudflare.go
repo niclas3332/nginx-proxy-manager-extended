@@ -15,6 +15,66 @@ import (
 // MaxCloudflareCalls is the default bound of Cloudflare API calls of one check (zone lookups and record lists).
 const MaxCloudflareCalls = 40
 
+// Instance-wide budget of the DNS check's Cloudflare calls: half of Cloudflare's 1,200 requests per 5 minutes, so
+// checks never use up the limit DNS management and ACME need (they are not counted here).
+const (
+	BudgetCalls  = 600
+	BudgetWindow = 5 * time.Minute
+)
+
+// Budget is a sliding-window count of Cloudflare calls shared by every DNS check of the instance. Safe for concurrent
+// use.
+type Budget struct {
+	mu     sync.Mutex
+	calls  []time.Time
+	limit  int
+	window time.Duration
+	now    func() time.Time
+}
+
+// NewBudget returns a budget of limit calls per window; now nil = time.Now.
+func NewBudget(limit int, window time.Duration, now func() time.Time) *Budget {
+	if now == nil {
+		now = time.Now
+	}
+	return &Budget{limit: limit, window: window, now: now}
+}
+
+func (b *Budget) prune(now time.Time) {
+	i := 0
+	for i < len(b.calls) && now.Sub(b.calls[i]) >= b.window {
+		i++
+	}
+	b.calls = b.calls[i:]
+}
+
+// Available reports whether at least one call is left.
+func (b *Budget) Available() bool {
+	if b == nil {
+		return true
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.prune(b.now())
+	return len(b.calls) < b.limit
+}
+
+// take counts one call; false when the window is full.
+func (b *Budget) take() bool {
+	if b == nil {
+		return true
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	now := b.now()
+	b.prune(now)
+	if len(b.calls) >= b.limit {
+		return false
+	}
+	b.calls = append(b.calls, now)
+	return true
+}
+
 // Zone cache lifetimes: a found zone 10 minutes, a name that is no zone of the credential 1 minute.
 const (
 	zoneCacheTTL     = 10 * time.Minute
@@ -95,10 +155,20 @@ type Cloudflare struct {
 	Cache *ZoneCache
 	// MaxCalls bounds the Cloudflare API calls of this check (0 = MaxCloudflareCalls).
 	MaxCalls int
+	// Budget is the instance-wide budget of every check (nil = none).
+	Budget *Budget
 
-	mu    sync.Mutex
-	zones map[string]cfZone
-	calls int
+	mu     sync.Mutex
+	zones  map[string]cfZone
+	calls  int
+	paused bool
+}
+
+// Paused reports whether the instance-wide budget stopped a Cloudflare lookup of this check.
+func (cf *Cloudflare) Paused() bool {
+	cf.mu.Lock()
+	defer cf.mu.Unlock()
+	return cf.paused
 }
 
 type cfZone struct {
@@ -113,10 +183,12 @@ func (cf *Cloudflare) Linked() bool { return cf != nil && len(cf.Clients) > 0 }
 var (
 	errCFZone   = errors.New("no linked Cloudflare credential can read this zone")
 	errCFBudget = errors.New("too many Cloudflare lookups in one check; check fewer domains at once")
+	// ErrCFPaused: the instance-wide budget of Cloudflare calls is used up for now.
+	ErrCFPaused = errors.New("Cloudflare check paused for a few minutes")
 )
 
-// spend counts one Cloudflare API call; false when the check used its budget.
-func (cf *Cloudflare) spend() bool {
+// spend counts one Cloudflare API call against the check's and the instance's budget; the error says which is used up.
+func (cf *Cloudflare) spend() error {
 	limit := cf.MaxCalls
 	if limit <= 0 {
 		limit = MaxCloudflareCalls
@@ -124,10 +196,14 @@ func (cf *Cloudflare) spend() bool {
 	cf.mu.Lock()
 	defer cf.mu.Unlock()
 	if cf.calls >= limit {
-		return false
+		return errCFBudget
+	}
+	if !cf.Budget.take() {
+		cf.paused = true
+		return ErrCFPaused
 	}
 	cf.calls++
-	return true
+	return nil
 }
 
 // zoneByName looks up one zone name with one credential: from the cache, else one API call (counted).
@@ -142,8 +218,8 @@ func (cf *Cloudflare) zoneByName(ctx context.Context, i int, name string) (cfapi
 			return e.zone, nil
 		}
 	}
-	if !cf.spend() {
-		return cfapi.Zone{}, errCFBudget
+	if err := cf.spend(); err != nil {
+		return cfapi.Zone{}, err
 	}
 	z, err := cf.Clients[i].ZoneByName(ctx, name)
 	switch {
@@ -181,7 +257,7 @@ func (cf *Cloudflare) zone(ctx context.Context, name, hint string) (cfZone, erro
 				continue
 			}
 			if err != nil {
-				if errors.Is(err, errCFBudget) {
+				if errors.Is(err, errCFBudget) || errors.Is(err, ErrCFPaused) {
 					return cfZone{}, err
 				}
 				if firstErr == nil {
@@ -218,8 +294,8 @@ func (cf *Cloudflare) Records(ctx context.Context, name, zoneHint string, r Reso
 		names = append(names, "*"+name[i:])
 	}
 	for _, n := range names {
-		if !cf.spend() {
-			return nil, false, errCFBudget
+		if err := cf.spend(); err != nil {
+			return nil, false, err
 		}
 		recs, err := z.client.ListRecords(ctx, z.id, n)
 		if err != nil {

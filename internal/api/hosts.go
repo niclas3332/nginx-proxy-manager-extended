@@ -650,7 +650,7 @@ func registerHosts(h huma.API, d Deps) {
 		if len(snippetSet(model)) > 0 && !p.Can(authz.ScopeHostsSnippets, authz.KindHost, "*") {
 			return nil, missingScope(authz.ScopeHostsSnippets)
 		}
-		if err := hostDNSCheck(ctx, d, in.Body.DNS); err != nil {
+		if err := hostDNSCheck(ctx, d, in.Body.DNS, len(model.Domains)); err != nil {
 			return nil, err
 		}
 		res, err := d.Proxy.CreateHost(ctx, actorOf(ctx, in.ip), model, in.DryRun)
@@ -710,7 +710,7 @@ func registerHosts(h huma.API, d Deps) {
 		if !slices.Equal(snippetSet(stored), snippetSet(model)) && !p.Can(authz.ScopeHostsSnippets, authz.KindHost, in.ID) {
 			return nil, missingScope(authz.ScopeHostsSnippets)
 		}
-		if err := hostDNSCheck(ctx, d, in.Body.DNS); err != nil {
+		if err := hostDNSCheck(ctx, d, in.Body.DNS, len(model.Domains)); err != nil {
 			return nil, err
 		}
 		res, err := d.Proxy.UpdateHost(ctx, actorOf(ctx, in.ip), in.ID, model, in.DryRun)

@@ -21,7 +21,8 @@ const dnsAbout = " DNS management uses the DNS credentials with \"Use for DNS ma
 	"npme marks the records it creates in the record comment (npme, or npme:<instance>:<host id> for a host) and changes " +
 	"other records only with confirm=true; records of a Cloudflare Tunnel (CNAME to *.cfargotunnel.com) are never changed (409 dns_record_protected)."
 
-const dnsWriteLimit = " At most 20 record changes per minute per user or token and 30 per instance (429 rate_limited)."
+const dnsWriteLimit = " At most 20 DNS operations per minute per user or token and 30 per instance (429 rate_limited); a host sync or a host's " +
+	"record delete counts as one operation, however many records it changes (a host sync changes at most 50 records, else 422 invalid_input)."
 
 func dnsUnavailable() error {
 	return Err(http.StatusServiceUnavailable, "dns_unavailable", "DNS management is not available.", "Try again later.")
@@ -49,8 +50,11 @@ func dnsError(ctx context.Context, log *slog.Logger, err error) error {
 		return Err(http.StatusNotFound, "dns_record_not_found", err.Error(), "List the records again; it may have been deleted at the provider.")
 	case errors.Is(err, dnsmgmt.ErrRateLimited):
 		return huma.ErrorWithHeaders(Err(http.StatusTooManyRequests, "rate_limited",
-			"Too many DNS record changes: at most 20 per minute per user or token, 30 per instance.", "Wait a minute and try again."),
+			"Too many DNS changes: at most 20 operations per minute per user or token, 30 per instance.", "Wait a minute and try again."),
 			http.Header{"Retry-After": {"60"}})
+	case errors.Is(err, dnsmgmt.ErrTooManyChanges):
+		return Err(http.StatusUnprocessableEntity, "invalid_input", err.Error()+".",
+			"Send fewer records per sync-host-dns call (split the host's domains into several calls), or remove the stale records first with delete-dns-record.")
 	case errors.Is(err, dnsmgmt.ErrUnsupported):
 		return Err(http.StatusUnprocessableEntity, "invalid_input", err.Error(), "Use a DNS credential with provider cloudflare.")
 	case errors.As(err, &verr), errors.Is(err, hosts.ErrInvalid):

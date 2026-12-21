@@ -52,7 +52,8 @@ const (
 var (
 	ErrZoneNotFound   = errors.New("no zone of a DNS credential used for DNS management has this ID")
 	ErrRecordNotFound = errors.New("the zone has no record with this ID")
-	ErrRateLimited    = errors.New("too many DNS record changes")
+	ErrRateLimited    = errors.New("too many DNS changes")
+	ErrTooManyChanges = fmt.Errorf("one host sync changes at most %d records", MaxSyncChanges)
 	ErrUnsupported    = errors.New("DNS management supports Cloudflare DNS credentials only")
 )
 
@@ -619,8 +620,8 @@ func (s *Service) collect(ctx context.Context, zones []linkedZone) ([]ZoneRecord
 	return out, errs, nil
 }
 
-// takeFor reserves n writes for the caller: at most 20 per minute per user or root token and 30 per instance; false
-// when they do not fit (nothing is reserved then).
+// takeFor reserves n operations for the caller (a record change, or one whole host sync or host record delete): at
+// most 20 per minute per user or root token and 30 per instance; false when they do not fit (nothing is reserved).
 func (s *Service) takeFor(a Actor, n int) bool {
 	p := a.Principal
 	key := string(p.Kind) + ":" + p.UserID + ":" + cmp.Or(p.RootTokenID, p.TokenID)

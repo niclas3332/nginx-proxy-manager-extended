@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/dnscheck"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/dnsmgmt"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/fleet"
 )
@@ -207,5 +208,71 @@ func TestCheckHostDNSRights(t *testing.T) {
 		if i < 30 && code != 200 || i == 30 && code != 429 {
 			t.Fatalf("check %d: status %d", i+1, code)
 		}
+	}
+}
+
+// Re-review I4: a single report never decides the controller's address, also when it is the only one.
+func TestMajorityAddrNeedsTwoReports(t *testing.T) {
+	if got := majorityAddr([]fleet.ControllerAddress{{Addr: "198.51.100.1", Instances: 1}}); got != "" {
+		t.Errorf("one report = %q, want none", got)
+	}
+	if got := majorityAddr([]fleet.ControllerAddress{{Addr: "198.51.100.1", Instances: 2}}); got != "198.51.100.1" {
+		t.Errorf("two reports = %q", got)
+	}
+}
+
+// Re-review I3: when the instance's Cloudflare budget is used up, the check answers from DNS with the note cloudflare_budget.
+func TestCheckHostDNSBudgetNote(t *testing.T) {
+	oldR, oldB := dnsCheckResolver, dnsCheckBudget
+	dnsCheckResolver = apiFakeResolver{"www.example.com": "192.0.2.10"}
+	dnsCheckBudget = dnscheck.NewBudget(0, dnscheck.BudgetWindow, nil)
+	t.Cleanup(func() { dnsCheckResolver, dnsCheckBudget = oldR, oldB })
+	f := newFixture(t)
+	cookie := f.sessionCookie(t)
+	cred := createCredential(t, f, cookie)
+	if err := f.deps.Store.KVSet(context.Background(), dnsCheckKey, `{"cloudflare_credential_ids":["`+cred+`"]}`); err != nil {
+		t.Fatal(err)
+	}
+	auth := tokenWith(t, f, authz.Grant{Scope: authz.ScopeHostsWrite, Kind: authz.KindAll, ID: "*"},
+		authz.Grant{Scope: authz.ScopeHostsRead, Kind: authz.KindAll, ID: "*"}, authz.Grant{Scope: authz.ScopeCertsRead, Kind: authz.KindAll, ID: "*"})
+	rec := f.do("GET", "/api/v1/hosts/dns-check?domains=www.example.com", "", auth, "")
+	if rec.Code != 200 {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body)
+	}
+	m := decode(t, rec)
+	if fmt.Sprint(m["notes"]) != "[cloudflare_budget]" || m["results"].([]any)[0].(map[string]any)["verdict"] != "resolves" {
+		t.Fatalf("answer = %v", m)
+	}
+}
+
+// Re-review M6: a sync-host-dns with 25 record changes succeeds (one operation); 51 are refused with 422.
+func TestSyncHostDNSManyChanges(t *testing.T) {
+	f := newFixture(t)
+	mem := &memDNS{}
+	d := f.deps
+	d.DNS = dnsmgmt.New(dnsmgmt.Options{Store: d.Store, Creds: d.Certs, Audit: d.Audit, Now: d.Now, Log: d.Log,
+		NewProvider: func(string, map[string]string) (dnsmgmt.Provider, error) { return mem, nil }})
+	h, _ := New(d)
+	g := *f
+	g.handler = h
+	cookie := g.sessionCookie(t)
+	cred := createCredential(t, &g, cookie)
+	if rec := g.do("PUT", "/api/v1/dns-credentials/"+cred+"/dns-management", `{"enabled":true}`, csrfHdr, cookie); rec.Code != 200 {
+		t.Fatalf("link: %d %s", rec.Code, rec.Body)
+	}
+	rec := g.do("POST", "/api/v1/hosts", dnsHostBody(`"www.example.com"`, ""), csrfHdr, cookie)
+	id := decode(t, rec)["host"].(map[string]any)["id"].(string)
+	body := func(n int) string {
+		var recs []string
+		for i := range n {
+			recs = append(recs, fmt.Sprintf(`{"domain":"n%d.example.com","content":"192.0.2.10"}`, i))
+		}
+		return `{"host_id":"` + id + `","records":[` + strings.Join(recs, ",") + `]}`
+	}
+	if rec := g.do("POST", "/api/v1/dns/host-sync", body(51), csrfHdr, cookie); rec.Code != 422 || !strings.Contains(rec.Body.String(), "at most 50") {
+		t.Fatalf("51 changes: %d %s", rec.Code, rec.Body)
+	}
+	if rec := g.do("POST", "/api/v1/dns/host-sync", body(25), csrfHdr, cookie); rec.Code != 200 || len(mem.byName("n24.example.com")) != 1 {
+		t.Fatalf("25 changes: %d %s", rec.Code, rec.Body)
 	}
 }

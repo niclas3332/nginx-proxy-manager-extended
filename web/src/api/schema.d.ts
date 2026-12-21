@@ -1701,7 +1701,7 @@ export interface paths {
         put?: never;
         /**
          * Keep the DNS records of a host
-         * @description Makes the records of a host match records: creates missing A/AAAA records (comment npme:<instance>:<host id>), updates the host's records (content, proxied) and with prune deletes the host's records that are no longer wanted. Never touches a tunnel record; a record npme did not create (or another host's) only with replace. create-host and update-host run the same sync with their dns field after the save; use this operation for a plan or a sync without a host save. Run it on the instance whose DNS credential reaches the zone; content is the public address of the instance that serves the host. dry_run=true only plans (the host form shows the plan). Needs certs:write on all resources and hosts:write on the host (a host of this instance, else 404 host_not_found; without host_id or with another host_instance: hosts:write on all hosts); prune and replace need certs:delete on all resources too. At most 20 record changes per minute per user or token and 30 per instance (429 rate_limited).
+         * @description Makes the records of a host match records: creates missing A/AAAA records (comment npme:<instance>:<host id>), updates the host's records (content, proxied) and with prune deletes the host's records that are no longer wanted. Never touches a tunnel record; a record npme did not create (or another host's) only with replace. create-host and update-host run the same sync with their dns field after the save; use this operation for a plan or a sync without a host save. Run it on the instance whose DNS credential reaches the zone; content is the public address of the instance that serves the host. dry_run=true only plans (the host form shows the plan). Needs certs:write on all resources and hosts:write on the host (a host of this instance, else 404 host_not_found; without host_id or with another host_instance: hosts:write on all hosts); prune and replace need certs:delete on all resources too. At most 20 DNS operations per minute per user or token and 30 per instance (429 rate_limited); a host sync or a host's record delete counts as one operation, however many records it changes (a host sync changes at most 50 records, else 422 invalid_input).
          */
         post: operations["sync-host-dns"];
         delete?: never;
@@ -1726,7 +1726,7 @@ export interface paths {
         post?: never;
         /**
          * Delete the DNS records npme keeps for a host
-         * @description Deletes only the records whose comment names the host; other records stay. Use it when the host is deleted. Recorded as dns_record.deleted per record. At most 20 record changes per minute per user or token and 30 per instance (429 rate_limited).
+         * @description Deletes only the records whose comment names the host; other records stay. Use it when the host is deleted. Recorded as dns_record.deleted per record. At most 20 DNS operations per minute per user or token and 30 per instance (429 rate_limited); a host sync or a host's record delete counts as one operation, however many records it changes (a host sync changes at most 50 records, else 422 invalid_input).
          */
         delete: operations["delete-host-dns-records"];
         options?: never;
@@ -1785,7 +1785,7 @@ export interface paths {
         put?: never;
         /**
          * Create a DNS record
-         * @description Creates an A, AAAA, CNAME or TXT record marked as npme's (comment npme). Answers 201, or 200 with dry_run=true. Recorded in the audit log as dns_record.created. At most 20 record changes per minute per user or token and 30 per instance (429 rate_limited). DNS management uses the DNS credentials with "Use for DNS management" turned on (Cloudflare only). npme marks the records it creates in the record comment (npme, or npme:<instance>:<host id> for a host) and changes other records only with confirm=true; records of a Cloudflare Tunnel (CNAME to *.cfargotunnel.com) are never changed (409 dns_record_protected).
+         * @description Creates an A, AAAA, CNAME or TXT record marked as npme's (comment npme). Answers 201, or 200 with dry_run=true. Recorded in the audit log as dns_record.created. At most 20 DNS operations per minute per user or token and 30 per instance (429 rate_limited); a host sync or a host's record delete counts as one operation, however many records it changes (a host sync changes at most 50 records, else 422 invalid_input). DNS management uses the DNS credentials with "Use for DNS management" turned on (Cloudflare only). npme marks the records it creates in the record comment (npme, or npme:<instance>:<host id> for a host) and changes other records only with confirm=true; records of a Cloudflare Tunnel (CNAME to *.cfargotunnel.com) are never changed (409 dns_record_protected).
          */
         post: operations["create-dns-record"];
         delete?: never;
@@ -1804,13 +1804,13 @@ export interface paths {
         get?: never;
         /**
          * Update a DNS record
-         * @description Replaces type, name, content, TTL and proxied; the comment stays. A record npme did not create needs confirm=true. Recorded as dns_record.updated. At most 20 record changes per minute per user or token and 30 per instance (429 rate_limited). DNS management uses the DNS credentials with "Use for DNS management" turned on (Cloudflare only). npme marks the records it creates in the record comment (npme, or npme:<instance>:<host id> for a host) and changes other records only with confirm=true; records of a Cloudflare Tunnel (CNAME to *.cfargotunnel.com) are never changed (409 dns_record_protected).
+         * @description Replaces type, name, content, TTL and proxied; the comment stays. A record npme did not create needs confirm=true. Recorded as dns_record.updated. At most 20 DNS operations per minute per user or token and 30 per instance (429 rate_limited); a host sync or a host's record delete counts as one operation, however many records it changes (a host sync changes at most 50 records, else 422 invalid_input). DNS management uses the DNS credentials with "Use for DNS management" turned on (Cloudflare only). npme marks the records it creates in the record comment (npme, or npme:<instance>:<host id> for a host) and changes other records only with confirm=true; records of a Cloudflare Tunnel (CNAME to *.cfargotunnel.com) are never changed (409 dns_record_protected).
          */
         put: operations["update-dns-record"];
         post?: never;
         /**
          * Delete a DNS record
-         * @description A record npme did not create needs confirm=true. Recorded as dns_record.deleted. At most 20 record changes per minute per user or token and 30 per instance (429 rate_limited). DNS management uses the DNS credentials with "Use for DNS management" turned on (Cloudflare only). npme marks the records it creates in the record comment (npme, or npme:<instance>:<host id> for a host) and changes other records only with confirm=true; records of a Cloudflare Tunnel (CNAME to *.cfargotunnel.com) are never changed (409 dns_record_protected).
+         * @description A record npme did not create needs confirm=true. Recorded as dns_record.deleted. At most 20 DNS operations per minute per user or token and 30 per instance (429 rate_limited); a host sync or a host's record delete counts as one operation, however many records it changes (a host sync changes at most 50 records, else 422 invalid_input). DNS management uses the DNS credentials with "Use for DNS management" turned on (Cloudflare only). npme marks the records it creates in the record comment (npme, or npme:<instance>:<host id> for a host) and changes other records only with confirm=true; records of a Cloudflare Tunnel (CNAME to *.cfargotunnel.com) are never changed (409 dns_record_protected).
          */
         delete: operations["delete-dns-record"];
         options?: never;
@@ -1828,7 +1828,7 @@ export interface paths {
         get?: never;
         /**
          * Turn Cloudflare's proxy of a DNS record on or off
-         * @description A, AAAA and CNAME records only. A record npme did not create needs confirm=true. Recorded as dns_record.proxied_changed. At most 20 record changes per minute per user or token and 30 per instance (429 rate_limited). DNS management uses the DNS credentials with "Use for DNS management" turned on (Cloudflare only). npme marks the records it creates in the record comment (npme, or npme:<instance>:<host id> for a host) and changes other records only with confirm=true; records of a Cloudflare Tunnel (CNAME to *.cfargotunnel.com) are never changed (409 dns_record_protected).
+         * @description A, AAAA and CNAME records only. A record npme did not create needs confirm=true. Recorded as dns_record.proxied_changed. At most 20 DNS operations per minute per user or token and 30 per instance (429 rate_limited); a host sync or a host's record delete counts as one operation, however many records it changes (a host sync changes at most 50 records, else 422 invalid_input). DNS management uses the DNS credentials with "Use for DNS management" turned on (Cloudflare only). npme marks the records it creates in the record comment (npme, or npme:<instance>:<host id> for a host) and changes other records only with confirm=true; records of a Cloudflare Tunnel (CNAME to *.cfargotunnel.com) are never changed (409 dns_record_protected).
          */
         put: operations["set-dns-record-proxied"];
         post?: never;
@@ -2557,7 +2557,7 @@ export interface paths {
         };
         /**
          * Check where the domains of a host point
-         * @description Read-only (nothing is changed or audited). Looks up the A and AAAA records of up to 20 domains with the resolver of this instance (3 s per lookup) and compares them with the public addresses of this instance (get-public-addresses plus the addresses sent): points_here, proxied (every record is in Cloudflare's published ranges), elsewhere, resolves (no public address known), none, error or invalid. It also looks up the NS records of each registrable domain: when they are Cloudflare's, a Cloudflare DNS credential is linked (update-dns-check-settings) and the caller has certs:read on all resources, the zone's records are read through the Cloudflare API (read-only, 10 s, at most 40 Cloudflare calls per check, zone lookups cached 10 minutes), so a proxied record is judged by its origin address. A caller with hosts:write on all hosts may check any domain and sees private answers; others may check only the domains of hosts they can read (verdict not_allowed for the rest) and get the verdict private without the addresses for a domain that resolves only to private addresses. At most 30 checks per minute per user or token (429 rate_limited).
+         * @description Read-only (nothing is changed or audited). Looks up the A and AAAA records of up to 20 domains with the resolver of this instance (3 s per lookup) and compares them with the public addresses of this instance (get-public-addresses plus the addresses sent): points_here, proxied (every record is in Cloudflare's published ranges), elsewhere, resolves (no public address known), none, error or invalid. It also looks up the NS records of each registrable domain: when they are Cloudflare's, a Cloudflare DNS credential is linked (update-dns-check-settings) and the caller has certs:read on all resources, the zone's records are read through the Cloudflare API (read-only, 10 s, at most 40 Cloudflare calls per check, at most 600 per 5 minutes for all checks of the instance (then note cloudflare_budget and DNS only), zone lookups cached 10 minutes), so a proxied record is judged by its origin address. A caller with hosts:write on all hosts may check any domain and sees private answers; others may check only the domains of hosts they can read (verdict not_allowed for the rest) and get the verdict private without the addresses for a domain that resolves only to private addresses. At most 30 checks per minute per user or token (429 rate_limited).
          */
         get: operations["check-host-dns"];
         put?: never;
@@ -7781,6 +7781,8 @@ export interface components {
              * @description How many Cloudflare credentials are linked for the check
              */
             cloudflare_links: number;
+            /** @description cloudflare_budget: the instance's DNS checks used their Cloudflare budget (600 calls per 5 minutes), so some or all verdicts come from DNS only; the Cloudflare check is paused for a few minutes */
+            notes: "cloudflare_budget"[] | null;
             /** @description The public addresses of this instance the check compared with */
             public_addresses: string[] | null;
             results: components["schemas"]["DnsCheckResultBody"][] | null;
@@ -9402,7 +9404,7 @@ export interface components {
         };
         HostDNSBody: {
             /**
-             * @description The address the records point to (IPv4 = A, IPv6 = AAAA). Omitted: on a managed fleet instance the public address of its fleet URL (IPv4 first); on a fleet controller the public address that more than half of the reporting instances see it connect from; else (or when they do not agree) 422 invalid_input: send it
+             * @description The address the records point to (IPv4 = A, IPv6 = AAAA). Omitted: on a managed fleet instance the public address of its fleet URL (IPv4 first); on a fleet controller the public address that at least two and more than half of the reporting instances see it connect from; else (or when they do not agree) 422 invalid_input: send it
              * @example 192.0.2.10
              */
             address?: string;

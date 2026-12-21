@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/cfapi"
 )
@@ -187,5 +188,40 @@ func TestCheckCloudflareCacheAndBudget(t *testing.T) {
 	}
 	if recordCalls.Load() > 3 || budget == 0 {
 		t.Errorf("record calls %d, budget errors %d: want at most 3 calls and the rest refused", recordCalls.Load(), budget)
+	}
+}
+
+// The instance-wide budget is shared by every check; when it is used up the check answers from DNS and says so.
+func TestCheckCloudflareInstanceBudget(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/zones" {
+			_, _ = w.Write([]byte(`{"success":true,"result":[{"id":"z1","name":"example.net"}]}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"success":true,"result":[{"type":"A","name":"a.example.net","content":"192.0.2.10"}]}`))
+	}))
+	defer srv.Close()
+	cl, _ := cfapi.New(map[string]string{"CF_DNS_API_TOKEN": "tok"}, cfapi.WithBaseURL(srv.URL))
+	r := fakeResolver{ips: map[string][]string{"a.example.net": {"104.16.1.1"}}, ns: map[string][]string{"example.net": {"ana.ns.cloudflare.com"}}}
+	now := time.Unix(1_000_000, 0)
+	budget := NewBudget(2, 5*time.Minute, func() time.Time { return now })
+	check := func() (Result, bool) {
+		cf := &Cloudflare{Clients: []*cfapi.Client{cl}, Budget: budget}
+		g := (&Checker{Resolver: r, Cloudflare: cf}).Check(context.Background(), []string{"a.example.net"}, []string{"192.0.2.10"})[0]
+		return g, cf.Paused()
+	}
+	if g, paused := check(); g.Source != "cloudflare_api" || paused {
+		t.Fatalf("within budget: %+v paused=%v", g, paused)
+	}
+	g, paused := check()
+	if g.Source != "dns" || g.Verdict != Proxied || !paused || g.CloudflareError != ErrCFPaused.Error() {
+		t.Fatalf("budget used up: %+v paused=%v", g, paused)
+	}
+	if budget.Available() {
+		t.Fatal("budget available while used up")
+	}
+	now = now.Add(5 * time.Minute)
+	if !budget.Available() {
+		t.Fatal("budget not back after the window")
 	}
 }

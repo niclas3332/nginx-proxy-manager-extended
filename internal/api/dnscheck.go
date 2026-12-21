@@ -39,6 +39,10 @@ var dnsCheckResolver dnscheck.Resolver
 // 10 minutes, misses 1 minute).
 var dnsCheckZones = dnscheck.NewZoneCache(nil)
 
+// dnsCheckBudget is the instance-wide budget of the DNS check's Cloudflare calls (600 per 5 minutes, all callers).
+// DNS management and ACME do not count against it.
+var dnsCheckBudget = dnscheck.NewBudget(dnscheck.BudgetCalls, dnscheck.BudgetWindow, nil)
+
 type dnsCheckDoc struct {
 	CloudflareCredentialIDs []string `json:"cloudflare_credential_ids"`
 }
@@ -128,6 +132,7 @@ type dnsCheckOutput struct {
 	Body struct {
 		PublicAddresses []string             `json:"public_addresses" doc:"The public addresses of this instance the check compared with"`
 		CloudflareLinks int                  `json:"cloudflare_links" doc:"How many Cloudflare credentials are linked for the check"`
+		Notes           []string             `json:"notes" enum:"cloudflare_budget" doc:"cloudflare_budget: the instance's DNS checks used their Cloudflare budget (600 calls per 5 minutes), so some or all verdicts come from DNS only; the Cloudflare check is paused for a few minutes"`
 		Results         []dnsCheckResultBody `json:"results"`
 	}
 }
@@ -311,7 +316,7 @@ func registerDNSCheck(h huma.API, d Deps) {
 			"elsewhere, resolves (no public address known), none, error or invalid. It also looks up the NS records of each registrable domain: " +
 			"when they are Cloudflare's, a Cloudflare DNS credential is linked (update-dns-check-settings) and the caller has certs:read on " +
 			"all resources, the zone's records are read through the Cloudflare API (read-only, 10 s, at most 40 Cloudflare calls per check, " +
-			"zone lookups cached 10 minutes), so a proxied record is judged by its origin address. " +
+			"at most 600 per 5 minutes for all checks of the instance (then note cloudflare_budget and DNS only), zone lookups cached 10 minutes), so a proxied record is judged by its origin address. " +
 			"A caller with hosts:write on all hosts may check any domain and sees private answers; others may check only the domains " +
 			"of hosts they can read (verdict not_allowed for the rest) and get the verdict private without the addresses for a domain " +
 			"that resolves only to private addresses. At most 30 checks per minute per user or token (429 rate_limited).",
@@ -344,7 +349,7 @@ func registerDNSCheck(h huma.API, d Deps) {
 		}
 		here = dnscheck.PublicOnly(here)
 		c := &dnscheck.Checker{Resolver: dnsCheckResolver}
-		links := 0
+		links, paused := 0, false
 		if p.Can(authz.ScopeCertsRead, authz.KindAll, "*") {
 			doc, err := loadDNSCheckDoc(ctx, d)
 			if err != nil {
@@ -352,7 +357,11 @@ func registerDNSCheck(h huma.API, d Deps) {
 			}
 			links = len(doc.CloudflareCredentialIDs)
 			if ids, clients := cfClients(ctx, d, doc.CloudflareCredentialIDs); len(clients) > 0 {
-				c.Cloudflare = &dnscheck.Cloudflare{Clients: clients, IDs: ids, Cache: dnsCheckZones}
+				if dnsCheckBudget.Available() {
+					c.Cloudflare = &dnscheck.Cloudflare{Clients: clients, IDs: ids, Cache: dnsCheckZones, Budget: dnsCheckBudget}
+				} else {
+					paused = true
+				}
 			}
 		}
 		var domains []string
@@ -367,6 +376,18 @@ func registerDNSCheck(h huma.API, d Deps) {
 		out := &dnsCheckOutput{}
 		out.Body.PublicAddresses = orEmpty(here)
 		out.Body.CloudflareLinks = links
+		if c.Cloudflare != nil && c.Cloudflare.Paused() {
+			paused = true
+		}
+		out.Body.Notes = []string{}
+		if paused {
+			out.Body.Notes = append(out.Body.Notes, "cloudflare_budget")
+			for i := range res {
+				if res[i].Nameservers == "cloudflare" && res[i].Source == "dns" && res[i].CloudflareError == "" {
+					res[i].CloudflareError = dnscheck.ErrCFPaused.Error()
+				}
+			}
+		}
 		out.Body.Results = make([]dnsCheckResultBody, len(in.Domains))
 		j := 0
 		for i, dom := range in.Domains {

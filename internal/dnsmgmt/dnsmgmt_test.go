@@ -284,3 +284,32 @@ func TestWriteLimitPerCaller(t *testing.T) {
 		t.Fatal("30 writes per minute per instance")
 	}
 }
+
+// The limits count operations: a sync with 25 record changes is one operation; more than 50 changes is refused.
+func TestSyncHostCountsOnce(t *testing.T) {
+	storetest.ForEachDialect(t, func(t *testing.T, s *store.Store) {
+		ctx := context.Background()
+		svc, dns := newTest(t, s)
+		a := Actor{Principal: authz.Principal{Kind: authz.PrincipalToken, TokenID: "t1", RootTokenID: "t1"}}
+		recs := func(n int) []HostRecordInput {
+			var out []HostRecordInput
+			for i := range n {
+				out = append(out, HostRecordInput{Domain: fmt.Sprintf("n%d.example.com", i), Content: "192.0.2.50"})
+			}
+			return out
+		}
+		if _, err := svc.SyncHost(ctx, a, HostSync{HostID: "h9", Records: recs(51)}, true); !errors.Is(err, ErrTooManyChanges) {
+			t.Fatalf("51 changes = %v, want ErrTooManyChanges", err)
+		}
+		if _, err := svc.SyncHost(ctx, a, HostSync{HostID: "h9", Records: recs(25)}, false); err != nil {
+			t.Fatalf("25 changes = %v", err)
+		}
+		if dns.writes != 25 {
+			t.Fatalf("writes = %d, want 25", dns.writes)
+		}
+		// one operation used: 19 more fit for this caller, the 20th does not
+		if !svc.takeFor(a, 19) || svc.takeFor(a, 1) {
+			t.Fatal("the sync counted more than one operation")
+		}
+	})
+}

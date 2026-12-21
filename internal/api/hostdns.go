@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/netip"
 	"slices"
@@ -20,7 +21,7 @@ import (
 type hostDNSBody struct {
 	Manage  bool                `json:"manage" doc:"true: after the save, create or update an A/AAAA record for every domain in a zone used for DNS management (comment npme:<instance>:<host id>) and delete this host's records of domains it no longer has. false: no DNS change (same as leaving dns out)"`
 	Proxied *bool               `json:"proxied,omitempty" doc:"Cloudflare's proxy for every record. Omitted: keep the setting of the record that is there (a new record: off)"`
-	Address string              `json:"address,omitempty" maxLength:"64" example:"192.0.2.10" doc:"The address the records point to (IPv4 = A, IPv6 = AAAA). Omitted: on a managed fleet instance the public address of its fleet URL (IPv4 first); on a fleet controller the public address that more than half of the reporting instances see it connect from; else (or when they do not agree) 422 invalid_input: send it"`
+	Address string              `json:"address,omitempty" maxLength:"64" example:"192.0.2.10" doc:"The address the records point to (IPv4 = A, IPv6 = AAAA). Omitted: on a managed fleet instance the public address of its fleet URL (IPv4 first); on a fleet controller the public address that at least two and more than half of the reporting instances see it connect from; else (or when they do not agree) 422 invalid_input: send it"`
 	Domains []hostDNSDomainBody `json:"domains,omitempty" maxItems:"100" doc:"Settings of single domains (others use proxied above)"`
 }
 
@@ -39,12 +40,17 @@ const hostDNSAbout = " With dns.manage=true (needs certs:write on all resources)
 
 // hostDNSCheck refuses a dns field the caller may not use or that is invalid, before the host is saved, and fills in
 // dns.address when it was omitted and this instance knows a trusted public address of itself.
-func hostDNSCheck(ctx context.Context, d Deps, b *hostDNSBody) error {
+func hostDNSCheck(ctx context.Context, d Deps, b *hostDNSBody, domains int) error {
 	if b == nil || !b.Manage {
 		return nil
 	}
 	if err := requireGlobal(ctx, authz.ScopeCertsWrite); err != nil {
 		return err
+	}
+	if domains > dnsmgmt.MaxSyncChanges {
+		return Err(http.StatusUnprocessableEntity, "invalid_input",
+			fmt.Sprintf("dns.manage: a host save syncs at most %d domains (one record change each).", dnsmgmt.MaxSyncChanges),
+			"Save the host without dns and sync its records in parts with sync-host-dns.")
 	}
 	for _, x := range b.Domains {
 		if x.Replace {
@@ -110,7 +116,8 @@ func hostDNSAddress(ctx context.Context, d Deps) string {
 	return ""
 }
 
-// majorityAddr returns the address more than half of the reports name, when it is public; else "".
+// majorityAddr returns the address that at least two instances report and more than half of the reports name, when
+// it is public; else "" (a single report never decides).
 func majorityAddr(reports []fleet.ControllerAddress) string {
 	total, best := 0, fleet.ControllerAddress{}
 	for _, r := range reports {
@@ -119,7 +126,7 @@ func majorityAddr(reports []fleet.ControllerAddress) string {
 			best = r
 		}
 	}
-	if total == 0 || best.Instances*2 <= total {
+	if best.Instances < 2 || best.Instances*2 <= total {
 		return ""
 	}
 	a, err := netip.ParseAddr(best.Addr)
@@ -179,7 +186,9 @@ func hostDNSSync(ctx context.Context, d Deps, ip string, h hosts.Host, b *hostDN
 		case errors.As(err, &prov):
 			msg += "the DNS provider refused or failed: " + prov.Msg
 		case errors.Is(err, dnsmgmt.ErrRateLimited):
-			msg += "too many DNS record changes (at most 20 per minute per user or token, 30 per instance); save the host again in a minute."
+			msg += "too many DNS changes (at most 20 per minute per user or token, 30 per instance); save the host again in a minute."
+		case errors.Is(err, dnsmgmt.ErrTooManyChanges):
+			msg += err.Error() + "; sync the records in parts with sync-host-dns."
 		case errors.As(err, &verr), errors.Is(err, hosts.ErrInvalid):
 			msg += err.Error()
 		default:
@@ -229,7 +238,7 @@ func hostDNSDelete(ctx context.Context, d Deps, ip, hostID string, dryRun bool) 
 		case errors.As(err, &prov):
 			msg += "the DNS provider refused or failed: " + prov.Msg
 		case errors.Is(err, dnsmgmt.ErrRateLimited):
-			msg += "too many DNS record changes (at most 20 per minute per user or token, 30 per instance); delete them with delete-host-dns-records in a minute."
+			msg += "too many DNS changes (at most 20 per minute per user or token, 30 per instance); delete them with delete-host-dns-records in a minute."
 		default:
 			d.Log.Error("host dns delete", "host", hostID, "error", err)
 			msg += "internal error."

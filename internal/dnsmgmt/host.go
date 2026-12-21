@@ -10,6 +10,9 @@ import (
 // MaxHostRecords is the most records one host sync takes.
 const MaxHostRecords = 100
 
+// MaxSyncChanges is the most record changes (create, update, delete) one host sync makes.
+const MaxSyncChanges = 50
+
 // Actions of a host sync.
 const (
 	ActionCreate    = "create"
@@ -284,10 +287,14 @@ func (s *Service) SyncHost(ctx context.Context, a Actor, in HostSync, dryRun boo
 			writes++
 		}
 	}
+	if writes > MaxSyncChanges {
+		return nil, ErrTooManyChanges
+	}
 	if dryRun || writes == 0 {
 		return out, nil
 	}
-	if !s.takeFor(a, writes) {
+	// the limits count operations: one sync is one, however many records it changes
+	if !s.takeFor(a, 1) {
 		return nil, ErrRateLimited
 	}
 	for i, st := range steps {
@@ -372,7 +379,7 @@ func (s *Service) DeleteHostRecords(ctx context.Context, a Actor, hostID string,
 	if dryRun || len(del) == 0 {
 		return del, nil
 	}
-	if !s.takeFor(a, len(del)) {
+	if !s.takeFor(a, 1) {
 		return nil, ErrRateLimited
 	}
 	for i, r := range del {
